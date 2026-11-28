@@ -91,15 +91,20 @@ def test_flat_credentials_are_rejected_without_migration(tmp_path: Path) -> None
     assert path.read_text() == contents
 
 
-def test_same_email_accounts_remain_independent(tmp_path: Path) -> None:
+def test_same_email_connections_are_deduplicated_and_different_emails_remain(tmp_path: Path) -> None:
     store = ChatGPTCredentialStore(tmp_path / "credentials.json")
-
     store.save(_credential("credential-1", subject="subject-1"))
-    store.save(_credential("credential-2", subject="subject-2"))
 
-    assert store.get("credential-1").subject == "subject-1"  # type: ignore[union-attr]
-    assert store.get("credential-2").subject == "subject-2"  # type: ignore[union-attr]
-    assert len(store.list()) == 2
+    saved = store.save(_credential("credential-2", subject="subject-2"))
+    other = store.save(
+        _credential("credential-3", subject="subject-3").model_copy(update={"email": "other@example.com"})
+    )
+
+    assert saved.id == "credential-1"
+    assert saved.subject == "subject-2"
+    assert store.get("credential-1") == saved
+    assert store.get("credential-2") is None
+    assert {account.id for account in store.list()} == {"credential-1", other.id}
 
 
 async def test_startup_restores_saved_chatgpt_account(tmp_path: Path) -> None:

@@ -115,8 +115,14 @@ class APIKeyStore:
                 self._file.save(document)
 
 
+def _chatgpt_connection_key(credential: ChatGPTCredential) -> tuple[str, str]:
+    if credential.email and credential.email.strip():
+        return credential.issuer, credential.email.strip().casefold()
+    return credential.issuer, credential.subject
+
+
 class ChatGPTCredentialStore:
-    """Persist independent ChatGPT account registrations."""
+    """Persist one ChatGPT connection per normalized email or subject."""
 
     def __init__(self, path: Path = CREDENTIALS_PATH) -> None:
         self.path = path
@@ -136,21 +142,22 @@ class ChatGPTCredentialStore:
         return self._file.load().chatgpt_accounts.get(credential_id)
 
     def save(self, credential: ChatGPTCredential) -> ChatGPTCredential:
-        """Save one account without combining registrations or credentials."""
+        """Save one connection, replacing duplicates with the latest validated credentials."""
         with self._file.lock():
             document = self._file.load()
-            existing = next(
-                (
-                    account
-                    for account in document.chatgpt_accounts.values()
-                    if account.issuer == credential.issuer
-                    and account.client_id == credential.client_id
-                    and account.subject == credential.subject
-                ),
-                None,
-            )
+            duplicates = [
+                account
+                for account in document.chatgpt_accounts.values()
+                if _chatgpt_connection_key(account) == _chatgpt_connection_key(credential)
+            ]
+            existing = next((account for account in duplicates if account.id == credential.id), None)
+            if existing is None and duplicates:
+                existing = duplicates[0]
             if existing is not None:
                 credential = credential.model_copy(update={"id": existing.id})
+            for account in duplicates:
+                if account.id != credential.id:
+                    del document.chatgpt_accounts[account.id]
             document.chatgpt_accounts[credential.id] = credential
             self._file.save(document)
             return credential

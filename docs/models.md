@@ -82,7 +82,6 @@ source preferences are stored in `app_config.json`; their keys remain in
 `credentials.json`.
 
 Your ChatGPT connection and model selections are remembered across restarts.
-Access tokens refresh automatically. 
 
 ## Supported providers
 

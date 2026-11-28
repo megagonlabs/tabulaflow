@@ -11,6 +11,7 @@ from textual.widgets import Static
 
 from tabulaflow.agents.chatgpt import (
     ChatGPTAuth,
+    ChatGPTAuthenticationError,
     ChatGPTCredential,
     ChatGPTError,
     ChatGPTModel,
@@ -24,6 +25,7 @@ from tabulaflow.app.providers import provider_spec
 from tabulaflow.app.tui.screens.config import ModelPickerScreen
 from tabulaflow.app.tui.screens.providers import (
     APIKeyScreen,
+    ChatGPTLoginScreen,
     ChatGPTSelection,
     ConnectionSelection,
 )
@@ -56,6 +58,7 @@ def _credential(credential_id: str = "credential-1", *, subject: str = "subject-
 class _OAuth(ChatGPTOAuth):
     def __init__(self, credential: ChatGPTCredential) -> None:
         self._credential = credential
+        self.existing: ChatGPTCredential | None = None
 
     async def login(
         self,
@@ -64,6 +67,7 @@ class _OAuth(ChatGPTOAuth):
         existing: ChatGPTCredential | None = None,
         on_authorization_url: Callable[[str], None] | None = None,
     ) -> ChatGPTCredential:
+        self.existing = existing
         if on_authorization_url is not None:
             on_authorization_url("https://example.test/authorize")
         return self._credential.model_copy(update={"ext_agent_host_id": host_id})
@@ -152,7 +156,7 @@ async def test_failed_chatgpt_model_discovery_does_not_save_or_activate(
     assert get_chatgpt_auth() is None
 
 
-async def test_saved_chatgpt_accounts_have_distinct_labels_and_active_source(tmp_path: Path) -> None:
+async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path) -> None:
     path = tmp_path / "credentials.json"
     store = ChatGPTCredentialStore(path)
     store.save(_credential("credential-1", subject="subject-1"))
@@ -161,7 +165,7 @@ async def test_saved_chatgpt_accounts_have_distinct_labels_and_active_source(tmp
         provider_spec("openai"),
         credential_store=APIKeyStore(path),
         environment_variables={"OPENAI_API_KEY": ""},
-        preferred_connection=ChatGPTPreference(source="chatgpt", credential_id="credential-2"),
+        preferred_connection=ChatGPTPreference(source="chatgpt", credential_id="credential-1"),
     )
 
     class TestApp(App[None]):
@@ -171,10 +175,11 @@ async def test_saved_chatgpt_accounts_have_distinct_labels_and_active_source(tmp
     async with TestApp().run_test() as pilot:
         await pilot.pause()
         options = str(screen.query_one("#api-key-options", Static).render())
+        assert "Add another ChatGPT account" in str(screen.query_one("#chatgpt-login-label", Static).render())
 
-    assert "ChatGPT subscription · user@example.com (al-1)" in options
-    assert "❯ ● ChatGPT subscription · user@example.com (al-2)" in options
-    assert screen._cursor == 1
+    assert options == "❯ ● ChatGPT subscription · user@example.com"
+    assert "(al-" not in options
+    assert screen._cursor == 0
 
 
 async def test_chatgpt_single_model_is_selected_and_preference_is_returned(
@@ -334,3 +339,79 @@ async def test_stale_chatgpt_catalog_renders_before_refresh_and_survives_failure
         options = str(picker.query_one("#model-options", Static).render())
         assert "gpt-cached" in options
         assert "showing cached models · offline" in options
+
+
+async def test_auth_failure_reauthorizes_existing_registration_without_duplicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _credential()
+    renewed = original.model_copy(update={"access_token": "renewed-access"})
+    oauth = _OAuth(renewed)
+    path = tmp_path / "credentials.json"
+    ChatGPTCredentialStore(path).save(original)
+    screen = APIKeyScreen(
+        provider_spec("openai"),
+        credential_store=APIKeyStore(path),
+        environment_variables={"OPENAI_API_KEY": ""},
+        preferred_connection=ChatGPTPreference(source="chatgpt", credential_id=original.id),
+        chatgpt_oauth=oauth,
+        chatgpt_host_id=original.ext_agent_host_id,
+    )
+    selected: list[ConnectionSelection | None] = []
+    selection_made = asyncio.Event()
+    models = (ChatGPTModel("gpt-main"),)
+    calls = 0
+
+    async def discover(self: ChatGPTAuth) -> tuple[ChatGPTModel, ...]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ChatGPTAuthenticationError("expired")
+        return models
+
+    monkeypatch.setattr(ChatGPTAuth, "models", discover)
+    login_started = asyncio.Event()
+    finish_login = asyncio.Event()
+    original_login = oauth.login
+
+    async def controlled_login(
+        *,
+        host_id: str,
+        existing: ChatGPTCredential | None = None,
+        on_authorization_url: Callable[[str], None] | None = None,
+    ) -> ChatGPTCredential:
+        login_started.set()
+        await finish_login.wait()
+        return await original_login(
+            host_id=host_id,
+            existing=existing,
+            on_authorization_url=on_authorization_url,
+        )
+
+    monkeypatch.setattr(oauth, "login", controlled_login)
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            def record(value: ConnectionSelection | None) -> None:
+                selected.append(value)
+                selection_made.set()
+
+            self.push_screen(screen, record)
+
+    async with TestApp().run_test() as pilot:
+        await pilot.press("enter")
+        await asyncio.wait_for(login_started.wait(), timeout=2)
+        login_screen = pilot.app.screen
+        assert isinstance(login_screen, ChatGPTLoginScreen)
+        assert login_screen._existing == original
+        assert "Sign in to ChatGPT again" in str(login_screen.query_one("#oauth-title", Static).render())
+
+        finish_login.set()
+        await asyncio.wait_for(selection_made.wait(), timeout=2)
+        assert oauth.existing == original
+
+    assert selected == [ChatGPTSelection(renewed, models)]
+    accounts = ChatGPTCredentialStore(path).list()
+    assert len(accounts) == 1
+    assert accounts[0].id == original.id
+    assert accounts[0].access_token == "renewed-access"

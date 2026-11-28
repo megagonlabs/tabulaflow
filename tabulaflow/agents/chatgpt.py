@@ -36,6 +36,10 @@ class ChatGPTError(RuntimeError):
     """A ChatGPT authentication or model-discovery operation failed."""
 
 
+class ChatGPTAuthenticationError(ChatGPTError):
+    """ChatGPT credentials need user reauthorization."""
+
+
 class ChatGPTCredential(BaseModel):
     """One registered ChatGPT account and its renewable OAuth credentials."""
 
@@ -201,8 +205,10 @@ class ChatGPTAuth:
                 )
         except httpx.HTTPError as error:
             raise ChatGPTError("Could not refresh the ChatGPT session. Check your connection and retry.") from error
+        if response.status_code in {400, 401, 403}:
+            raise ChatGPTAuthenticationError("The ChatGPT session expired or was revoked. Reauthorize to continue.")
         if response.status_code != 200:
-            raise ChatGPTError("The ChatGPT session could not be refreshed. Sign in again.")
+            raise ChatGPTError("Could not refresh the ChatGPT session. Retry.")
         payload = _json_object(response)
         access_token = _required_string(payload, "access_token")
         refresh_token = _optional_string(payload, "refresh_token") or credential.refresh_token
@@ -232,6 +238,8 @@ class ChatGPTAuth:
                 )
         except httpx.HTTPError as error:
             raise ChatGPTError("Could not discover ChatGPT models. Check your connection and retry.") from error
+        if response.status_code in {401, 403}:
+            raise ChatGPTAuthenticationError("ChatGPT authorization expired. Reauthorize to continue.")
         if response.status_code != 200:
             raise ChatGPTError("Could not discover ChatGPT models. Reauthorize the account and retry.")
         payload = _json_object(response)

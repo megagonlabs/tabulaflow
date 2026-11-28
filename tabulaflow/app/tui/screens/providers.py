@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -19,6 +18,7 @@ from textual.widgets import Input, Static
 
 from tabulaflow.agents.chatgpt import (
     ChatGPTAuth,
+    ChatGPTAuthenticationError,
     ChatGPTCredential,
     ChatGPTError,
     ChatGPTModel,
@@ -287,12 +287,10 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             except InvalidCredentialStoreError as error:
                 accounts = ()
                 self._error = str(error)
-            label_counts = Counter(account.display_label for account in accounts)
             for account in accounts:
-                suffix = f" ({account.id[-4:]})" if label_counts[account.display_label] > 1 else ""
                 self._options.append(
                     _ConnectionOption(
-                        label=f"ChatGPT subscription · {account.display_label}{suffix}",
+                        label=f"ChatGPT subscription · {account.display_label}",
                         source="chatgpt",
                         credential=account,
                     )
@@ -393,6 +391,18 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             auth = ChatGPTAuth(credential, self._chatgpt_store)
             models = await self._chatgpt_catalog.get(auth, force=True)
             saved = self._chatgpt_store.save(auth.credential)
+        except ChatGPTAuthenticationError as error:
+            self._connecting = False
+            self._error = str(error)
+            self.app.push_screen(
+                ChatGPTLoginScreen(
+                    host_id=credential.ext_agent_host_id,
+                    oauth=self._oauth,
+                    existing=credential,
+                ),
+                self._chatgpt_login_completed,
+            )
+            return
         except (ChatGPTError, InvalidCredentialStoreError, OSError) as error:
             self._connecting = False
             self._error = str(error) if isinstance(error, ChatGPTError) else "Could not save the ChatGPT account."
@@ -460,7 +470,9 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         login_selected = self._cursor == self._login_index
         login_label = Text()
         login_label.append("❯   " if login_selected else "    ", style=ACCENT_BOLD if login_selected else "")
-        login_label.append("Continue with ChatGPT subscription", style="bold" if login_selected else "")
+        has_chatgpt_accounts = any(option.credential is not None for option in self._options)
+        action_label = "Add another ChatGPT account" if has_chatgpt_accounts else "Continue with ChatGPT subscription"
+        login_label.append(action_label, style="bold" if login_selected else "")
         login_widget.update(login_label)
         login_widget.styles.margin = (1 if self._options else 0, 0, 0, 0)
 
@@ -502,17 +514,25 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
         Binding("enter", "retry", "Retry", show=False, priority=True),
     ]
 
-    def __init__(self, *, host_id: str, oauth: ChatGPTOAuth) -> None:
+    def __init__(
+        self,
+        *,
+        host_id: str,
+        oauth: ChatGPTOAuth,
+        existing: ChatGPTCredential | None = None,
+    ) -> None:
         super().__init__()
         self._host_id = host_id
         self._oauth = oauth
+        self._existing = existing
         self._authorization_url = ""
         self._error = ""
         self._waiting = True
 
     def compose(self) -> ComposeResult:
+        title = "Sign in to ChatGPT again" if self._existing is not None else "Continue with ChatGPT subscription"
         with Vertical(id="oauth-body"):
-            yield Static(Text("Continue with ChatGPT subscription", style="bold"), id="oauth-title")
+            yield Static(Text(title, style="bold"), id="oauth-title")
             yield Static(id="oauth-status")
             yield Static(id="oauth-url")
         yield Static(id="oauth-hint")
@@ -531,6 +551,7 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
         try:
             credential = await self._oauth.login(
                 host_id=self._host_id,
+                existing=self._existing,
                 on_authorization_url=self._set_authorization_url,
             )
         except ChatGPTError as error:
