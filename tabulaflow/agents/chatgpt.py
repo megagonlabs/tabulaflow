@@ -7,12 +7,22 @@ import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
 
 import httpx
 import httpx2
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from tabulaflow.core._cache import (
+    DEFAULT_CACHE_DIR,
+    cache_lock,
+    read_cached_model,
+    stable_cache_key,
+    write_cached_model,
+)
 
 CHATGPT_API_BASE_URL = "https://api.openai.com/v1"
 CHATGPT_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
@@ -66,6 +76,75 @@ class ChatGPTModel:
     """A model visible to one ChatGPT account."""
 
     slug: str
+
+
+class _ChatGPTModelCache(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    credential_id: str
+    fetched_at: datetime
+    models: tuple[str, ...]
+
+
+class ChatGPTModelCatalog:
+    """Account-keyed local model catalogs with freshness-based revalidation."""
+
+    def __init__(
+        self,
+        directory: Path = DEFAULT_CACHE_DIR / "chatgpt-models",
+        *,
+        max_age: timedelta = timedelta(minutes=15),
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._directory = directory
+        self._max_age = max_age
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._entries: dict[str, _ChatGPTModelCache] = {}
+
+    async def cached(self, credential_id: str) -> tuple[ChatGPTModel, ...]:
+        """Return the last successful catalog immediately, regardless of age."""
+        entry = await self._read(credential_id)
+        return self._models(entry)
+
+    async def get(self, auth: ChatGPTAuth, *, force: bool = False) -> tuple[ChatGPTModel, ...]:
+        """Return a fresh cache or fetch and cache the account's live catalog."""
+        credential_id = auth.credential.id
+        async with cache_lock(self._path(credential_id)):
+            entry = await self._read(credential_id)
+            if not force and entry is not None and self._clock() - entry.fetched_at < self._max_age:
+                return self._models(entry)
+            models = await auth.models()
+            entry = _ChatGPTModelCache(
+                credential_id=credential_id,
+                fetched_at=self._clock(),
+                models=tuple(model.slug for model in models),
+            )
+            self._entries[credential_id] = entry
+            try:
+                await write_cached_model(self._path(credential_id), entry)
+            except OSError:
+                pass
+            return models
+
+    async def _read(self, credential_id: str) -> _ChatGPTModelCache | None:
+        if credential_id in self._entries:
+            return self._entries[credential_id]
+        try:
+            entry = await read_cached_model(self._path(credential_id), _ChatGPTModelCache)
+        except (OSError, ValidationError):
+            return None
+        if entry.schema_version != 1 or entry.credential_id != credential_id:
+            return None
+        self._entries[credential_id] = entry
+        return entry
+
+    def _path(self, credential_id: str) -> Path:
+        return self._directory / f"{stable_cache_key(credential_id)}.json"
+
+    @staticmethod
+    def _models(entry: _ChatGPTModelCache | None) -> tuple[ChatGPTModel, ...]:
+        return tuple(ChatGPTModel(slug) for slug in entry.models) if entry is not None else ()
 
 
 class ChatGPTAuth:

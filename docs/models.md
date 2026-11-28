@@ -85,6 +85,11 @@ from API keys in the same protected credential file. TabulaFlow refreshes tokens
 near expiry and keeps each account's credentials independent. The selected
 account and non-secret host identifier are stored in `app_config.json`.
 
+ChatGPT model slugs are cached per account for 15 minutes. The picker renders
+cached models immediately and refreshes stale catalogs in the background. If
+refresh fails, the cached models remain available with an inline warning.
+Explicitly selecting an account always validates its live catalog.
+
 ## Supported providers
 
 TabulaFlow supports the provider routes below through Pydantic AI. The tables

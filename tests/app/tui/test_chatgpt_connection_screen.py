@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from textual.app import App
 from textual.widgets import Static
 
-from tabulaflow.agents.chatgpt import ChatGPTAuth, ChatGPTCredential, ChatGPTError, ChatGPTModel
+from tabulaflow.agents.chatgpt import (
+    ChatGPTAuth,
+    ChatGPTCredential,
+    ChatGPTError,
+    ChatGPTModel,
+    ChatGPTModelCatalog,
+)
 from tabulaflow.agents.runtime import _reset_agent_runtime_for_tests, get_chatgpt_auth
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
 from tabulaflow.app.config import ChatGPTPreference
@@ -236,6 +243,7 @@ async def test_chatgpt_model_picker_uses_canonical_slugs(
         "main",
         "openai:gpt-main",
         catalog_loader=unexpected_catalog,
+        chatgpt_catalog=ChatGPTModelCatalog(tmp_path / "cache"),
         connection_preferences={
             "openai": ChatGPTPreference(source="chatgpt", credential_id=credential.id)
         },
@@ -264,3 +272,65 @@ async def test_chatgpt_model_picker_uses_canonical_slugs(
         options = str(picker.query_one("#model-options", Static).render())
         assert "gpt-fast" in options
         assert "gpt-main" not in options
+
+
+async def test_stale_chatgpt_catalog_renders_before_refresh_and_survives_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tabulaflow.agents.runtime import set_chatgpt_auth
+
+    now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
+    credential = _credential()
+    auth = ChatGPTAuth(credential, store)
+    catalog = ChatGPTModelCatalog(tmp_path / "cache", clock=lambda: now[0])
+
+    async def cached_models() -> tuple[ChatGPTModel, ...]:
+        return (ChatGPTModel("gpt-cached"),)
+
+    monkeypatch.setattr(auth, "models", cached_models)
+    assert await catalog.get(auth) == (ChatGPTModel("gpt-cached"),)
+    now[0] += timedelta(minutes=16)
+    refresh_started = asyncio.Event()
+    finish_refresh = asyncio.Event()
+
+    async def blocked_refresh() -> tuple[ChatGPTModel, ...]:
+        refresh_started.set()
+        await finish_refresh.wait()
+        raise ChatGPTError("offline")
+
+    monkeypatch.setattr(auth, "models", blocked_refresh)
+    set_chatgpt_auth(auth)
+    picker = ModelPickerScreen(
+        "main",
+        "openai:gpt-cached",
+        chatgpt_catalog=catalog,
+    )
+    cached_rendered = asyncio.Event()
+    failure_rendered = asyncio.Event()
+    original_refresh = picker._refresh
+
+    def track_refresh() -> None:
+        original_refresh()
+        if picker._chatgpt_models == (ChatGPTModel("gpt-cached"),) and not refresh_started.is_set():
+            cached_rendered.set()
+        if picker._catalog_error.startswith("showing cached models"):
+            failure_rendered.set()
+
+    monkeypatch.setattr(picker, "_refresh", track_refresh)
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with TestApp().run_test():
+        await asyncio.wait_for(cached_rendered.wait(), timeout=2)
+        options = str(picker.query_one("#model-options", Static).render())
+        assert "gpt-cached" in options
+        await asyncio.wait_for(refresh_started.wait(), timeout=2)
+
+        finish_refresh.set()
+        await asyncio.wait_for(failure_rendered.wait(), timeout=2)
+        options = str(picker.query_one("#model-options", Static).render())
+        assert "gpt-cached" in options
+        assert "showing cached models · offline" in options

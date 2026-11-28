@@ -16,7 +16,7 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Static
 
-from tabulaflow.agents.chatgpt import ChatGPTError, ChatGPTModel
+from tabulaflow.agents.chatgpt import ChatGPTError, ChatGPTModel, ChatGPTModelCatalog
 from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.agents.runtime import get_chatgpt_auth
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
@@ -129,6 +129,7 @@ class ModelPickerScreen(Screen[str | None]):
         environment_variables: dict[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
         chatgpt_host_id: str | None = None,
+        chatgpt_catalog: ChatGPTModelCatalog | None = None,
     ) -> None:
         super().__init__()
         self._role = role
@@ -137,6 +138,9 @@ class ModelPickerScreen(Screen[str | None]):
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
+        self._chatgpt_catalog = chatgpt_catalog or ChatGPTModelCatalog(
+            self._credential_store.path.parent / "cache" / "chatgpt-models"
+        )
         self._connection_preferences = dict(connection_preferences or {})
         self._endpoint_connections = dict(endpoint_connections or {})
         self._environment_variables = dict(environment_variables or {})
@@ -188,7 +192,12 @@ class ModelPickerScreen(Screen[str | None]):
         try:
             chatgpt_auth = get_chatgpt_auth() if self._provider == "openai" else None
             if chatgpt_auth is not None:
-                models = self._chatgpt_models or await chatgpt_auth.models()
+                cached = self._chatgpt_models or await self._chatgpt_catalog.cached(chatgpt_auth.credential.id)
+                self._chatgpt_models = cached
+                pinned = tuple(f"openai:{model.slug}" for model in cached)
+                if pinned:
+                    self._update_catalog(pinned, available)
+                models = await self._chatgpt_catalog.get(chatgpt_auth)
                 self._chatgpt_models = models
                 pinned = tuple(f"openai:{model.slug}" for model in models)
             else:
@@ -197,10 +206,14 @@ class ModelPickerScreen(Screen[str | None]):
             result = await self._vllm_discovery.warm() if self._provider == "vllm" else None
             pinned += result.models if result is not None else ()
         except ChatGPTError as error:
-            self._catalog_error = str(error)
-            pinned = ()
+            self._catalog_error = (
+                f"showing cached models · {error}" if self._chatgpt_models else str(error)
+            )
         else:
             self._catalog_error = ""
+        self._update_catalog(pinned, available)
+
+    def _update_catalog(self, pinned: tuple[str, ...], available: tuple[str, ...]) -> None:
         self._models = llm_model_catalog(
             current=self._current,
             recommended=self._recommendations,
@@ -281,6 +294,7 @@ class ModelPickerScreen(Screen[str | None]):
                 environment_variables=self._environment_variables,
                 chatgpt_oauth=self._chatgpt_oauth,
                 chatgpt_host_id=self._chatgpt_host_id,
+                chatgpt_catalog=self._chatgpt_catalog,
             ),
             lambda selected: self._select_connection(provider.id, selected),
         )

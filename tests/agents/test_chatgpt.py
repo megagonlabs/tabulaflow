@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qs
@@ -10,7 +12,14 @@ import httpx
 import pytest
 from pydantic_ai.models.openai import OpenAIResponsesModel
 
-from tabulaflow.agents.chatgpt import ChatGPTAuth, ChatGPTCredential, build_chatgpt_model
+from tabulaflow.agents.chatgpt import (
+    ChatGPTAuth,
+    ChatGPTCredential,
+    ChatGPTError,
+    ChatGPTModel,
+    ChatGPTModelCatalog,
+    build_chatgpt_model,
+)
 from tabulaflow.agents.llm import _build_base
 from tabulaflow.agents.runtime import _reset_agent_runtime_for_tests, set_chatgpt_auth
 from tabulaflow.app.credentials import ChatGPTCredentialStore
@@ -163,3 +172,92 @@ def test_chatgpt_placeholder_is_not_reported_as_api_key(tmp_path: Path) -> None:
     model = build_chatgpt_model("gpt-test", auth)
 
     assert ChatSession._api_key_from_model(model) is None
+
+
+async def test_chatgpt_catalog_uses_fresh_disk_cache_without_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    cache_dir = tmp_path / "cache"
+    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
+    auth = ChatGPTAuth(_credential(expires_at=5000), store, clock=lambda: 1000)
+    calls = 0
+
+    async def models() -> tuple[ChatGPTModel, ...]:
+        nonlocal calls
+        calls += 1
+        return (ChatGPTModel("gpt-main"), ChatGPTModel("gpt-fast"))
+
+    monkeypatch.setattr(auth, "models", models)
+    catalog = ChatGPTModelCatalog(cache_dir, clock=lambda: now)
+
+    assert await catalog.get(auth) == (ChatGPTModel("gpt-main"), ChatGPTModel("gpt-fast"))
+    assert calls == 1
+    files = list(cache_dir.glob("*.json"))
+    assert len(files) == 1
+    payload = json.loads(files[0].read_text())
+    assert payload["credential_id"] == "credential-1"
+    assert payload["models"] == ["gpt-main", "gpt-fast"]
+    assert "access-old" not in files[0].read_text()
+    assert "refresh-old" not in files[0].read_text()
+
+    reopened = ChatGPTModelCatalog(cache_dir, clock=lambda: now + timedelta(minutes=5))
+
+    assert await reopened.get(auth) == (ChatGPTModel("gpt-main"), ChatGPTModel("gpt-fast"))
+    assert calls == 1
+    assert await reopened.cached("another-account") == ()
+
+
+async def test_chatgpt_catalog_revalidates_stale_cache_and_retains_it_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+    cache_dir = tmp_path / "cache"
+    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
+    auth = ChatGPTAuth(_credential(expires_at=5000), store, clock=lambda: 1000)
+
+    async def old_models() -> tuple[ChatGPTModel, ...]:
+        return (ChatGPTModel("gpt-old"),)
+
+    monkeypatch.setattr(auth, "models", old_models)
+    catalog = ChatGPTModelCatalog(cache_dir, clock=lambda: now[0])
+    assert await catalog.get(auth) == (ChatGPTModel("gpt-old"),)
+
+    async def new_models() -> tuple[ChatGPTModel, ...]:
+        return (ChatGPTModel("gpt-new"),)
+
+    now[0] += timedelta(minutes=16)
+    monkeypatch.setattr(auth, "models", new_models)
+    assert await catalog.get(auth) == (ChatGPTModel("gpt-new"),)
+
+    async def fail() -> tuple[ChatGPTModel, ...]:
+        raise ChatGPTError("offline")
+
+    now[0] += timedelta(minutes=16)
+    monkeypatch.setattr(auth, "models", fail)
+    with pytest.raises(ChatGPTError, match="offline"):
+        await catalog.get(auth)
+
+    assert await catalog.cached("credential-1") == (ChatGPTModel("gpt-new"),)
+    reopened = ChatGPTModelCatalog(cache_dir, clock=lambda: now[0])
+    assert await reopened.cached("credential-1") == (ChatGPTModel("gpt-new"),)
+
+
+async def test_chatgpt_catalog_force_refresh_bypasses_fresh_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
+    auth = ChatGPTAuth(_credential(expires_at=5000), store, clock=lambda: 1000)
+    calls = 0
+
+    async def models() -> tuple[ChatGPTModel, ...]:
+        nonlocal calls
+        calls += 1
+        return (ChatGPTModel(f"gpt-{calls}"),)
+
+    monkeypatch.setattr(auth, "models", models)
+    catalog = ChatGPTModelCatalog(tmp_path / "cache")
+
+    assert await catalog.get(auth) == (ChatGPTModel("gpt-1"),)
+    assert await catalog.get(auth, force=True) == (ChatGPTModel("gpt-2"),)
+    assert calls == 2

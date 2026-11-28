@@ -17,7 +17,13 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
-from tabulaflow.agents.chatgpt import ChatGPTAuth, ChatGPTCredential, ChatGPTError, ChatGPTModel
+from tabulaflow.agents.chatgpt import (
+    ChatGPTAuth,
+    ChatGPTCredential,
+    ChatGPTError,
+    ChatGPTModel,
+    ChatGPTModelCatalog,
+)
 from tabulaflow.agents.runtime import set_chatgpt_auth
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
 from tabulaflow.app.config import (
@@ -239,11 +245,15 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         environment_variables: Mapping[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
         chatgpt_host_id: str | None = None,
+        chatgpt_catalog: ChatGPTModelCatalog | None = None,
     ) -> None:
         super().__init__()
         self._provider = provider
         self._store = credential_store or APIKeyStore()
         self._chatgpt_store = ChatGPTCredentialStore(self._store.path)
+        self._chatgpt_catalog = chatgpt_catalog or ChatGPTModelCatalog(
+            self._store.path.parent / "cache" / "chatgpt-models"
+        )
         self._oauth = chatgpt_oauth or ChatGPTOAuth()
         self._host_id = chatgpt_host_id
         self._preferred_connection = preferred_connection
@@ -381,7 +391,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._refresh()
         try:
             auth = ChatGPTAuth(credential, self._chatgpt_store)
-            models = await auth.models()
+            models = await self._chatgpt_catalog.get(auth, force=True)
             saved = self._chatgpt_store.save(auth.credential)
         except (ChatGPTError, InvalidCredentialStoreError, OSError) as error:
             self._connecting = False
