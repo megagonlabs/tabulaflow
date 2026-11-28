@@ -14,6 +14,7 @@ from pydantic_ai.models.openai import OpenAIResponsesModel
 
 from tabulaflow.agents.chatgpt import (
     ChatGPTAuth,
+    ChatGPTAuthenticationError,
     ChatGPTCredential,
     ChatGPTError,
     ChatGPTModel,
@@ -261,3 +262,46 @@ async def test_chatgpt_catalog_force_refresh_bypasses_fresh_cache(
     assert await catalog.get(auth) == (ChatGPTModel("gpt-1"),)
     assert await catalog.get(auth, force=True) == (ChatGPTModel("gpt-2"),)
     assert calls == 2
+
+
+@pytest.mark.parametrize("status", [400, 401, 403])
+async def test_refresh_authentication_errors_require_reauthorization(tmp_path: Path, status: int) -> None:
+    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
+    store.save(_credential())
+    auth = ChatGPTAuth(
+        store.get("credential-1"),  # type: ignore[arg-type]
+        store,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(status))),
+        clock=lambda: 1000,
+    )
+
+    with pytest.raises(ChatGPTAuthenticationError):
+        await auth.access_token()
+
+
+async def test_model_discovery_authentication_error_requires_reauthorization(tmp_path: Path) -> None:
+    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
+    auth = ChatGPTAuth(
+        _credential(expires_at=5000),
+        store,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(401))),
+        clock=lambda: 1000,
+    )
+
+    with pytest.raises(ChatGPTAuthenticationError):
+        await auth.models()
+
+
+async def test_refresh_server_failure_does_not_require_reauthorization(tmp_path: Path) -> None:
+    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
+    store.save(_credential())
+    auth = ChatGPTAuth(
+        store.get("credential-1"),  # type: ignore[arg-type]
+        store,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500))),
+        clock=lambda: 1000,
+    )
+
+    with pytest.raises(ChatGPTError) as error:
+        await auth.access_token()
+    assert not isinstance(error.value, ChatGPTAuthenticationError)
