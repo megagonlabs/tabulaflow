@@ -16,8 +16,9 @@ Choose one provider and configure it before launching TabulaFlow:
     tabulaflow
     ```
 
-    To use a ChatGPT subscription instead, launch TabulaFlow and choose
+    To use a ChatGPT subscription, launch TabulaFlow and choose
     **Continue with ChatGPT subscription** under OpenAI in `/config`.
+    Complete the browser sign-in and choose a model.
 
 === "Anthropic"
 
@@ -80,21 +81,14 @@ overrides the environment default across restarts. Saved vLLM URLs and connectio
 source preferences are stored in `app_config.json`; their keys remain in
 `credentials.json`.
 
-ChatGPT account registrations and renewable OAuth tokens are stored separately
-from API keys in the same protected credential file. TabulaFlow refreshes tokens
-near expiry and keeps each account's credentials independent. The selected
-account and non-secret host identifier are stored in `app_config.json`.
-
-ChatGPT model slugs are cached per account for 15 minutes. The picker renders
-cached models immediately and refreshes stale catalogs in the background. If
-refresh fails, the cached models remain available with an inline warning.
-Explicitly selecting an account always validates its live catalog.
+Your ChatGPT connection and model selections are remembered across restarts.
+Access tokens refresh automatically. 
 
 ## Supported providers
 
 TabulaFlow supports the provider routes below through Pydantic AI. The tables
-list the environment settings for shell-based configuration; API-key providers,
-ChatGPT subscriptions, and vLLM can also be configured interactively in `/config`.
+list environment settings for shell-based configuration. You can also connect
+API-key providers, ChatGPT, and vLLM interactively in `/config`.
 
 ### API key providers
 
