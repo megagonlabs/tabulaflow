@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
+from uuid import uuid4
 
 from rich.text import Text
 from textual import events
@@ -15,9 +17,25 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
-from tabulaflow.app.config import EndpointConnection, normalize_endpoint_url
+from tabulaflow.agents.chatgpt import (
+    ChatGPTAuth,
+    ChatGPTCredential,
+    ChatGPTError,
+    ChatGPTModel,
+    ChatGPTModelCatalog,
+)
+from tabulaflow.agents.runtime import set_chatgpt_auth
+from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
+from tabulaflow.app.config import (
+    APIKeyPreference,
+    ChatGPTPreference,
+    ConnectionPreference,
+    EndpointConnection,
+    normalize_endpoint_url,
+)
 from tabulaflow.app.credentials import (
     APIKeyStore,
+    ChatGPTCredentialStore,
     InvalidCredentialStoreError,
     activate_api_key,
     activate_vllm_connection,
@@ -173,23 +191,36 @@ class APIKeySelection:
 
 
 @dataclass(frozen=True)
+class ChatGPTSelection:
+    """A validated ChatGPT account and its available models."""
+
+    credential: ChatGPTCredential
+    models: tuple[ChatGPTModel, ...]
+
+
+ConnectionSelection = APIKeySelection | ChatGPTSelection
+
+
+@dataclass(frozen=True)
 class _ConnectionOption:
     label: str
-    variable: str
-    key: str
-    source: Literal["environment", "saved"]
+    source: Literal["environment", "saved", "chatgpt"]
+    variable: str = ""
+    key: str = ""
+    credential: ChatGPTCredential | None = None
 
 
-class APIKeyScreen(Screen[APIKeySelection | None]):
-    """Select an existing provider key or paste and save a new one."""
+class APIKeyScreen(Screen[ConnectionSelection | None]):
+    """Select an API key or ChatGPT account for one provider."""
 
     can_focus = True
 
     DEFAULT_CSS = """
     APIKeyScreen { background: $background; }
-    APIKeyScreen #api-key-body { height: 1fr; padding: 1 3; }
+    APIKeyScreen #api-key-body { height: auto; padding: 1 3; }
     APIKeyScreen #api-key-title { height: auto; margin-bottom: 1; }
     APIKeyScreen #api-key-options { height: auto; }
+    APIKeyScreen #chatgpt-login-label { height: 1; }
     APIKeyScreen #api-key-paste { height: auto; }
     APIKeyScreen #api-key-paste-label { width: auto; height: 1; }
     APIKeyScreen #api-key-input { height: 3; width: 1fr; max-width: 64; margin: 0 0 0 4; border: round #6a737d; padding: 0 1; background: transparent; }
@@ -210,15 +241,25 @@ class APIKeyScreen(Screen[APIKeySelection | None]):
         provider: ProviderSpec,
         *,
         credential_store: APIKeyStore | None = None,
-        preferred_saved_variable: str | None = None,
+        preferred_connection: ConnectionPreference | None = None,
         environment_variables: Mapping[str, str] | None = None,
+        chatgpt_oauth: ChatGPTOAuth | None = None,
+        chatgpt_host_id: str | None = None,
+        chatgpt_catalog: ChatGPTModelCatalog | None = None,
     ) -> None:
         super().__init__()
         self._provider = provider
         self._store = credential_store or APIKeyStore()
-        self._preferred_saved_variable = preferred_saved_variable
+        self._chatgpt_store = ChatGPTCredentialStore(self._store.path)
+        self._chatgpt_catalog = chatgpt_catalog or ChatGPTModelCatalog(
+            self._store.path.parent / "cache" / "chatgpt-models"
+        )
+        self._oauth = chatgpt_oauth or ChatGPTOAuth()
+        self._host_id = chatgpt_host_id
+        self._preferred_connection = preferred_connection
         environment_variables = environment_variables or {}
         self._editing_key = False
+        self._connecting = False
         self._error = ""
         self._options: list[_ConnectionOption] = []
         for name in provider.api_key_vars:
@@ -229,7 +270,7 @@ class APIKeyScreen(Screen[APIKeySelection | None]):
             )
             if key:
                 label = f"Use environment {name} ({mask_api_key(key) or '••••'})"
-                self._options.append(_ConnectionOption(label, name, key, "environment"))
+                self._options.append(_ConnectionOption(label=label, variable=name, key=key, source="environment"))
         try:
             saved = self._store.load()
         except InvalidCredentialStoreError as error:
@@ -239,23 +280,60 @@ class APIKeyScreen(Screen[APIKeySelection | None]):
             saved_key = saved.get(name)
             if saved_key:
                 label = f"Use saved {name} ({mask_api_key(saved_key) or '••••'})"
-                self._options.append(_ConnectionOption(label, name, saved_key, "saved"))
-        self._cursor = self._active_option_index() or 0
+                self._options.append(_ConnectionOption(label=label, variable=name, key=saved_key, source="saved"))
+        if provider.id == "openai":
+            try:
+                accounts = self._chatgpt_store.list()
+            except InvalidCredentialStoreError as error:
+                accounts = ()
+                self._error = str(error)
+            label_counts = Counter(account.display_label for account in accounts)
+            for account in accounts:
+                suffix = f" ({account.id[-4:]})" if label_counts[account.display_label] > 1 else ""
+                self._options.append(
+                    _ConnectionOption(
+                        label=f"ChatGPT subscription · {account.display_label}{suffix}",
+                        source="chatgpt",
+                        credential=account,
+                    )
+                )
+        active_index = self._active_option_index()
+        self._cursor = active_index if active_index is not None else self._login_index or 0
+
+    @property
+    def _login_index(self) -> int | None:
+        return len(self._options) if self._provider.id == "openai" else None
+
+    @property
+    def _paste_index(self) -> int:
+        return len(self._options) + (self._provider.id == "openai")
 
     def _active_option_index(self) -> int | None:
-        if self._preferred_saved_variable is not None:
+        preference = self._preferred_connection
+        if isinstance(preference, ChatGPTPreference):
+            return next(
+                (
+                    index
+                    for index, option in enumerate(self._options)
+                    if option.credential is not None and option.credential.id == preference.credential_id
+                ),
+                None,
+            )
+        if isinstance(preference, APIKeyPreference) and preference.source == "saved":
             for index, option in enumerate(self._options):
-                if option.source == "saved" and option.variable == self._preferred_saved_variable:
+                if option.source == "saved" and option.variable == preference.variable:
                     return index
-        for index, option in enumerate(self._options):
-            if option.source == "environment":
-                return index
-        return 0 if self._options else None
+        for source in ("environment", "saved"):
+            for index, option in enumerate(self._options):
+                if option.source == source:
+                    return index
+        return None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="api-key-body"):
             yield Static(id="api-key-title")
             yield Static(id="api-key-options")
+            yield Static(id="chatgpt-login-label")
             with Vertical(id="api-key-paste"):
                 yield Static(id="api-key-paste-label")
                 yield Input(placeholder="API key", password=True, id="api-key-input")
@@ -266,25 +344,65 @@ class APIKeyScreen(Screen[APIKeySelection | None]):
         self._sync_focus()
 
     def action_move(self, delta: int) -> None:
-        cursor = max(0, min(len(self._options), self._cursor + delta))
+        if self._connecting:
+            return
+        cursor = max(0, min(self._paste_index, self._cursor + delta))
         if cursor != self._cursor:
             self._cursor = cursor
             self._error = ""
             self._sync_focus()
 
     def action_select(self) -> None:
-        if self._cursor == len(self._options):
+        if self._connecting:
+            return
+        if self._cursor == self._login_index:
+            host_id = self._host_id or f"urn:uuid:{uuid4()}"
+            self.app.push_screen(
+                ChatGPTLoginScreen(host_id=host_id, oauth=self._oauth),
+                self._chatgpt_login_completed,
+            )
+            return
+        if self._cursor == self._paste_index:
             if self._editing_key:
                 self._save_key(self.query_one("#api-key-input", Input).value)
             else:
                 self._sync_focus()
             return
         option = self._options[self._cursor]
+        if option.credential is not None:
+            self._start_chatgpt(option.credential)
+            return
+        if self._provider.id == "openai":
+            set_chatgpt_auth(None)
         activate_api_key(option.variable, option.key, store=self._store)
+        assert option.source != "chatgpt"
         self.dismiss(APIKeySelection(variable=option.variable, source=option.source))
 
+    def _chatgpt_login_completed(self, credential: ChatGPTCredential | None) -> None:
+        if credential is not None:
+            self._start_chatgpt(credential)
+
+    def _start_chatgpt(self, credential: ChatGPTCredential) -> None:
+        self.run_worker(self._connect_chatgpt(credential), exclusive=True)
+
+    async def _connect_chatgpt(self, credential: ChatGPTCredential) -> None:
+        self._connecting = True
+        self._error = "Discovering ChatGPT models…"
+        self._refresh()
+        try:
+            auth = ChatGPTAuth(credential, self._chatgpt_store)
+            models = await self._chatgpt_catalog.get(auth, force=True)
+            saved = self._chatgpt_store.save(auth.credential)
+        except (ChatGPTError, InvalidCredentialStoreError, OSError) as error:
+            self._connecting = False
+            self._error = str(error) if isinstance(error, ChatGPTError) else "Could not save the ChatGPT account."
+            self._sync_focus()
+            return
+        set_chatgpt_auth(ChatGPTAuth(saved, self._chatgpt_store))
+        self.dismiss(ChatGPTSelection(saved, models))
+
     def _sync_focus(self) -> None:
-        self._editing_key = self._cursor == len(self._options)
+        self._editing_key = self._cursor == self._paste_index
         self._refresh()
         if self._editing_key:
             self.query_one("#api-key-input", Input).focus()
@@ -292,6 +410,8 @@ class APIKeyScreen(Screen[APIKeySelection | None]):
             self.focus()
 
     def action_cancel(self) -> None:
+        if self._connecting:
+            return
         if self._editing_key:
             self._editing_key = False
             self._error = ""
@@ -315,6 +435,8 @@ class APIKeyScreen(Screen[APIKeySelection | None]):
             self._error = "Could not save the API key. Check the credential file and try again."
             self._refresh()
             return
+        if self._provider.id == "openai":
+            set_chatgpt_auth(None)
         self.dismiss(APIKeySelection(variable=name, source="saved"))
 
     def _refresh(self) -> None:
@@ -332,17 +454,113 @@ class APIKeyScreen(Screen[APIKeySelection | None]):
         options_widget = self.query_one("#api-key-options", Static)
         options_widget.update(options)
         options_widget.display = bool(self._options)
-        self.query_one("#api-key-paste").styles.margin = (1 if self._options else 0, 0, 0, 0)
-        paste_selected = self._cursor == len(self._options)
+
+        login_widget = self.query_one("#chatgpt-login-label", Static)
+        login_widget.display = self._provider.id == "openai"
+        login_selected = self._cursor == self._login_index
+        login_label = Text()
+        login_label.append("❯   " if login_selected else "    ", style=ACCENT_BOLD if login_selected else "")
+        login_label.append("Continue with ChatGPT subscription", style="bold" if login_selected else "")
+        login_widget.update(login_label)
+        login_widget.styles.margin = (1 if self._options else 0, 0, 0, 0)
+
+        self.query_one("#api-key-paste").styles.margin = (
+            1 if self._options or self._provider.id == "openai" else 0,
+            0,
+            0,
+            0,
+        )
+        paste_selected = self._cursor == self._paste_index
         paste_label = Text()
         paste_label.append("❯   " if paste_selected else "    ", style=ACCENT_BOLD if paste_selected else "")
         paste_label.append("Paste API key", style="bold" if paste_selected else "")
         self.query_one("#api-key-paste-label", Static).update(paste_label)
+        self.query_one("#api-key-input", Input).disabled = self._connecting
         self.query_one("#api-key-status", Static).update(Text(self._error, style="dim"))
         action = "Save" if self._editing_key else "Select"
         self.query_one("#api-key-hint", Static).update(
             Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
         )
+
+
+class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
+    """Wait for one browser-based ChatGPT authorization transaction."""
+
+    can_focus = True
+
+    DEFAULT_CSS = """
+    ChatGPTLoginScreen { background: $background; }
+    ChatGPTLoginScreen #oauth-body { height: auto; padding: 1 3; }
+    ChatGPTLoginScreen #oauth-title { height: auto; margin-bottom: 1; }
+    ChatGPTLoginScreen #oauth-status, #oauth-url { height: auto; color: $text-muted; }
+    ChatGPTLoginScreen #oauth-url { margin-top: 1; }
+    ChatGPTLoginScreen #oauth-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False, priority=True),
+        Binding("enter", "retry", "Retry", show=False, priority=True),
+    ]
+
+    def __init__(self, *, host_id: str, oauth: ChatGPTOAuth) -> None:
+        super().__init__()
+        self._host_id = host_id
+        self._oauth = oauth
+        self._authorization_url = ""
+        self._error = ""
+        self._waiting = True
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="oauth-body"):
+            yield Static(Text("Continue with ChatGPT subscription", style="bold"), id="oauth-title")
+            yield Static(id="oauth-status")
+            yield Static(id="oauth-url")
+        yield Static(id="oauth-hint")
+
+    def on_mount(self) -> None:
+        self.focus()
+        self._start()
+
+    def _start(self) -> None:
+        self._waiting = True
+        self._error = ""
+        self._refresh()
+        self.run_worker(self._login(), exclusive=True)
+
+    async def _login(self) -> None:
+        try:
+            credential = await self._oauth.login(
+                host_id=self._host_id,
+                on_authorization_url=self._set_authorization_url,
+            )
+        except ChatGPTError as error:
+            self._waiting = False
+            self._error = str(error)
+            self._refresh()
+            return
+        self.dismiss(credential)
+
+    def _set_authorization_url(self, url: str) -> None:
+        self._authorization_url = url
+        self._refresh()
+
+    def action_retry(self) -> None:
+        if not self._waiting:
+            self._start()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def _refresh(self) -> None:
+        status = self._error or "Complete sign-in in your browser. Waiting for authorization…"
+        self.query_one("#oauth-status", Static).update(Text(status, style="dim"))
+        self.query_one("#oauth-url", Static).update(Text(self._authorization_url, style="dim"))
+        hint = Text.assemble(("Esc", KEY_HINT), (" Cancel", "dim"))
+        if not self._waiting:
+            hint.append("    ")
+            hint.append("Enter", style=KEY_HINT)
+            hint.append(" Retry", style="dim")
+        self.query_one("#oauth-hint", Static).update(hint)
 
 
 @dataclass(frozen=True)

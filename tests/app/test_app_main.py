@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from tabulaflow.app.config import AppConfig, CredentialPreference, EndpointConnection, ResolvedLLMConfig
+from tabulaflow.app.config import AppConfig, APIKeyPreference, EndpointConnection, ResolvedLLMConfig
 from tabulaflow.app.main import _app_agent_runtime_config, _resolve_startup_llm_config
 from tabulaflow.app.tui import app as tui
 
@@ -114,38 +114,38 @@ def test_startup_loads_saved_credentials_before_automatic_selection(monkeypatch:
     assert result.automatic_env == "ANTHROPIC_API_KEY"
 
 
-def test_startup_passes_saved_credential_preferences(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_startup_passes_saved_connection_preferences(monkeypatch: pytest.MonkeyPatch) -> None:
     import tabulaflow.app.config as app_config
 
-    preference = CredentialPreference(source="saved", variable="OPENAI_API_KEY")
+    preference = APIKeyPreference(source="saved", variable="OPENAI_API_KEY")
     monkeypatch.setattr(
         app_config,
         "load_app_config",
-        lambda: AppConfig(credential_preferences={"openai": preference}),
+        lambda: AppConfig(connection_preferences={"openai": preference}),
     )
-    received: list[dict[str, CredentialPreference]] = []
+    received: list[dict[str, APIKeyPreference]] = []
 
-    def load_credentials(*, preferences: dict[str, CredentialPreference]) -> dict[str, str]:
+    def load_credentials(*, preferences: dict[str, APIKeyPreference]) -> dict[str, str]:
         received.append(preferences)
         return {"OPENAI_API_KEY": "environment-key"}
 
     monkeypatch.setattr("tabulaflow.app.credentials.load_saved_api_keys", load_credentials)
     result = _resolve_startup_llm_config()
     assert received == [{"openai": preference}]
-    assert result.credential_preferences == {"openai": preference}
+    assert result.connection_preferences == {"openai": preference}
     assert result.environment_variables == {"OPENAI_API_KEY": "environment-key"}
 
 
 def test_startup_applies_saved_vllm_endpoint_and_preserves_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     import tabulaflow.app.config as app_config
 
-    preference = CredentialPreference(source="saved", variable="VLLM_API_KEY")
+    preference = APIKeyPreference(source="saved", variable="VLLM_API_KEY")
     connection = EndpointConnection(base_url="http://saved:8000/v1", source="saved")
     monkeypatch.setattr(
         app_config,
         "load_app_config",
         lambda: AppConfig(
-            credential_preferences={"vllm": preference}, endpoint_connections={"vllm": connection}
+            connection_preferences={"vllm": preference}, endpoint_connections={"vllm": connection}
         ),
     )
     monkeypatch.setenv("VLLM_BASE_URL", "http://environment:8000/v1")

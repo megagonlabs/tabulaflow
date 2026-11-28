@@ -429,8 +429,12 @@ class ChatSession:
 
     @staticmethod
     def _api_key_from_model(model: object | None) -> str | None:
+        from tabulaflow.agents.chatgpt import CHATGPT_CLIENT_PLACEHOLDER
+
         key = getattr(getattr(model, "client", None), "api_key", None)
-        return key if isinstance(key, str) and key else None
+        if not isinstance(key, str) or not key or key == CHATGPT_CLIENT_PLACEHOLDER:
+            return None
+        return key
 
     def resolve_api_keys(self) -> tuple[str | None, str | None]:
         """Resolve API keys for the configured main and subagent providers.

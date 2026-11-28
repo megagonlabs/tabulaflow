@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from dataclasses import replace
 from enum import StrEnum
-import os
 from typing import TYPE_CHECKING
 
-from tabulaflow.app.config import ResolvedLLMConfig
+from tabulaflow.app.config import ConnectionPreference, ResolvedLLMConfig
 
 if TYPE_CHECKING:
     from tabulaflow.agents import AgentRuntimeConfig
+    from tabulaflow.app.credentials import ChatGPTCredentialStore
 
 
 class AppLLMServiceTier(StrEnum):
@@ -47,15 +49,34 @@ def _resolve_startup_llm_config() -> ResolvedLLMConfig:
     from tabulaflow.app.credentials import activate_vllm_connection, load_saved_api_keys
 
     config = load_app_config()
-    overridden = load_saved_api_keys(preferences=config.credential_preferences)
+    overridden = load_saved_api_keys(preferences=config.connection_preferences)
     endpoint = config.endpoint_connections.get("vllm")
     if endpoint is not None and endpoint.source == "saved":
         overridden.setdefault("VLLM_BASE_URL", os.getenv("VLLM_BASE_URL", ""))
         overridden.setdefault("VLLM_API_KEY", os.getenv("VLLM_API_KEY", ""))
-        preference = config.credential_preferences.get("vllm")
+        preference = config.connection_preferences.get("vllm")
         api_key = os.getenv("VLLM_API_KEY", "") if preference is not None and preference.source == "saved" else ""
         activate_vllm_connection(endpoint.base_url, api_key)
     return replace(resolve_llm_config(config), environment_variables=overridden)
+
+
+def _restore_chatgpt_auth(
+    preferences: Mapping[str, ConnectionPreference],
+    store: ChatGPTCredentialStore | None = None,
+) -> None:
+    """Restore the explicitly selected ChatGPT account into the agent runtime."""
+    from tabulaflow.agents.chatgpt import ChatGPTAuth
+    from tabulaflow.agents.runtime import set_chatgpt_auth
+    from tabulaflow.app.config import ChatGPTPreference
+    from tabulaflow.app.credentials import ChatGPTCredentialStore
+
+    preference = preferences.get("openai")
+    if not isinstance(preference, ChatGPTPreference):
+        set_chatgpt_auth(None)
+        return
+    credentials = store or ChatGPTCredentialStore()
+    credential = credentials.get(preference.credential_id)
+    set_chatgpt_auth(ChatGPTAuth(credential, credentials) if credential is not None else None)
 
 
 def run_chat(
@@ -79,6 +100,7 @@ def run_chat(
     from tabulaflow.app.tui import run_tui
 
     initialize_agent_runtime(_app_agent_runtime_config(startup_llm.requests_per_minute))
+    _restore_chatgpt_auth(startup_llm.connection_preferences)
     asyncio.run(
         run_tui(
             llm_config=startup_llm,

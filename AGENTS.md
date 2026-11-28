@@ -52,3 +52,4 @@ They are organized into six layers: `core <- data <- output <- agents <- {app, r
 - Keep code clean, minimal and intuitive. Do not over-engineer or over-abstract.
 - Do not write comments if the code is self-explanatory. Write comments for complicated or tricky logic.
 - For large changes with multiple design decisions or multiple alternative implementations, discuss the design choices I need to make first.
+- When writing user-facing docs, be concise and intuitive. Do not expose implementation details that user should not know about.  

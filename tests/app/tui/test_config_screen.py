@@ -11,7 +11,7 @@ from textual.screen import Screen
 from textual.style import Style
 from textual.widgets import Input, Static
 
-from tabulaflow.app.config import EndpointConnection, CredentialPreference, LLMConfig, LLMRoleConfig, ResolvedLLMConfig
+from tabulaflow.app.config import EndpointConnection, APIKeyPreference, LLMConfig, LLMRoleConfig, ResolvedLLMConfig
 from tabulaflow.app.credentials import APIKeyStore
 from tabulaflow.app.model_catalog import VLLMDiscoveryResult, VLLMModelDiscovery
 from tabulaflow.app.providers import provider_spec
@@ -620,7 +620,7 @@ async def test_connection_screen_offers_both_sources_even_with_identical_keys(
     auth = APIKeyScreen(
         provider_spec("openai"),
         credential_store=store,
-        preferred_saved_variable="OPENAI_API_KEY",
+        preferred_connection=APIKeyPreference(source="saved", variable="OPENAI_API_KEY"),
     )
 
     class PickerApp(App[None]):
@@ -760,13 +760,14 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
 
         auth = app.screen
         assert isinstance(auth, APIKeyScreen)
+        await pilot.press("down")
         key_input = auth.query_one("#api-key-input", Input)
         assert key_input.display
         assert key_input.password
         assert key_input.region.x == auth.query_one("#api-key-paste-label", Static).region.x + 4
         assert key_input.parent == auth.query_one("#api-key-paste")
         assert not auth.query_one("#api-key-options", Static).display
-        assert auth.query_one("#api-key-paste").styles.margin.top == 0
+        assert auth.query_one("#api-key-paste").styles.margin.top == 1
         assert "Paste API key" in str(auth.query_one("#api-key-paste-label", Static).render())
         assert "credentials.json" not in str(auth.query_one("#api-key-status", Static).render())
         assert key_input.has_focus
@@ -788,7 +789,7 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
 
     result = app.results[0]
     assert result is not None and result.config == _CONFIG
-    assert result.credential_preferences == {"openai": CredentialPreference(source="saved", variable="OPENAI_API_KEY")}
+    assert result.connection_preferences == {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
 
 
 async def test_cancelling_model_picker_after_key_change_still_applies_credentials(
@@ -806,7 +807,7 @@ async def test_cancelling_model_picker_after_key_change_still_applies_credential
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         picker._cursor = 0
-        await pilot.press("enter", "enter", "down", *"sk-replacement-secret", "enter")
+        await pilot.press("enter", "enter", "down", "down", *"sk-replacement-secret", "enter")
         await pilot.pause()
 
         assert store.get("OPENAI_API_KEY") == "sk-replacement-secret"
@@ -821,7 +822,7 @@ async def test_cancelling_model_picker_after_key_change_still_applies_credential
 
     result = app.results[0]
     assert result is not None and result.config == _CONFIG
-    assert result.credential_preferences == {"openai": CredentialPreference(source="saved", variable="OPENAI_API_KEY")}
+    assert result.connection_preferences == {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
 
 
 async def test_saved_key_can_be_selected_explicitly(
@@ -854,8 +855,8 @@ async def test_saved_key_can_be_selected_explicitly(
         await pilot.pause()
         assert os.environ["ANTHROPIC_API_KEY"] == "sk-saved-secret"
         assert _active_screen(app) == picker
-        assert picker.credential_preferences == {
-            "anthropic": CredentialPreference(source="saved", variable="ANTHROPIC_API_KEY")
+        assert picker.connection_preferences == {
+            "anthropic": APIKeyPreference(source="saved", variable="ANTHROPIC_API_KEY")
         }
 
 
@@ -867,12 +868,12 @@ async def test_environment_selection_restores_automatic_precedence(
     monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("OPENAI_API_KEY", "sk-saved-secret")
-    preference = CredentialPreference(source="saved", variable="OPENAI_API_KEY")
+    preference = APIKeyPreference(source="saved", variable="OPENAI_API_KEY")
     screen = ConfigScreen(
         ResolvedLLMConfig(
             _CONFIG,
             _CONFIG,
-            credential_preferences={"openai": preference},
+            connection_preferences={"openai": preference},
             environment_variables={"OPENAI_API_KEY": "sk-environment-secret"},
         ),
         credential_store=store,
@@ -888,12 +889,12 @@ async def test_environment_selection_restores_automatic_precedence(
         await pilot.pause()
         assert os.environ["OPENAI_API_KEY"] == "sk-environment-secret"
         assert _active_screen(app) == picker
-        assert picker.credential_preferences == {}
+        assert picker.connection_preferences == {}
         await pilot.press("escape", "escape")
         await pilot.pause()
 
     result = app.results[0]
-    assert result is not None and result.credential_preferences == {}
+    assert result is not None and result.connection_preferences == {}
     assert result.environment_variables == {"OPENAI_API_KEY": "sk-environment-secret"}
 
 
@@ -1001,7 +1002,7 @@ async def test_vllm_provider_connects_and_auto_selects_single_model(
     assert picker.endpoint_connections == {
         "vllm": EndpointConnection(base_url="http://127.0.0.1:8000/v1", source="saved")
     }
-    assert picker.credential_preferences == {}
+    assert picker.connection_preferences == {}
 
 
 async def test_vllm_connection_requests_key_after_authentication_failure(

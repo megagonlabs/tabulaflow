@@ -207,6 +207,13 @@ class _ThrottledModel(WrapperModel):
 
 
 def _build_base(llm: str) -> Model:
+    provider, _, model_name = llm.partition(":")
+    if provider in {"openai", "openai-responses"}:
+        chatgpt_auth = _get_agent_runtime().chatgpt_auth()
+        if chatgpt_auth is not None:
+            from tabulaflow.agents.chatgpt import build_chatgpt_model
+
+            return cast(Model, build_chatgpt_model(model_name, chatgpt_auth))
     if llm.startswith("google-cloud:claude"):
         import os
 

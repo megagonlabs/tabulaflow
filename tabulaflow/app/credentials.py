@@ -1,4 +1,4 @@
-"""Local API-key persistence for the interactive application."""
+"""Owner-only local credential persistence for the interactive application."""
 
 from __future__ import annotations
 
@@ -7,10 +7,15 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
+
+from filelock import FileLock
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from tabulaflow._paths import DEFAULT_HOME_DIR
+from tabulaflow.agents.chatgpt import ChatGPTCredential
 from tabulaflow.agents.runtime import invalidate_model_cache
-from tabulaflow.app.config import CredentialPreference
+from tabulaflow.app.config import APIKeyPreference, ConnectionPreference
 
 CREDENTIALS_PATH = DEFAULT_HOME_DIR / "credentials.json"
 
@@ -26,72 +31,155 @@ class InvalidCredentialStoreError(ValueError):
     """The credential store could not be parsed or validated."""
 
 
-class APIKeyStore:
-    """Persist API keys by the environment variable consumed by their provider."""
+class _CredentialDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-    def __init__(self, path: Path = CREDENTIALS_PATH) -> None:
+    schema_version: Literal[2] = 2
+    api_keys: dict[str, str] = Field(default_factory=dict)
+    chatgpt_accounts: dict[str, ChatGPTCredential] = Field(default_factory=dict)
+
+    @field_validator("api_keys")
+    @classmethod
+    def valid_api_keys(cls, values: dict[str, str]) -> dict[str, str]:
+        """Reject empty names and keys."""
+        if not all(name and key.strip() for name, key in values.items()):
+            raise ValueError("API keys must have non-empty names and values")
+        return values
+
+
+class _CredentialFile:
+    def __init__(self, path: Path) -> None:
         self.path = path
 
-    def load(self) -> dict[str, str]:
-        """Load saved keys without modifying process credentials."""
+    def lock(self) -> FileLock:
+        return FileLock(f"{self.path}.lock")
+
+    def load(self) -> _CredentialDocument:
         try:
             with self.path.open() as file:
                 values = json.load(file)
         except FileNotFoundError:
-            return {}
+            return _CredentialDocument()
         except (OSError, json.JSONDecodeError) as error:
-            raise InvalidCredentialStoreError(self._invalid_message()) from error
-        if not isinstance(values, dict) or not all(
-            isinstance(name, str) and name and isinstance(key, str) and key.strip() for name, key in values.items()
-        ):
-            raise InvalidCredentialStoreError(self._invalid_message())
-        return values
+            raise InvalidCredentialStoreError(self.invalid_message()) from error
+        try:
+            return _CredentialDocument.model_validate(values)
+        except ValidationError as error:
+            raise InvalidCredentialStoreError(self.invalid_message()) from error
 
-    def get(self, name: str) -> str | None:
-        """Return one saved key, if present."""
-        return self.load().get(name)
-
-    def save(self, name: str, key: str) -> None:
-        """Atomically save a key in an owner-only file."""
-        values = self.load()
-        values[name] = key
-        self._write(values)
-
-    def delete(self, name: str) -> None:
-        """Remove a saved key if present."""
-        values = self.load()
-        if name in values:
-            del values[name]
-            self._write(values)
-
-    def _write(self, values: dict[str, str]) -> None:
+    def save(self, document: _CredentialDocument) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         descriptor, temporary_name = tempfile.mkstemp(prefix=f".{self.path.name}.", dir=self.path.parent)
         temporary_path = Path(temporary_name)
         try:
             with os.fdopen(descriptor, "w") as file:
-                json.dump(values, file, indent=2)
+                json.dump(document.model_dump(mode="json"), file, indent=2)
                 file.write("\n")
             os.replace(temporary_path, self.path)
         finally:
             temporary_path.unlink(missing_ok=True)
 
-    def _invalid_message(self) -> str:
+    def invalid_message(self) -> str:
         path = str(self.path).replace(str(Path.home()), "~", 1)
         return f"Invalid credential store: {path}. Fix or delete the file."
+
+
+class APIKeyStore:
+    """Persist API keys by the environment variable consumed by their provider."""
+
+    def __init__(self, path: Path = CREDENTIALS_PATH) -> None:
+        self.path = path
+        self._file = _CredentialFile(path)
+
+    def load(self) -> dict[str, str]:
+        """Load saved keys without modifying process credentials."""
+        return dict(self._file.load().api_keys)
+
+    def get(self, name: str) -> str | None:
+        """Return one saved key, if present."""
+        return self._file.load().api_keys.get(name)
+
+    def save(self, name: str, key: str) -> None:
+        """Atomically save a key in an owner-only file."""
+        with self._file.lock():
+            document = self._file.load()
+            document.api_keys[name] = key
+            self._file.save(document)
+
+    def delete(self, name: str) -> None:
+        """Remove a saved key if present."""
+        with self._file.lock():
+            document = self._file.load()
+            if name in document.api_keys:
+                del document.api_keys[name]
+                self._file.save(document)
+
+
+class ChatGPTCredentialStore:
+    """Persist independent ChatGPT account registrations."""
+
+    def __init__(self, path: Path = CREDENTIALS_PATH) -> None:
+        self.path = path
+        self._file = _CredentialFile(path)
+
+    def lock(self) -> FileLock:
+        """Return the cross-process lock shared with token refresh."""
+        return FileLock(f"{self.path}.chatgpt-refresh.lock")
+
+    def list(self) -> tuple[ChatGPTCredential, ...]:
+        """Return saved accounts in stable display order."""
+        accounts = self._file.load().chatgpt_accounts.values()
+        return tuple(sorted(accounts, key=lambda account: (account.display_label.casefold(), account.id)))
+
+    def get(self, credential_id: str) -> ChatGPTCredential | None:
+        """Return one account registration."""
+        return self._file.load().chatgpt_accounts.get(credential_id)
+
+    def save(self, credential: ChatGPTCredential) -> ChatGPTCredential:
+        """Save one account without combining registrations or credentials."""
+        with self._file.lock():
+            document = self._file.load()
+            existing = next(
+                (
+                    account
+                    for account in document.chatgpt_accounts.values()
+                    if account.issuer == credential.issuer
+                    and account.client_id == credential.client_id
+                    and account.subject == credential.subject
+                ),
+                None,
+            )
+            if existing is not None:
+                credential = credential.model_copy(update={"id": existing.id})
+            document.chatgpt_accounts[credential.id] = credential
+            self._file.save(document)
+            return credential
+
+    def delete(self, credential_id: str) -> None:
+        """Remove one account registration."""
+        with self._file.lock():
+            document = self._file.load()
+            if credential_id in document.chatgpt_accounts:
+                del document.chatgpt_accounts[credential_id]
+                self._file.save(document)
 
 
 def load_saved_api_keys(
     store: APIKeyStore | None = None,
     *,
-    preferences: Mapping[str, CredentialPreference] | None = None,
+    preferences: Mapping[str, ConnectionPreference] | None = None,
 ) -> dict[str, str]:
     """Load saved keys and return the original environment values for their names."""
     credentials = store or APIKeyStore()
-    preferred_variables = {
-        preference.variable for preference in (preferences or {}).values() if preference.source == "saved"
+    api_preferences = {
+        provider: preference
+        for provider, preference in (preferences or {}).items()
+        if isinstance(preference, APIKeyPreference)
     }
-    explicit_variables = {preference.variable for preference in (preferences or {}).values()}
+    preferred_variables = {
+        preference.variable for preference in api_preferences.values() if preference.source == "saved"
+    }
+    explicit_variables = {preference.variable for preference in api_preferences.values()}
     environment_variables: dict[str, str] = {}
     for name, key in credentials.load().items():
         environment_key = os.getenv(name, "")

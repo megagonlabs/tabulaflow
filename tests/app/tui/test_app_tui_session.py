@@ -1411,7 +1411,7 @@ async def test_config_selection_persists_and_starts_one_activation(monkeypatch: 
         await pilot.pause()
 
         assert session.selected_llm_config == config
-        assert updates == [{"llm": config, "credential_preferences": {}, "endpoint_connections": {}}]
+        assert updates == [{"llm": config, "connection_preferences": {}, "endpoint_connections": {}}]
         assert activations == [selection]
 
 

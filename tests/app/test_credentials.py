@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tabulaflow.app.config import CredentialPreference
+from tabulaflow.app.config import APIKeyPreference
 from tabulaflow.app.credentials import (
     APIKeyStore,
     InvalidCredentialStoreError,
@@ -34,7 +34,6 @@ def test_store_round_trip_uses_owner_only_file_and_atomic_replace(tmp_path: Path
 
 def test_invalid_store_error_does_not_expose_contents(tmp_path: Path) -> None:
     path = tmp_path / "credentials.json"
-    path.write_text('{"OPENAI_API_KEY": "secret-value"}')
     store = APIKeyStore(path)
     store.save("ANTHROPIC_API_KEY", "saved")
 
@@ -67,7 +66,7 @@ def test_preferred_saved_key_overrides_environment(tmp_path: Path, monkeypatch: 
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("OPENAI_API_KEY", "saved-openai")
     monkeypatch.setenv("OPENAI_API_KEY", "environment-openai")
-    preferences = {"openai": CredentialPreference(source="saved", variable="OPENAI_API_KEY")}
+    preferences = {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
 
     overridden = load_saved_api_keys(store, preferences=preferences)
 
@@ -92,10 +91,14 @@ def test_activate_pasted_key_persists_and_invalidates_models(
         activate_api_key("OPENAI_API_KEY", "  ", store=store)
 
 
-def test_saved_store_contains_only_environment_names_and_keys(tmp_path: Path) -> None:
+def test_saved_store_uses_versioned_api_key_namespace(tmp_path: Path) -> None:
     path = tmp_path / "credentials.json"
     APIKeyStore(path).save("OPENAI_API_KEY", "sk-test")
-    assert json.loads(path.read_text()) == {"OPENAI_API_KEY": "sk-test"}
+    assert json.loads(path.read_text()) == {
+        "schema_version": 2,
+        "api_keys": {"OPENAI_API_KEY": "sk-test"},
+        "chatgpt_accounts": {},
+    }
 
 
 def test_explicit_environment_key_is_not_replaced_by_saved_key(
@@ -104,7 +107,7 @@ def test_explicit_environment_key_is_not_replaced_by_saved_key(
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("VLLM_API_KEY", "saved-key")
     monkeypatch.setenv("VLLM_API_KEY", "environment-key")
-    preferences = {"vllm": CredentialPreference(source="environment", variable="VLLM_API_KEY")}
+    preferences = {"vllm": APIKeyPreference(source="environment", variable="VLLM_API_KEY")}
 
     environment = load_saved_api_keys(store, preferences=preferences)
 
