@@ -18,7 +18,6 @@ from tabulaflow.agents.runtime import invalidate_model_cache
 from tabulaflow.app.config import APIKeyPreference, ConnectionPreference
 
 CREDENTIALS_PATH = DEFAULT_HOME_DIR / "credentials.json"
-_CREDENTIAL_SCHEMA_VERSION = 2
 
 
 def mask_api_key(key: str | None) -> str | None:
@@ -63,10 +62,6 @@ class _CredentialFile:
             return _CredentialDocument()
         except (OSError, json.JSONDecodeError) as error:
             raise InvalidCredentialStoreError(self.invalid_message()) from error
-        if isinstance(values, dict) and all(
-            isinstance(name, str) and name and isinstance(key, str) and key.strip() for name, key in values.items()
-        ):
-            return _CredentialDocument(api_keys=values)
         try:
             return _CredentialDocument.model_validate(values)
         except ValidationError as error:

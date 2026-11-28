@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, TypeAlias
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from tabulaflow._paths import DEFAULT_HOME_DIR
 from tabulaflow.agents.llm import ReasoningLevel, uses_openai_responses
 
@@ -158,17 +158,6 @@ class AppConfig(BaseModel):
     connection_preferences: dict[str, ConnectionPreference] = Field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = Field(default_factory=dict)
     chatgpt_host_id: str | None = Field(default=None, min_length=1)
-
-    @model_validator(mode="before")
-    @classmethod
-    def migrate_credential_preferences(cls, values: object) -> object:
-        """Migrate the original API-key-only preference field."""
-        if not isinstance(values, dict) or "credential_preferences" not in values:
-            return values
-        migrated = dict(values)
-        migrated.setdefault("connection_preferences", migrated["credential_preferences"])
-        del migrated["credential_preferences"]
-        return migrated
 
 
 @dataclass(frozen=True)

@@ -8,14 +8,14 @@ import pytest
 from tabulaflow.agents.chatgpt import ChatGPTCredential
 from tabulaflow.app.config import (
     OPENAI_DEFAULT_LLM_CONFIG,
-    APIKeyPreference,
     AppConfig,
     ChatGPTPreference,
+    InvalidAppConfigError,
     load_app_config,
     resolve_llm_config,
     save_app_config,
 )
-from tabulaflow.app.credentials import APIKeyStore, ChatGPTCredentialStore
+from tabulaflow.app.credentials import APIKeyStore, ChatGPTCredentialStore, InvalidCredentialStoreError
 
 
 def _credential(credential_id: str, *, subject: str = "subject-1") -> ChatGPTCredential:
@@ -51,19 +51,17 @@ def test_chatgpt_preference_and_host_id_round_trip(tmp_path: Path) -> None:
     }
 
 
-def test_legacy_credential_preferences_are_migrated(tmp_path: Path) -> None:
+def test_legacy_credential_preferences_are_rejected(tmp_path: Path) -> None:
     path = tmp_path / "app_config.json"
-    path.write_text(
-        json.dumps(
-            {"credential_preferences": {"openai": {"source": "saved", "variable": "OPENAI_API_KEY"}}}
-        )
+    contents = json.dumps(
+        {"credential_preferences": {"openai": {"source": "saved", "variable": "OPENAI_API_KEY"}}}
     )
+    path.write_text(contents)
 
-    config = load_app_config(str(path))
+    with pytest.raises(InvalidAppConfigError, match="credential_preferences"):
+        load_app_config(str(path))
 
-    assert config.connection_preferences == {
-        "openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")
-    }
+    assert path.read_text() == contents
 
 
 def test_chatgpt_preference_overrides_environment_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,19 +76,19 @@ def test_chatgpt_preference_overrides_environment_api_key(monkeypatch: pytest.Mo
     assert resolved.automatic_env is None
 
 
-def test_legacy_flat_credentials_upgrade_without_losing_api_keys(tmp_path: Path) -> None:
+def test_flat_credentials_are_rejected_without_migration(tmp_path: Path) -> None:
     path = tmp_path / "credentials.json"
-    path.write_text('{"OPENAI_API_KEY": "saved-key"}')
+    contents = '{"OPENAI_API_KEY": "saved-key"}'
+    path.write_text(contents)
     keys = APIKeyStore(path)
     accounts = ChatGPTCredentialStore(path)
 
-    assert keys.load() == {"OPENAI_API_KEY": "saved-key"}
-    accounts.save(_credential("credential-1"))
-    keys.save("ANTHROPIC_API_KEY", "anthropic-key")
+    with pytest.raises(InvalidCredentialStoreError, match="credentials.json"):
+        keys.load()
+    with pytest.raises(InvalidCredentialStoreError, match="credentials.json"):
+        accounts.save(_credential("credential-1"))
 
-    assert keys.load() == {"OPENAI_API_KEY": "saved-key", "ANTHROPIC_API_KEY": "anthropic-key"}
-    assert accounts.get("credential-1") == _credential("credential-1")
-    assert json.loads(path.read_text())["schema_version"] == 2
+    assert path.read_text() == contents
 
 
 def test_same_email_accounts_remain_independent(tmp_path: Path) -> None:

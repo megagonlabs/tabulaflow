@@ -34,7 +34,6 @@ def test_store_round_trip_uses_owner_only_file_and_atomic_replace(tmp_path: Path
 
 def test_invalid_store_error_does_not_expose_contents(tmp_path: Path) -> None:
     path = tmp_path / "credentials.json"
-    path.write_text('{"OPENAI_API_KEY": "secret-value"}')
     store = APIKeyStore(path)
     store.save("ANTHROPIC_API_KEY", "saved")
 
