@@ -881,9 +881,10 @@ class TabulaflowApp(App[None]):
                 None,
                 config,
                 automatic_env,
-                credential_preferences=selection.credential_preferences,
+                connection_preferences=selection.connection_preferences,
                 endpoint_connections=selection.endpoint_connections,
                 environment_variables=selection.environment_variables,
+                chatgpt_host_id=selection.chatgpt_host_id,
             ), None
         return selection, self._vllm_discovery_status(result)
 
@@ -1361,11 +1362,19 @@ class TabulaflowApp(App[None]):
             session.apply_llm_request_rate(selection.config.requests_per_minute)
         session.select_llm_config(selection.config)
         self._llm_config = selection
-        update_app_config(
-            llm=selection.selection,
-            credential_preferences=selection.credential_preferences,
-            endpoint_connections=selection.endpoint_connections,
-        )
+        if selection.chatgpt_host_id is None:
+            update_app_config(
+                llm=selection.selection,
+                connection_preferences=selection.connection_preferences,
+                endpoint_connections=selection.endpoint_connections,
+            )
+        else:
+            update_app_config(
+                llm=selection.selection,
+                connection_preferences=selection.connection_preferences,
+                endpoint_connections=selection.endpoint_connections,
+                chatgpt_host_id=selection.chatgpt_host_id,
+            )
         self._refresh_bottom_status()
         self._start_llm_activation(selection)
 

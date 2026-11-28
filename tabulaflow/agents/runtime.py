@@ -12,6 +12,7 @@ from aiolimiter import AsyncLimiter
 from tabulaflow.agents.config import AgentRuntimeConfig
 
 if TYPE_CHECKING:
+    from tabulaflow.agents.chatgpt import ChatGPTAuth
     from tabulaflow.agents.tools.browser.manager import WebBrowserManager
 
 _ModelT = TypeVar("_ModelT")
@@ -25,6 +26,7 @@ class _AgentRuntime:
         self._embedding_throttles: dict[asyncio.AbstractEventLoop, _ThrottlePair] = {}
         self._base_models: dict[asyncio.AbstractEventLoop, dict[str, Any]] = {}
         self._browser_manager: WebBrowserManager | None = None
+        self._chatgpt_auth: ChatGPTAuth | None = None
         self._resource_lock = threading.Lock()
 
     def llm_throttles(self) -> _ThrottlePair:
@@ -66,6 +68,16 @@ class _AgentRuntime:
         with self._resource_lock:
             self._base_models.clear()
 
+    def set_chatgpt_auth(self, auth: ChatGPTAuth | None) -> None:
+        """Select the ChatGPT account used by subsequently built OpenAI models."""
+        with self._resource_lock:
+            self._chatgpt_auth = auth
+            self._base_models.clear()
+
+    def chatgpt_auth(self) -> ChatGPTAuth | None:
+        """Return the active ChatGPT account, if any."""
+        return self._chatgpt_auth
+
     def get_browser_manager(self) -> WebBrowserManager:
         if self._browser_manager is None:
             with self._resource_lock:
@@ -85,6 +97,7 @@ class _AgentRuntime:
         self._embedding_throttles.clear()
         self._base_models.clear()
         self._browser_manager = None
+        self._chatgpt_auth = None
 
     @staticmethod
     def _throttles(
@@ -135,6 +148,16 @@ def invalidate_model_cache() -> None:
     _get_agent_runtime().invalidate_base_models()
 
 
+def set_chatgpt_auth(auth: ChatGPTAuth | None) -> None:
+    """Select a ChatGPT account for OpenAI models, or restore API-key auth."""
+    _get_agent_runtime().set_chatgpt_auth(auth)
+
+
+def get_chatgpt_auth() -> ChatGPTAuth | None:
+    """Return the active ChatGPT account authentication."""
+    return _get_agent_runtime().chatgpt_auth()
+
+
 def _get_agent_runtime() -> _AgentRuntime:
     global _runtime
     if _runtime is None:
@@ -153,4 +176,10 @@ async def _reset_agent_runtime_for_tests() -> None:
         await runtime.close()
 
 
-__all__ = ["initialize_agent_runtime", "invalidate_model_cache", "set_llm_requests_per_minute"]
+__all__ = [
+    "get_chatgpt_auth",
+    "initialize_agent_runtime",
+    "invalidate_model_cache",
+    "set_chatgpt_auth",
+    "set_llm_requests_per_minute",
+]

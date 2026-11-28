@@ -6,10 +6,10 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from tabulaflow._paths import DEFAULT_HOME_DIR
 from tabulaflow.agents.llm import ReasoningLevel, uses_openai_responses
 
@@ -109,13 +109,25 @@ RECOMMENDED_SUBAGENT_MODELS: tuple[str, ...] = (
 )
 
 
-class CredentialPreference(BaseModel):
-    """A provider credential source explicitly selected in the app."""
+class APIKeyPreference(BaseModel):
+    """An API-key source explicitly selected in the app."""
 
     model_config = ConfigDict(extra="forbid")
 
     source: Literal["environment", "saved"]
     variable: str = Field(min_length=1)
+
+
+class ChatGPTPreference(BaseModel):
+    """A saved ChatGPT account selected for OpenAI models."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["chatgpt"]
+    credential_id: str = Field(min_length=1)
+
+
+ConnectionPreference = Annotated[APIKeyPreference | ChatGPTPreference, Field(discriminator="source")]
 
 
 class EndpointConnection(BaseModel):
@@ -143,8 +155,20 @@ class AppConfig(BaseModel):
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=(), extra="forbid")
 
     llm: LLMConfig | Literal["off"] | None = None
-    credential_preferences: dict[str, CredentialPreference] = Field(default_factory=dict)
+    connection_preferences: dict[str, ConnectionPreference] = Field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = Field(default_factory=dict)
+    chatgpt_host_id: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_credential_preferences(cls, values: object) -> object:
+        """Migrate the original API-key-only preference field."""
+        if not isinstance(values, dict) or "credential_preferences" not in values:
+            return values
+        migrated = dict(values)
+        migrated.setdefault("connection_preferences", migrated["credential_preferences"])
+        del migrated["credential_preferences"]
+        return migrated
 
 
 @dataclass(frozen=True)
@@ -154,9 +178,10 @@ class ResolvedLLMConfig:
     selection: LLMConfig | Literal["off"] | None
     config: LLMConfig | None
     automatic_env: str | None = None
-    credential_preferences: dict[str, CredentialPreference] = field(default_factory=dict)
+    connection_preferences: dict[str, ConnectionPreference] = field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = field(default_factory=dict)
     environment_variables: dict[str, str] = field(default_factory=dict)
+    chatgpt_host_id: str | None = None
 
     @property
     def requests_per_minute(self) -> LLMRequestsPerMinute:
@@ -176,35 +201,33 @@ class ResolvedLLMConfig:
 
 def resolve_llm_config(config: AppConfig) -> ResolvedLLMConfig:
     """Resolve persisted intent into the effective runtime configuration."""
-    preferences = config.credential_preferences
-    endpoints = config.endpoint_connections
+    preferences = config.connection_preferences
+
+    def resolved(
+        selection: LLMConfig | Literal["off"] | None,
+        llm_config: LLMConfig | None,
+        automatic_env: str | None = None,
+    ) -> ResolvedLLMConfig:
+        return ResolvedLLMConfig(
+            selection,
+            llm_config,
+            automatic_env,
+            connection_preferences=preferences,
+            endpoint_connections=config.endpoint_connections,
+            chatgpt_host_id=config.chatgpt_host_id,
+        )
+
     if config.llm == LLM_OFF:
-        return ResolvedLLMConfig(
-            selection=LLM_OFF, config=None, credential_preferences=preferences, endpoint_connections=endpoints
-        )
+        return resolved(LLM_OFF, None)
     if isinstance(config.llm, LLMConfig):
-        return ResolvedLLMConfig(
-            selection=config.llm, config=config.llm, credential_preferences=preferences, endpoint_connections=endpoints
-        )
+        return resolved(config.llm, config.llm)
+    if isinstance(preferences.get("openai"), ChatGPTPreference):
+        return resolved(None, OPENAI_DEFAULT_LLM_CONFIG)
     if os.getenv("OPENAI_API_KEY", "").strip():
-        return ResolvedLLMConfig(
-            None,
-            OPENAI_DEFAULT_LLM_CONFIG,
-            "OPENAI_API_KEY",
-            credential_preferences=preferences,
-            endpoint_connections=endpoints,
-        )
+        return resolved(None, OPENAI_DEFAULT_LLM_CONFIG, "OPENAI_API_KEY")
     if os.getenv("ANTHROPIC_API_KEY", "").strip():
-        return ResolvedLLMConfig(
-            None,
-            ANTHROPIC_DEFAULT_LLM_CONFIG,
-            "ANTHROPIC_API_KEY",
-            credential_preferences=preferences,
-            endpoint_connections=endpoints,
-        )
-    return ResolvedLLMConfig(
-        selection=None, config=None, credential_preferences=preferences, endpoint_connections=endpoints
-    )
+        return resolved(None, ANTHROPIC_DEFAULT_LLM_CONFIG, "ANTHROPIC_API_KEY")
+    return resolved(None, None)
 
 
 def load_app_config(path: str = APP_CONFIG_PATH) -> AppConfig:

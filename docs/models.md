@@ -16,6 +16,9 @@ Choose one provider and configure it before launching TabulaFlow:
     tabulaflow
     ```
 
+    To use a ChatGPT subscription instead, launch TabulaFlow and choose
+    **Continue with ChatGPT subscription** under OpenAI in `/config`.
+
 === "Anthropic"
 
     ```bash
@@ -77,11 +80,16 @@ overrides the environment default across restarts. Saved vLLM URLs and connectio
 source preferences are stored in `app_config.json`; their keys remain in
 `credentials.json`.
 
+ChatGPT account registrations and renewable OAuth tokens are stored separately
+from API keys in the same protected credential file. TabulaFlow refreshes tokens
+near expiry and keeps each account's credentials independent. The selected
+account and non-secret host identifier are stored in `app_config.json`.
+
 ## Supported providers
 
 TabulaFlow supports the provider routes below through Pydantic AI. The tables
-list the environment settings for shell-based configuration; API-key providers
-and vLLM can also be configured interactively in `/config`.
+list the environment settings for shell-based configuration; API-key providers,
+ChatGPT subscriptions, and vLLM can also be configured interactively in `/config`.
 
 ### API key providers
 

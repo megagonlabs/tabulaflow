@@ -16,7 +16,10 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Static
 
+from tabulaflow.agents.chatgpt import ChatGPTError, ChatGPTModel
 from tabulaflow.agents.llm import ReasoningLevel
+from tabulaflow.agents.runtime import get_chatgpt_auth
+from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
 from tabulaflow.app.config import (
     ANTHROPIC_DEFAULT_LLM_CONFIG,
     APP_CONFIG_PATH,
@@ -25,7 +28,9 @@ from tabulaflow.app.config import (
     OPENAI_DEFAULT_LLM_CONFIG,
     RECOMMENDED_MAIN_MODELS,
     RECOMMENDED_SUBAGENT_MODELS,
-    CredentialPreference,
+    APIKeyPreference,
+    ChatGPTPreference,
+    ConnectionPreference,
     EndpointConnection,
     LLMRoleConfig,
     ResolvedLLMConfig,
@@ -39,7 +44,8 @@ from tabulaflow.app.model_catalog import (
 from tabulaflow.app.providers import ProviderSpec, provider_spec
 from tabulaflow.app.tui.screens.providers import (
     APIKeyScreen,
-    APIKeySelection,
+    ChatGPTSelection,
+    ConnectionSelection,
     ProviderPickerScreen,
     VLLMConnectionScreen,
     VLLMConnectionSelection,
@@ -118,9 +124,11 @@ class ModelPickerScreen(Screen[str | None]):
         catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
         vllm_discovery: VLLMModelDiscovery | None = None,
         credential_store: APIKeyStore | None = None,
-        credential_preferences: dict[str, CredentialPreference] | None = None,
+        connection_preferences: dict[str, ConnectionPreference] | None = None,
         endpoint_connections: dict[str, EndpointConnection] | None = None,
         environment_variables: dict[str, str] | None = None,
+        chatgpt_oauth: ChatGPTOAuth | None = None,
+        chatgpt_host_id: str | None = None,
     ) -> None:
         super().__init__()
         self._role = role
@@ -129,9 +137,13 @@ class ModelPickerScreen(Screen[str | None]):
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
-        self._credential_preferences = dict(credential_preferences or {})
+        self._connection_preferences = dict(connection_preferences or {})
         self._endpoint_connections = dict(endpoint_connections or {})
         self._environment_variables = dict(environment_variables or {})
+        self._chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
+        self._chatgpt_host_id = chatgpt_host_id
+        self._chatgpt_models: tuple[ChatGPTModel, ...] = ()
+        self._catalog_error = ""
         self._credentials_changed = False
         recommended = RECOMMENDED_MAIN_MODELS if role == "main" else RECOMMENDED_SUBAGENT_MODELS
         self._recommendations = recommended
@@ -147,12 +159,16 @@ class ModelPickerScreen(Screen[str | None]):
         return self._credentials_changed
 
     @property
-    def credential_preferences(self) -> dict[str, CredentialPreference]:
-        return self._credential_preferences
+    def connection_preferences(self) -> dict[str, ConnectionPreference]:
+        return self._connection_preferences
 
     @property
     def endpoint_connections(self) -> dict[str, EndpointConnection]:
         return self._endpoint_connections
+
+    @property
+    def chatgpt_host_id(self) -> str | None:
+        return self._chatgpt_host_id
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-picker"):
@@ -167,14 +183,29 @@ class ModelPickerScreen(Screen[str | None]):
         self.run_worker(self._load_catalog(), exclusive=True)
 
     async def _load_catalog(self) -> None:
-        available = await self._catalog_loader()
-        result = await self._vllm_discovery.warm() if self._provider == "vllm" else None
-        vllm_models = result.models if result is not None else ()
+        available: tuple[str, ...] = ()
+        pinned: tuple[str, ...] = ()
+        try:
+            chatgpt_auth = get_chatgpt_auth() if self._provider == "openai" else None
+            if chatgpt_auth is not None:
+                models = self._chatgpt_models or await chatgpt_auth.models()
+                self._chatgpt_models = models
+                pinned = tuple(f"openai:{model.slug}" for model in models)
+            else:
+                self._chatgpt_models = ()
+                available = await self._catalog_loader()
+            result = await self._vllm_discovery.warm() if self._provider == "vllm" else None
+            pinned += result.models if result is not None else ()
+        except ChatGPTError as error:
+            self._catalog_error = str(error)
+            pinned = ()
+        else:
+            self._catalog_error = ""
         self._models = llm_model_catalog(
             current=self._current,
             recommended=self._recommendations,
             provider=self._provider,
-            pinned=vllm_models,
+            pinned=pinned,
             available=available,
         )
         self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
@@ -241,29 +272,37 @@ class ModelPickerScreen(Screen[str | None]):
         if not provider.api_key_vars:
             self._change_provider(provider.id)
             return
-        preference = self._credential_preferences.get(provider.id)
+        preference = self._connection_preferences.get(provider.id)
         self.app.push_screen(
             APIKeyScreen(
                 provider,
                 credential_store=self._credential_store,
-                preferred_saved_variable=(
-                    preference.variable
-                    if preference is not None and preference.source == "saved"
-                    else None
-                ),
+                preferred_connection=preference,
                 environment_variables=self._environment_variables,
+                chatgpt_oauth=self._chatgpt_oauth,
+                chatgpt_host_id=self._chatgpt_host_id,
             ),
-            lambda selected: self._select_api_key(provider.id, selected),
+            lambda selected: self._select_connection(provider.id, selected),
         )
 
-    def _select_api_key(self, provider: str, selected: APIKeySelection | None) -> None:
+    def _select_connection(self, provider: str, selected: ConnectionSelection | None) -> None:
         if selected is None:
             return
         self._credentials_changed = True
+        if isinstance(selected, ChatGPTSelection):
+            self._connection_preferences["openai"] = ChatGPTPreference(source="chatgpt", credential_id=selected.credential.id)
+            self._chatgpt_host_id = selected.credential.ext_agent_host_id
+            self._chatgpt_models = selected.models
+            if len(selected.models) == 1:
+                self.dismiss(f"openai:{selected.models[0].slug}")
+                return
+            self._change_provider("openai")
+            return
+        self._chatgpt_models = ()
         if selected.source == "saved":
-            self._credential_preferences[provider] = CredentialPreference(source="saved", variable=selected.variable)
+            self._connection_preferences[provider] = APIKeyPreference(source="saved", variable=selected.variable)
         else:
-            self._credential_preferences.pop(provider, None)
+            self._connection_preferences.pop(provider, None)
         self._change_provider(provider)
 
     def _select_vllm_connection(self, selected: VLLMConnectionSelection | None) -> None:
@@ -274,11 +313,11 @@ class ModelPickerScreen(Screen[str | None]):
         if selected.source == "saved":
             self._endpoint_connections["vllm"] = EndpointConnection(base_url=selected.base_url, source="saved")
             if selected.api_key:
-                self._credential_preferences["vllm"] = CredentialPreference(source="saved", variable="VLLM_API_KEY")
+                self._connection_preferences["vllm"] = APIKeyPreference(source="saved", variable="VLLM_API_KEY")
             else:
-                self._credential_preferences.pop("vllm", None)
+                self._connection_preferences.pop("vllm", None)
         else:
-            self._credential_preferences["vllm"] = CredentialPreference(source="environment", variable="VLLM_API_KEY")
+            self._connection_preferences["vllm"] = APIKeyPreference(source="environment", variable="VLLM_API_KEY")
             if existing is not None:
                 self._endpoint_connections["vllm"] = EndpointConnection(
                     base_url=existing.base_url, source="environment"
@@ -292,6 +331,9 @@ class ModelPickerScreen(Screen[str | None]):
         self._provider = provider
         self._current = ""
         self._filter = ""
+        self._catalog_error = ""
+        if provider != "openai":
+            self._chatgpt_models = ()
         self._models = llm_model_catalog(
             current="",
             recommended=self._recommendations,
@@ -346,7 +388,7 @@ class ModelPickerScreen(Screen[str | None]):
         rows = [(model, False) for model in self._visible]
         if custom_model is not None:
             rows.insert(0, (custom_model, True))
-        show_vllm_status = self._show_vllm_status()
+        status = self._status()
         show_no_matches = not rows
 
         options_widget = self.query_one("#model-options", Static)
@@ -354,7 +396,7 @@ class ModelPickerScreen(Screen[str | None]):
         if show_no_matches:
             options.append("  No matching models\n", style="dim")
             options.append("  Enter a custom model ID in provider:model format.\n", style="dim")
-        status_height = (3 if show_vllm_status else 0) + (2 if show_no_matches else 0)
+        status_height = (3 if status is not None else 0) + (2 if show_no_matches else 0)
         if rows:
             start, end, show_above, show_below = self._model_window(
                 len(rows), options_widget.content_size.height - status_height
@@ -384,11 +426,11 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append("\n")
             if show_below:
                 options.append(f"  ↓ {len(rows) - end} more", style="dim")
-        if show_vllm_status:
+        if status is not None:
             if options.plain and not options.plain.endswith("\n"):
                 options.append("\n")
             options.append("\n\n")
-            options.append(f"  {self._vllm_status()}", style="dim")
+            options.append(f"  {status}", style="dim")
         options_widget.update(options)
 
         provider_selected = self._cursor == 0
@@ -406,6 +448,11 @@ class ModelPickerScreen(Screen[str | None]):
             (" Select", "dim"),
         )
         self.query_one("#model-picker-hint", Static).update(hint)
+
+    def _status(self) -> str | None:
+        if self._provider == "openai" and self._catalog_error:
+            return f"ChatGPT · {self._catalog_error}"
+        return self._vllm_status() if self._show_vllm_status() else None
 
     def _show_vllm_status(self) -> bool:
         if self._provider != "vllm":
@@ -471,20 +518,25 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
         vllm_discovery: VLLMModelDiscovery | None = None,
         credential_store: APIKeyStore | None = None,
+        chatgpt_oauth: ChatGPTOAuth | None = None,
     ) -> None:
         super().__init__()
         self._current = current
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
-        self._credential_preferences = dict(current.credential_preferences)
+        self._chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
+        self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
         self._environment_variables = dict(current.environment_variables)
+        self._chatgpt_host_id = current.chatgpt_host_id
         self._credentials_changed = False
         self._enabled = current.config is not None
         default = (
             ANTHROPIC_DEFAULT_LLM_CONFIG
-            if not os.getenv("OPENAI_API_KEY", "").strip() and os.getenv("ANTHROPIC_API_KEY", "").strip()
+            if not os.getenv("OPENAI_API_KEY", "").strip()
+            and os.getenv("ANTHROPIC_API_KEY", "").strip()
+            and not isinstance(self._connection_preferences.get("openai"), ChatGPTPreference)
             else OPENAI_DEFAULT_LLM_CONFIG
         )
         self._config = (current.config or default).model_copy(deep=True)
@@ -567,9 +619,11 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                 catalog_loader=self._catalog_loader,
                 vllm_discovery=self._vllm_discovery,
                 credential_store=self._credential_store,
-                credential_preferences=self._credential_preferences,
+                connection_preferences=self._connection_preferences,
                 endpoint_connections=self._endpoint_connections,
                 environment_variables=self._environment_variables,
+                chatgpt_oauth=self._chatgpt_oauth,
+                chatgpt_host_id=self._chatgpt_host_id,
             )
             self.app.push_screen(picker, lambda value: self._set_model(role_name, value, picker=picker))
         else:
@@ -577,8 +631,9 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
 
     def _set_model(self, role_name: str, model: str | None, *, picker: ModelPickerScreen) -> None:
         self._credentials_changed = self._credentials_changed or picker.credentials_changed
-        self._credential_preferences = dict(picker.credential_preferences)
+        self._connection_preferences = dict(picker.connection_preferences)
         self._endpoint_connections = dict(picker.endpoint_connections)
+        self._chatgpt_host_id = picker.chatgpt_host_id
         if model is not None:
             getattr(self._config, role_name).model = model
             self._refresh()
@@ -591,9 +646,10 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                 ResolvedLLMConfig(
                     LLM_OFF,
                     None,
-                    credential_preferences=self._credential_preferences,
+                    connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
                     environment_variables=self._environment_variables,
+                    chatgpt_host_id=self._chatgpt_host_id,
                 )
             )
         else:
@@ -602,9 +658,10 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                 ResolvedLLMConfig(
                     config,
                     config,
-                    credential_preferences=self._credential_preferences,
+                    connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
                     environment_variables=self._environment_variables,
+                    chatgpt_host_id=self._chatgpt_host_id,
                 )
             )
 

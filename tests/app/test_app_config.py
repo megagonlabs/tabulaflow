@@ -10,7 +10,7 @@ from tabulaflow.app.config import (
     LLM_OFF,
     OPENAI_DEFAULT_LLM_CONFIG,
     AppConfig,
-    CredentialPreference,
+    APIKeyPreference,
     EndpointConnection,
     InvalidAppConfigError,
     LLMConfig,
@@ -77,13 +77,13 @@ def test_explicit_config_round_trip(tmp_path: Path) -> None:
 
 def test_credential_preference_round_trip(tmp_path: Path) -> None:
     path = str(tmp_path / "app_config.json")
-    preference = CredentialPreference(source="saved", variable="OPENAI_API_KEY")
-    config = AppConfig(credential_preferences={"openai": preference})
+    preference = APIKeyPreference(source="saved", variable="OPENAI_API_KEY")
+    config = AppConfig(connection_preferences={"openai": preference})
 
     save_app_config(config, path)
 
     assert load_app_config(path) == config
-    assert json.loads(Path(path).read_text())["credential_preferences"] == {
+    assert json.loads(Path(path).read_text())["connection_preferences"] == {
         "openai": {"source": "saved", "variable": "OPENAI_API_KEY"}
     }
 
