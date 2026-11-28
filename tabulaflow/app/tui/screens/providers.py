@@ -502,13 +502,15 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
 
     DEFAULT_CSS = """
     ChatGPTLoginScreen { background: $background; }
-    ChatGPTLoginScreen #oauth-body { height: auto; padding: 1 3; }
-    ChatGPTLoginScreen #oauth-title { height: auto; margin-bottom: 1; }
+    ChatGPTLoginScreen #oauth-body { height: auto; padding: 1 0; }
+    ChatGPTLoginScreen #oauth-title { height: auto; margin: 0 3 1 3; }
     ChatGPTLoginScreen #oauth-status, #oauth-url, #oauth-copy-hint { height: auto; color: $text-muted; }
-    ChatGPTLoginScreen #oauth-url { margin-top: 1; padding: 0; }
-    ChatGPTLoginScreen #oauth-manual { height: auto; margin-top: 1; }
+    ChatGPTLoginScreen #oauth-status { margin: 0 3; }
+    ChatGPTLoginScreen #oauth-url { margin: 1 0 0 0; padding: 0; }
+    ChatGPTLoginScreen #oauth-copy-hint { margin: 1 3 0 3; }
+    ChatGPTLoginScreen #oauth-manual { height: auto; margin: 1 3 0 3; }
     ChatGPTLoginScreen #oauth-manual-label { width: auto; height: 1; color: $text-muted; }
-    ChatGPTLoginScreen #oauth-manual-input { height: 3; width: 1fr; max-width: 80; margin: 0 0 0 4; border: round #6a737d; padding: 0 1; background: transparent; }
+    ChatGPTLoginScreen #oauth-manual-input { height: 3; width: 1fr; max-width: 80; margin: 0; border: round #6a737d; padding: 0 1; background: transparent; }
     ChatGPTLoginScreen #oauth-manual-input:focus { border: round $foreground; background: transparent; }
     ChatGPTLoginScreen #oauth-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
@@ -613,7 +615,7 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
             Text(f"   {self._authorization_url}" if self._authorization_url else "", style="dim")
         )
         copy_hint = self.query_one("#oauth-copy-hint", Static)
-        copy_hint.update("Hold Fn while selecting to use your terminal's native copy")
+        copy_hint.update("To copy the URL with your terminal, hold Fn while selecting it.")
         copy_hint.display = bool(self._authorization_url)
         manual = self.query_one("#oauth-manual")
         manual.display = bool(self._authorization_url)

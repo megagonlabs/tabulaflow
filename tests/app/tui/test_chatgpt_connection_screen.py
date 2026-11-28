@@ -524,10 +524,19 @@ async def test_login_screen_authorization_url_supports_native_copy(monkeypatch: 
         assert str(url_widget.render()) == "   https://example.test/authorize"
         assert url_widget.styles.padding.left == 0
         assert url_widget.styles.padding.right == 0
-        assert (
-            str(screen.query_one("#oauth-copy-hint", Static).render())
-            == "Hold Fn while selecting to use your terminal's native copy"
-        )
+        assert url_widget.styles.margin.left == 0
+        assert url_widget.styles.margin.right == 0
+        for selector in ("#oauth-title", "#oauth-status", "#oauth-copy-hint", "#oauth-manual"):
+            widget = screen.query_one(selector)
+            assert widget.styles.margin.left == 3
+            assert widget.styles.margin.right == 3
+        body = screen.query_one("#oauth-body")
+        assert body.styles.padding.left == 0
+        assert body.styles.padding.right == 0
+        copy_hint = screen.query_one("#oauth-copy-hint", Static)
+        assert str(copy_hint.render()) == "To copy the URL with your terminal, hold Fn while selecting it."
+        assert copy_hint.styles.margin.top == 1
+        assert screen.query_one("#oauth-manual-input", Input).styles.margin.left == 0
 
 
 async def test_login_screen_rejects_invalid_redirect_without_closing(monkeypatch: pytest.MonkeyPatch) -> None:
