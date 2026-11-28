@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from textual.app import App
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from tabulaflow.agents.chatgpt import (
     ChatGPTAuth,
@@ -18,7 +18,7 @@ from tabulaflow.agents.chatgpt import (
     ChatGPTModelCatalog,
 )
 from tabulaflow.agents.runtime import _reset_agent_runtime_for_tests, get_chatgpt_auth
-from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
+from tabulaflow.app.chatgpt_oauth import ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import ChatGPTPreference
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTCredentialStore
 from tabulaflow.app.providers import provider_spec
@@ -55,22 +55,40 @@ def _credential(credential_id: str = "credential-1", *, subject: str = "subject-
     )
 
 
+class _LoginSession(ChatGPTLoginSession):
+    def __init__(self, credential: ChatGPTCredential) -> None:
+        self._credential = credential
+        self.submitted: list[str] = []
+        self.release = asyncio.Event()
+        self.release.set()
+
+    async def wait(self) -> ChatGPTCredential:
+        await self.release.wait()
+        return self._credential
+
+    def submit(self, url: str) -> None:
+        self.submitted.append(url)
+
+    async def close(self) -> None:
+        self.release.set()
+
+
 class _OAuth(ChatGPTOAuth):
     def __init__(self, credential: ChatGPTCredential) -> None:
         self._credential = credential
         self.existing: ChatGPTCredential | None = None
 
-    async def login(
+    async def start(
         self,
         *,
         host_id: str,
         existing: ChatGPTCredential | None = None,
         on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTCredential:
+    ) -> ChatGPTLoginSession:
         self.existing = existing
         if on_authorization_url is not None:
             on_authorization_url("https://example.test/authorize")
-        return self._credential.model_copy(update={"ext_agent_host_id": host_id})
+        return _LoginSession(self._credential.model_copy(update={"ext_agent_host_id": host_id}))
 
 
 async def test_continue_with_chatgpt_subscription_saves_and_activates_validated_account(
@@ -372,23 +390,23 @@ async def test_auth_failure_reauthorizes_existing_registration_without_duplicate
     monkeypatch.setattr(ChatGPTAuth, "models", discover)
     login_started = asyncio.Event()
     finish_login = asyncio.Event()
-    original_login = oauth.login
+    original_start = oauth.start
 
-    async def controlled_login(
+    async def controlled_start(
         *,
         host_id: str,
         existing: ChatGPTCredential | None = None,
         on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTCredential:
+    ) -> ChatGPTLoginSession:
         login_started.set()
         await finish_login.wait()
-        return await original_login(
+        return await original_start(
             host_id=host_id,
             existing=existing,
             on_authorization_url=on_authorization_url,
         )
 
-    monkeypatch.setattr(oauth, "login", controlled_login)
+    monkeypatch.setattr(oauth, "start", controlled_start)
 
     class TestApp(App[None]):
         def on_mount(self) -> None:
@@ -415,3 +433,192 @@ async def test_auth_failure_reauthorizes_existing_registration_without_duplicate
     assert len(accounts) == 1
     assert accounts[0].id == original.id
     assert accounts[0].access_token == "renewed-access"
+
+
+async def test_login_screen_accepts_full_redirect_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    credential = _credential()
+    session = _LoginSession(credential)
+    oauth = _OAuth(credential)
+
+    async def start(
+        *,
+        host_id: str,
+        existing: ChatGPTCredential | None = None,
+        on_authorization_url: Callable[[str], None] | None = None,
+    ) -> ChatGPTLoginSession:
+        if on_authorization_url is not None:
+            on_authorization_url("https://example.test/authorize")
+        return session
+
+    monkeypatch.setattr(oauth, "start", start)
+    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
+    selected: list[ChatGPTCredential | None] = []
+    selection_made = asyncio.Event()
+    manual_ready = asyncio.Event()
+    original_set_url = screen._set_authorization_url
+
+    def track_url(url: str) -> None:
+        original_set_url(url)
+        manual_ready.set()
+
+    monkeypatch.setattr(screen, "_set_authorization_url", track_url)
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            def record(value: ChatGPTCredential | None) -> None:
+                selected.append(value)
+                selection_made.set()
+
+            self.push_screen(screen, record)
+
+    url = "http://127.0.0.1:1455/auth/callback?code=authorization-code&state=test-state"
+    session.release.clear()
+    async with TestApp().run_test() as pilot:
+        await asyncio.wait_for(manual_ready.wait(), timeout=2)
+        layout_refreshed = asyncio.Event()
+        screen.call_after_refresh(layout_refreshed.set)
+        await asyncio.wait_for(layout_refreshed.wait(), timeout=2)
+        screen.query_one("#oauth-manual-input", Input).value = url
+        await pilot.press("enter")
+        session.release.set()
+        await asyncio.wait_for(selection_made.wait(), timeout=2)
+
+    assert session.submitted == [url]
+    assert selected == [credential]
+
+
+async def test_login_screen_authorization_url_supports_native_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    credential = _credential()
+    session = _LoginSession(credential)
+    session.release.clear()
+    oauth = _OAuth(credential)
+
+    async def start(
+        *,
+        host_id: str,
+        existing: ChatGPTCredential | None = None,
+        on_authorization_url: Callable[[str], None] | None = None,
+    ) -> ChatGPTLoginSession:
+        if on_authorization_url is not None:
+            on_authorization_url("https://example.test/authorize")
+        return session
+
+    monkeypatch.setattr(oauth, "start", start)
+    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
+    url_rendered = asyncio.Event()
+    original_set_url = screen._set_authorization_url
+
+    def track_url(url: str) -> None:
+        original_set_url(url)
+        url_rendered.set()
+
+    monkeypatch.setattr(screen, "_set_authorization_url", track_url)
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(screen)
+
+    async with TestApp().run_test():
+        await asyncio.wait_for(url_rendered.wait(), timeout=2)
+        url_widget = screen.query_one("#oauth-url", Static)
+        assert str(url_widget.render()) == "   https://example.test/authorize"
+        assert url_widget.styles.padding.left == 0
+        assert url_widget.styles.padding.right == 0
+        assert (
+            str(screen.query_one("#oauth-copy-hint", Static).render())
+            == "Hold Fn while selecting to use your terminal's native copy"
+        )
+
+
+async def test_login_screen_rejects_invalid_redirect_without_closing(monkeypatch: pytest.MonkeyPatch) -> None:
+    credential = _credential()
+    session = _LoginSession(credential)
+    oauth = _OAuth(credential)
+
+    async def start(
+        *,
+        host_id: str,
+        existing: ChatGPTCredential | None = None,
+        on_authorization_url: Callable[[str], None] | None = None,
+    ) -> ChatGPTLoginSession:
+        if on_authorization_url is not None:
+            on_authorization_url("https://example.test/authorize")
+        return session
+
+    monkeypatch.setattr(oauth, "start", start)
+    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
+    error_rendered = asyncio.Event()
+    manual_ready = asyncio.Event()
+    original_refresh = screen._refresh
+    original_set_url = screen._set_authorization_url
+
+    def fail_submit(url: str) -> None:
+        raise ChatGPTError("invalid redirect")
+
+    monkeypatch.setattr(session, "submit", fail_submit)
+
+    def track_refresh() -> None:
+        original_refresh()
+        if screen._error == "invalid redirect":
+            error_rendered.set()
+
+    monkeypatch.setattr(screen, "_refresh", track_refresh)
+
+    def track_url(url: str) -> None:
+        original_set_url(url)
+        manual_ready.set()
+
+    monkeypatch.setattr(screen, "_set_authorization_url", track_url)
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(screen)
+
+    session.release.clear()
+    async with TestApp().run_test() as pilot:
+        await asyncio.wait_for(manual_ready.wait(), timeout=2)
+        layout_refreshed = asyncio.Event()
+        screen.call_after_refresh(layout_refreshed.set)
+        await asyncio.wait_for(layout_refreshed.wait(), timeout=2)
+        screen.query_one("#oauth-manual-input", Input).value = "http://127.0.0.1:1455/auth/callback?code=bad&state=wrong"
+        await pilot.press("enter")
+        await asyncio.wait_for(error_rendered.wait(), timeout=2)
+
+        assert pilot.app.screen is screen
+        assert screen._waiting
+        assert "invalid redirect" in str(screen.query_one("#oauth-status", Static).render())
+
+
+async def test_login_screen_shows_oauth_start_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    oauth = _OAuth(_credential())
+
+    async def fail_start(
+        *,
+        host_id: str,
+        existing: ChatGPTCredential | None = None,
+        on_authorization_url: Callable[[str], None] | None = None,
+    ) -> ChatGPTLoginSession:
+        raise ChatGPTError("start failed")
+
+    monkeypatch.setattr(oauth, "start", fail_start)
+    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
+    error_rendered = asyncio.Event()
+    original_refresh = screen._refresh
+
+    def track_refresh() -> None:
+        original_refresh()
+        if screen._error == "start failed":
+            error_rendered.set()
+
+    monkeypatch.setattr(screen, "_refresh", track_refresh)
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(screen)
+
+    async with TestApp().run_test() as pilot:
+        await asyncio.wait_for(error_rendered.wait(), timeout=2)
+
+        assert pilot.app.screen is screen
+        assert not screen._waiting
+        assert "start failed" in str(screen.query_one("#oauth-status", Static).render())

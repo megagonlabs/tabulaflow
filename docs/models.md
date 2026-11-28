@@ -18,7 +18,8 @@ Choose one provider and configure it before launching TabulaFlow:
 
     To use a ChatGPT subscription, launch TabulaFlow and choose
     **Continue with ChatGPT subscription** under OpenAI in `/config`.
-    Complete the browser sign-in and choose a model.
+    Complete the browser sign-in and choose a model. If the callback cannot
+    reach TabulaFlow, paste the full redirect URL from your browser's address bar.
 
 === "Anthropic"
 

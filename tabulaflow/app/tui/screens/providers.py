@@ -25,7 +25,7 @@ from tabulaflow.agents.chatgpt import (
     ChatGPTModelCatalog,
 )
 from tabulaflow.agents.runtime import set_chatgpt_auth
-from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
+from tabulaflow.app.chatgpt_oauth import ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import (
     APIKeyPreference,
     ChatGPTPreference,
@@ -504,14 +504,18 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
     ChatGPTLoginScreen { background: $background; }
     ChatGPTLoginScreen #oauth-body { height: auto; padding: 1 3; }
     ChatGPTLoginScreen #oauth-title { height: auto; margin-bottom: 1; }
-    ChatGPTLoginScreen #oauth-status, #oauth-url { height: auto; color: $text-muted; }
-    ChatGPTLoginScreen #oauth-url { margin-top: 1; }
+    ChatGPTLoginScreen #oauth-status, #oauth-url, #oauth-copy-hint { height: auto; color: $text-muted; }
+    ChatGPTLoginScreen #oauth-url { margin-top: 1; padding: 0; }
+    ChatGPTLoginScreen #oauth-manual { height: auto; margin-top: 1; }
+    ChatGPTLoginScreen #oauth-manual-label { width: auto; height: 1; color: $text-muted; }
+    ChatGPTLoginScreen #oauth-manual-input { height: 3; width: 1fr; max-width: 80; margin: 0 0 0 4; border: round #6a737d; padding: 0 1; background: transparent; }
+    ChatGPTLoginScreen #oauth-manual-input:focus { border: round $foreground; background: transparent; }
     ChatGPTLoginScreen #oauth-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=False, priority=True),
-        Binding("enter", "retry", "Retry", show=False, priority=True),
+        Binding("enter", "submit", "Submit", show=False, priority=True),
     ]
 
     def __init__(
@@ -525,6 +529,7 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
         self._host_id = host_id
         self._oauth = oauth
         self._existing = existing
+        self._session: ChatGPTLoginSession | None = None
         self._authorization_url = ""
         self._error = ""
         self._waiting = True
@@ -535,6 +540,10 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
             yield Static(Text(title, style="bold"), id="oauth-title")
             yield Static(id="oauth-status")
             yield Static(id="oauth-url")
+            yield Static(id="oauth-copy-hint")
+            with Vertical(id="oauth-manual"):
+                yield Static("Paste redirect URL (optional)", id="oauth-manual-label")
+                yield Input(placeholder="Full redirect URL", id="oauth-manual-input")
         yield Static(id="oauth-hint")
 
     def on_mount(self) -> None:
@@ -544,44 +553,75 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
     def _start(self) -> None:
         self._waiting = True
         self._error = ""
+        self.query_one("#oauth-manual-input", Input).value = ""
         self._refresh()
         self.run_worker(self._login(), exclusive=True)
 
     async def _login(self) -> None:
+        session: ChatGPTLoginSession | None = None
         try:
-            credential = await self._oauth.login(
+            session = await self._oauth.start(
                 host_id=self._host_id,
                 existing=self._existing,
                 on_authorization_url=self._set_authorization_url,
             )
+            self._session = session
+            credential = await session.wait()
         except ChatGPTError as error:
             self._waiting = False
             self._error = str(error)
             self._refresh()
-            return
-        self.dismiss(credential)
+        else:
+            self.dismiss(credential)
+        finally:
+            if session is not None:
+                await session.close()
+            self._session = None
 
     def _set_authorization_url(self, url: str) -> None:
         self._authorization_url = url
         self._refresh()
 
-    def action_retry(self) -> None:
+    def action_submit(self) -> None:
         if not self._waiting:
             self._start()
+            return
+        session = self._session
+        if session is None:
+            return
+        url = self.query_one("#oauth-manual-input", Input).value.strip()
+        if not url:
+            self._error = "Paste the full redirect URL from your browser."
+            self._refresh()
+            return
+        try:
+            session.submit(url)
+        except ChatGPTError as error:
+            self._error = str(error)
+            self._refresh()
+            self.query_one("#oauth-manual-input", Input).focus()
 
     def action_cancel(self) -> None:
+        if self._session is not None:
+            self.run_worker(self._session.close(), exclusive=True)
         self.dismiss(None)
 
     def _refresh(self) -> None:
         status = self._error or "Complete sign-in in your browser. Waiting for authorization…"
         self.query_one("#oauth-status", Static).update(Text(status, style="dim"))
-        self.query_one("#oauth-url", Static).update(Text(self._authorization_url, style="dim"))
-        hint = Text.assemble(("Esc", KEY_HINT), (" Cancel", "dim"))
-        if not self._waiting:
-            hint.append("    ")
-            hint.append("Enter", style=KEY_HINT)
-            hint.append(" Retry", style="dim")
-        self.query_one("#oauth-hint", Static).update(hint)
+        self.query_one("#oauth-url", Static).update(
+            Text(f"   {self._authorization_url}" if self._authorization_url else "", style="dim")
+        )
+        copy_hint = self.query_one("#oauth-copy-hint", Static)
+        copy_hint.update("Hold Fn while selecting to use your terminal's native copy")
+        copy_hint.display = bool(self._authorization_url)
+        manual = self.query_one("#oauth-manual")
+        manual.display = bool(self._authorization_url)
+        self.query_one("#oauth-manual-input", Input).disabled = not self._waiting
+        action = "Submit" if self._waiting else "Retry"
+        self.query_one("#oauth-hint", Static).update(
+            Text.assemble(("Esc", KEY_HINT), (" Cancel    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
+        )
 
 
 @dataclass(frozen=True)
