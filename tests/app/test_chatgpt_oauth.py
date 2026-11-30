@@ -213,3 +213,91 @@ async def test_oauth_rejects_state_mismatch_before_token_exchange() -> None:
     with pytest.raises(ChatGPTError, match="could not be verified"):
         await oauth.login(host_id="urn:uuid:host-1")
     assert not exchanged
+
+
+async def test_oauth_manual_callback_completes_pkce_exchange() -> None:
+    authorization: dict[str, list[str]] = {}
+    exchanges: list[dict[str, list[str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url == CHATGPT_JWKS_URL:
+            numbers = _PRIVATE_KEY.public_key().public_numbers()
+            return httpx.Response(
+                200,
+                json={"keys": [{"kty": "RSA", "kid": _KID, "n": _b64_int(numbers.n), "e": _b64_int(numbers.e)}]},
+            )
+        form = parse_qs(request.content.decode())
+        exchanges.append(form)
+        id_token = _jwt(
+            {
+                "iss": "https://auth.openai.com",
+                "sub": "subject-1",
+                "aud": "oaiapp_issued",
+                "nonce": authorization["nonce"][0],
+                "iat": 900,
+                "exp": 5000,
+                "email": "user@example.com",
+            }
+        )
+        return httpx.Response(
+            200,
+            json={
+                "id_token": id_token,
+                "access_token": "access-token",
+                "refresh_token": "refresh-token",
+                "expires_in": 3600,
+                "scope": " ".join(CHATGPT_SCOPES),
+            },
+        )
+
+    async def opener(url: str) -> None:
+        authorization.update(parse_qs(urlsplit(url).query))
+
+    oauth = ChatGPTOAuth(
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        opener=opener,
+        clock=lambda: 1000,
+    )
+    session = await oauth.start(host_id="urn:uuid:host-1")
+    callback = urlencode(
+        {
+            "code": "authorization-code",
+            "state": authorization["state"][0],
+            "client_id": "oaiapp_issued",
+        }
+    )
+
+    session.submit(f"{session.redirect_uri}?{callback}")
+    credential = await session.wait()
+    await session.close()
+
+    assert credential.client_id == "oaiapp_issued"
+    assert credential.access_token == "access-token"
+    assert len(exchanges) == 1
+    verifier = exchanges[0]["code_verifier"][0]
+    assert authorization["code_challenge"] == [_b64(hashlib.sha256(verifier.encode()).digest())]
+
+
+async def test_oauth_manual_callback_rejects_state_mismatch_without_exchange() -> None:
+    exchanged = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal exchanged
+        exchanged = True
+        return httpx.Response(500)
+
+    async def opener(url: str) -> None:
+        pass
+
+    oauth = ChatGPTOAuth(
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        opener=opener,
+        clock=lambda: 1000,
+    )
+    session = await oauth.start(host_id="urn:uuid:host-1")
+
+    with pytest.raises(ChatGPTError, match="does not match the current sign-in"):
+        session.submit(f"{session.redirect_uri}?code=authorization-code&state=wrong-state")
+    await session.close()
+
+    assert not exchanged

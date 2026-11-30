@@ -58,61 +58,82 @@ class ChatGPTOAuth:
         on_authorization_url: Callable[[str], None] | None = None,
     ) -> ChatGPTCredential:
         """Authorize a new or existing account and return validated credentials."""
+        session = await self.start(host_id=host_id, existing=existing, on_authorization_url=on_authorization_url)
+        try:
+            return await session.wait()
+        finally:
+            await session.close()
+
+    async def start(
+        self,
+        *,
+        host_id: str,
+        existing: ChatGPTCredential | None = None,
+        on_authorization_url: Callable[[str], None] | None = None,
+    ) -> ChatGPTLoginSession:
+        """Start a login session that accepts loopback or manually pasted callbacks."""
         state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         challenge = _base64url(hashlib.sha256(verifier.encode()).digest())
         callback_server = await _CallbackServer.start()
-        try:
-            redirect_uri = callback_server.redirect_uri
-            parameters = {
-                "client_id": existing.client_id if existing is not None else _DYNAMIC_CLIENT_ID,
-                "ext_agent_host_id": host_id,
-                "response_type": "code",
-                "redirect_uri": redirect_uri,
-                "scope": " ".join(CHATGPT_SCOPES),
-                "resource": CHATGPT_RESOURCE,
-                "state": state,
-                "nonce": nonce,
-                "code_challenge_method": "S256",
-                "code_challenge": challenge,
-            }
-            if existing is None:
-                parameters["agent_name_hint"] = "TabulaFlow"
-            else:
-                parameters["id_token_hint"] = existing.id_token
-                if existing.email:
-                    parameters["login_hint"] = existing.email
-            authorization_url = f"{CHATGPT_AUTHORIZATION_URL}?{urlencode(parameters)}"
-            if on_authorization_url is not None:
-                on_authorization_url(authorization_url)
-            await self._opener(authorization_url)
-            callback = await asyncio.wait_for(callback_server.callback(), timeout=_LOGIN_TIMEOUT_SECONDS)
-            if callback.get("state") != state:
-                raise ChatGPTError("ChatGPT sign-in could not be verified. Retry.")
-            if "error" in callback:
-                raise ChatGPTError("ChatGPT sign-in was cancelled or denied.")
-            code = callback.get("code")
-            if not code:
-                raise ChatGPTError("ChatGPT sign-in did not return an authorization code.")
-            client_id = callback.get("client_id") or (existing.client_id if existing is not None else None)
-            if not client_id or client_id == _DYNAMIC_CLIENT_ID:
-                raise ChatGPTError("ChatGPT sign-in did not complete client registration.")
-            if existing is not None and client_id != existing.client_id:
-                raise ChatGPTError("ChatGPT returned a different client registration. Retry.")
-            return await self._exchange(
-                code=code,
-                client_id=client_id,
-                redirect_uri=redirect_uri,
-                verifier=verifier,
-                nonce=nonce,
-                host_id=host_id,
-                existing=existing,
-            )
-        except TimeoutError as error:
-            raise ChatGPTError("ChatGPT sign-in timed out. Retry.") from error
-        finally:
-            await callback_server.close()
+        redirect_uri = callback_server.redirect_uri
+        parameters = {
+            "client_id": existing.client_id if existing is not None else _DYNAMIC_CLIENT_ID,
+            "ext_agent_host_id": host_id,
+            "response_type": "code",
+            "redirect_uri": redirect_uri,
+            "scope": " ".join(CHATGPT_SCOPES),
+            "resource": CHATGPT_RESOURCE,
+            "state": state,
+            "nonce": nonce,
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
+        }
+        if existing is None:
+            parameters["agent_name_hint"] = "TabulaFlow"
+        else:
+            parameters["id_token_hint"] = existing.id_token
+            if existing.email:
+                parameters["login_hint"] = existing.email
+        authorization_url = f"{CHATGPT_AUTHORIZATION_URL}?{urlencode(parameters)}"
+        if on_authorization_url is not None:
+            on_authorization_url(authorization_url)
+        await self._opener(authorization_url)
+        return ChatGPTLoginSession(self, callback_server, state, verifier, nonce, host_id, existing)
+
+    async def _complete(
+        self,
+        callback: dict[str, str],
+        *,
+        state: str,
+        redirect_uri: str,
+        verifier: str,
+        nonce: str,
+        host_id: str,
+        existing: ChatGPTCredential | None,
+    ) -> ChatGPTCredential:
+        if callback.get("state") != state:
+            raise ChatGPTError("ChatGPT sign-in could not be verified. Retry.")
+        if "error" in callback:
+            raise ChatGPTError("ChatGPT sign-in was cancelled or denied.")
+        code = callback.get("code")
+        if not code:
+            raise ChatGPTError("ChatGPT sign-in did not return an authorization code.")
+        client_id = callback.get("client_id") or (existing.client_id if existing is not None else None)
+        if not client_id or client_id == _DYNAMIC_CLIENT_ID:
+            raise ChatGPTError("ChatGPT sign-in did not complete client registration.")
+        if existing is not None and client_id != existing.client_id:
+            raise ChatGPTError("ChatGPT returned a different client registration. Retry.")
+        return await self._exchange(
+            code=code,
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            verifier=verifier,
+            nonce=nonce,
+            host_id=host_id,
+            existing=existing,
+        )
 
     async def _exchange(
         self,
@@ -174,6 +195,68 @@ class ChatGPTOAuth:
         )
 
 
+class ChatGPTLoginSession:
+    """One active OAuth transaction with loopback and manual callback inputs."""
+
+    def __init__(
+        self,
+        oauth: ChatGPTOAuth,
+        server: _CallbackServer,
+        state: str,
+        verifier: str,
+        nonce: str,
+        host_id: str,
+        existing: ChatGPTCredential | None,
+    ) -> None:
+        self._oauth = oauth
+        self._server = server
+        self._state = state
+        self._verifier = verifier
+        self._nonce = nonce
+        self._host_id = host_id
+        self._existing = existing
+
+    @property
+    def redirect_uri(self) -> str:
+        """Return the loopback callback URI used for this transaction."""
+        return self._server.redirect_uri
+
+    async def wait(self) -> ChatGPTCredential:
+        """Wait for the first callback and complete token validation."""
+        try:
+            callback = await asyncio.wait_for(self._server.callback(), timeout=_LOGIN_TIMEOUT_SECONDS)
+        except TimeoutError as error:
+            raise ChatGPTError("ChatGPT sign-in timed out. Retry.") from error
+        return await self._oauth._complete(
+            callback,
+            state=self._state,
+            redirect_uri=self._server.redirect_uri,
+            verifier=self._verifier,
+            nonce=self._nonce,
+            host_id=self._host_id,
+            existing=self._existing,
+        )
+
+    def submit(self, url: str) -> None:
+        """Accept a full redirect URL copied from the browser."""
+        try:
+            parsed = urlsplit(url.strip())
+        except ValueError as error:
+            raise ChatGPTError("Paste the full redirect URL from your browser.") from error
+        if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.path != _CALLBACK_PATH:
+            raise ChatGPTError("Paste the full redirect URL from your browser.")
+        parameters = {name: values[-1] for name, values in parse_qs(parsed.query).items() if values}
+        if parameters.get("state") != self._state:
+            raise ChatGPTError("This redirect URL does not match the current sign-in. Copy the full URL again.")
+        if "error" not in parameters and not parameters.get("code"):
+            raise ChatGPTError("The redirect URL is missing the authorization code. Copy the full URL again.")
+        self._server.submit(parameters)
+
+    async def close(self) -> None:
+        """Stop the loopback listener and cancel any pending callback."""
+        await self._server.close()
+
+
 class _CallbackServer:
     def __init__(self, server: asyncio.AbstractServer, future: asyncio.Future[dict[str, str]]) -> None:
         self._server = server
@@ -200,6 +283,11 @@ class _CallbackServer:
     async def callback(self) -> dict[str, str]:
         return await asyncio.shield(self._future)
 
+    def submit(self, parameters: dict[str, str]) -> None:
+        """Complete the transaction once, from HTTP or manual input."""
+        if not self._future.done():
+            self._future.set_result(parameters)
+
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             request_line = await asyncio.wait_for(reader.readline(), timeout=10)
@@ -214,8 +302,7 @@ class _CallbackServer:
                 await _write_response(writer, 404, "Not found.")
                 return
             parameters = {name: values[-1] for name, values in parse_qs(url.query).items() if values}
-            if not self._future.done():
-                self._future.set_result(parameters)
+            self.submit(parameters)
             await _write_response(writer, 200, "Authorization received. Return to TabulaFlow.")
         except (asyncio.IncompleteReadError, ConnectionError, TimeoutError):
             pass
