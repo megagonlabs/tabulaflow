@@ -536,6 +536,9 @@ async def test_login_screen_authorization_url_supports_native_copy(monkeypatch: 
         copy_hint = screen.query_one("#oauth-copy-hint", Static)
         assert str(copy_hint.render()) == "To copy the URL with your terminal, hold Fn while selecting it."
         assert copy_hint.styles.margin.top == 1
+        assert str(screen.query_one("#oauth-manual-label", Static).render()) == (
+            "After signing in, if the page fails to load, copy the full URL from the address bar and paste it here."
+        )
         assert screen.query_one("#oauth-manual-input", Input).styles.margin.left == 0
 
 

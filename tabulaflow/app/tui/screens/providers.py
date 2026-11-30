@@ -509,7 +509,7 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
     ChatGPTLoginScreen #oauth-url { margin: 1 0 0 0; padding: 0; }
     ChatGPTLoginScreen #oauth-copy-hint { margin: 1 3 0 3; }
     ChatGPTLoginScreen #oauth-manual { height: auto; margin: 1 3 0 3; }
-    ChatGPTLoginScreen #oauth-manual-label { width: auto; height: 1; color: $text-muted; }
+    ChatGPTLoginScreen #oauth-manual-label { width: auto; height: auto; color: $text-muted; }
     ChatGPTLoginScreen #oauth-manual-input { height: 3; width: 1fr; max-width: 80; margin: 0; border: round #6a737d; padding: 0 1; background: transparent; }
     ChatGPTLoginScreen #oauth-manual-input:focus { border: round $foreground; background: transparent; }
     ChatGPTLoginScreen #oauth-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
@@ -544,7 +544,10 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
             yield Static(id="oauth-url")
             yield Static(id="oauth-copy-hint")
             with Vertical(id="oauth-manual"):
-                yield Static("Paste redirect URL (optional)", id="oauth-manual-label")
+                yield Static(
+                    "After signing in, if the page fails to load, copy the full URL from the address bar and paste it here.",
+                    id="oauth-manual-label",
+                )
                 yield Input(placeholder="Full redirect URL", id="oauth-manual-input")
         yield Static(id="oauth-hint")
 
