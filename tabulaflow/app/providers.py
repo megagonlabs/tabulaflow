@@ -84,7 +84,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 models=KIMI_SUBSCRIPTION_MODELS,
                 uses_model_catalog=False,
                 recommended_main_models=("moonshotai:k3.1-pro",),
-                recommended_subagent_models=("moonshotai:kimi-for-coding",),
+                recommended_subagent_models=("moonshotai:k3.1-pro",),
                 incompatible_model_prefixes=("kimi-k",),
             ),
             ProviderConnectionSpec(
@@ -93,7 +93,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 models=KIMI_SUBSCRIPTION_MODELS,
                 uses_model_catalog=False,
                 recommended_main_models=("moonshotai:k3.1-pro",),
-                recommended_subagent_models=("moonshotai:kimi-for-coding",),
+                recommended_subagent_models=("moonshotai:k3.1-pro",),
                 incompatible_model_prefixes=("kimi-k",),
             ),
             ProviderConnectionSpec(

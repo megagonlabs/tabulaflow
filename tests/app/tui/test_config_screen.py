@@ -9,6 +9,7 @@ from textual.app import App
 from textual.content import Content
 from textual.screen import Screen
 from textual.style import Style
+from textual.widget import Widget
 from textual.widgets import Input, Static
 
 from tabulaflow.app.config import EndpointConnection, APIKeyPreference, LLMConfig, LLMRoleConfig, ResolvedLLMConfig
@@ -80,7 +81,7 @@ class _App(App[None]):
         self.push_screen(self.screen_to_open, self.results.append)
 
 
-def _text(screen: ConfigScreen, selector: str) -> str:
+def _text(screen: Widget, selector: str) -> str:
     return str(screen.query_one(selector, Static).render())
 
 
@@ -444,10 +445,14 @@ async def test_model_picker_lists_discovered_vllm_models() -> None:
         assert "Qwen/Qwen3-8B" in _option_text(picker)
 
 
-async def test_model_picker_lists_documented_kimi_subscription_models() -> None:
-    connection = EndpointConnection(base_url="https://api.kimi.ai/coding/v1", source="saved")
+@pytest.mark.parametrize(
+    ("base_url", "region"),
+    [("https://api.kimi.ai/coding/v1", "Global"), ("https://api.kimi.com/coding/v1", "Mainland China")],
+)
+async def test_model_picker_lists_documented_kimi_subscription_models(base_url: str, region: str) -> None:
+    connection = EndpointConnection(base_url=base_url, source="saved")
     picker = ModelPickerScreen(
-        "main",
+        "subagent",
         "moonshotai:k3.1-pro",
         endpoint_connections={"moonshotai": connection},
     )
@@ -459,13 +464,14 @@ async def test_model_picker_lists_documented_kimi_subscription_models() -> None:
     async with PickerApp().run_test() as pilot:
         await pilot.pause()
         options = _option_text(picker)
-        assert "k3.1-pro" in options
+        assert "k3.1-pro  (recommended)" in options
         assert "k3.1-pro-highspeed" in options
         assert "k3-256k" in options
         assert "kimi-for-coding" in options
         assert "kimi-for-coding-highspeed" in options
+        assert "kimi-for-coding  (recommended)" not in options
         assert "moonshotai:" not in options
-        assert _text(picker, "#model-picker-title") == "Choose main model · Kimi subscription (Global)"
+        assert _text(picker, "#model-picker-title") == f"Choose subagent model · Kimi subscription ({region})"
         assert "Change provider or connection" in options
 
 

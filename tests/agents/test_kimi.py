@@ -15,7 +15,7 @@ from tabulaflow.agents.kimi import (
     kimi_code_model_profile,
     moonshotai_base_url,
 )
-from tabulaflow.agents.llm import _build_base, make_model_settings, uses_openai_responses
+from tabulaflow.agents.llm import ServiceTier, _build_base, make_model_settings, uses_openai_responses
 
 
 def test_base_url_uses_explicit_value_then_moonshot_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,7 +88,7 @@ def test_moonshot_factory_selects_transport_from_endpoint(monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize("tier", ["default", "priority"])
-def test_kimi_subscription_omits_service_tier(monkeypatch: pytest.MonkeyPatch, tier: str) -> None:
+def test_kimi_subscription_omits_service_tier(monkeypatch: pytest.MonkeyPatch, tier: ServiceTier) -> None:
     monkeypatch.setenv("MOONSHOTAI_BASE_URL", KIMI_CODE_CHINA_BASE_URL)
 
     assert make_model_settings(model="moonshotai:k3.1-pro", reasoning="high", service_tier=tier) == {
