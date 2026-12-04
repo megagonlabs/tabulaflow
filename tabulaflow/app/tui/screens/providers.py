@@ -216,6 +216,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     """Select an API key or ChatGPT account for one provider."""
 
     can_focus = True
+    _CONNECTION_ROW = -1
 
     DEFAULT_CSS = """
     APIKeyScreen { background: $background; }
@@ -358,20 +359,25 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     def action_move(self, delta: int) -> None:
         if self._connecting:
             return
-        cursor = max(0, min(self._paste_index, self._cursor + delta))
+        first_row = self._CONNECTION_ROW if self._provider.connections else 0
+        cursor = max(first_row, min(self._paste_index, self._cursor + delta))
         if cursor != self._cursor:
             self._cursor = cursor
             self._error = ""
             self._sync_focus()
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Let the key input handle arrows when the connection row is not selected."""
+        if action == "change_connection":
+            return self._cursor == self._CONNECTION_ROW and not self._connecting
+        return super().check_action(action, parameters)
+
     def action_change_connection(self, delta: int) -> None:
-        if self._connecting or not self._provider.connections:
-            return
         self._connection_index = (self._connection_index + delta) % len(self._provider.connections)
         self._refresh()
 
     def action_select(self) -> None:
-        if self._connecting:
+        if self._connecting or self._cursor == self._CONNECTION_ROW:
             return
         if self._cursor == self._login_index:
             host_id = self._host_id or f"urn:uuid:{uuid4()}"
@@ -492,10 +498,15 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         endpoint_widget = self.query_one("#api-key-endpoint", Static)
         connection = self._selected_connection
         endpoint_widget.display = connection is not None
-        endpoint_text = Text("Connection  ")
+        connection_focused = self._cursor == self._CONNECTION_ROW
+        row_style = "bold" if connection_focused else ""
+        endpoint_text = Text.assemble(
+            ("❯   ", ACCENT_BOLD) if connection_focused else "    ",
+            ("Connection  ", row_style),
+        )
         if connection is not None:
             endpoint_text.append("‹ ", style="dim")
-            endpoint_text.append(connection.label)
+            endpoint_text.append(connection.label, style=row_style)
             endpoint_text.append(" ›", style="dim")
         endpoint_widget.update(endpoint_text)
         options = Text()
@@ -538,11 +549,15 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self.query_one("#api-key-status", Static).update(Text(self._error, style="dim"))
         action = "Save" if self._editing_key else "Select"
         hint = Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"))
-        if connection is not None:
-            hint.append("←/→", style=KEY_HINT)
-            hint.append(" Connection    ", style="dim")
-        hint.append("Enter", style=KEY_HINT)
-        hint.append(f" {action}", style="dim")
+        if connection_focused:
+            hint.append("←→", style=KEY_HINT)
+            hint.append(" Change connection", style="dim")
+        else:
+            if connection is not None:
+                hint.append("↑↓", style=KEY_HINT)
+                hint.append(" Move    ", style="dim")
+            hint.append("Enter", style=KEY_HINT)
+            hint.append(f" {action}", style="dim")
         self.query_one("#api-key-hint", Static).update(hint)
 
 

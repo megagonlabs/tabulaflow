@@ -867,8 +867,24 @@ async def test_api_key_screen_selects_kimi_region(
         assert rendered_endpoint.get_style_at_offset(endpoint_label.index("‹")) == Style.parse("dim")
         assert rendered_endpoint.get_style_at_offset(endpoint_label.index("›")) == Style.parse("dim")
         assert rendered_endpoint.get_style_at_offset(endpoint_label.index("Kimi")) == Style()
-        await pilot.press("left")
+        key_input = auth.query_one("#api-key-input", Input)
+        assert key_input.has_focus
+        await pilot.press(*"xy", "left")
+        assert key_input.cursor_position == 1
+        assert "Kimi subscription (Mainland China)" in _text(auth, "#api-key-endpoint")
+        key_input.clear()
+
+        await pilot.press("up")
+        assert not key_input.has_focus
+        focused_endpoint = auth.query_one("#api-key-endpoint", Static).render()
+        assert isinstance(focused_endpoint, Content)
+        assert str(focused_endpoint).startswith("❯   Connection")
+        assert focused_endpoint.get_style_at_offset(0) == Style.parse(ACCENT_BOLD)
+        assert focused_endpoint.get_style_at_offset(str(focused_endpoint).index("‹")) == Style.parse("dim")
+        await pilot.press("left", "enter")
         assert "Kimi subscription (Global)" in str(auth.query_one("#api-key-endpoint", Static).render())
+        await pilot.press("down")
+        assert key_input.has_focus
         await pilot.press(*"sk-kimi-saved-secret", "enter")
         await asyncio.wait_for(completed.wait(), timeout=1)
 
