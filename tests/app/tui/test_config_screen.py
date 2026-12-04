@@ -245,12 +245,19 @@ async def test_model_picker_filters_without_search_input() -> None:
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        assert "“astra”" in str(picker.query_one("#model-picker-title", Static).render())
+        assert _text(picker, "#model-picker-title") == "Choose main model · OpenAI"
+        filter_line = picker.query_one("#model-picker-filter", Static).render()
+        assert isinstance(filter_line, Content)
+        assert str(filter_line) == "Filter: astra"
+        assert filter_line.get_style_at_offset(0).dim
+        assert filter_line.get_style_at_offset(-1) == Style()
         options = _option_text(picker)
         assert "gpt-6-astra" in options
         assert "openai:" not in options
         assert "anthropic:" not in options
-        assert "Use another provider" in options
+        assert "Change provider" in options
+        await pilot.press(*(["backspace"] * len("astra")))
+        assert _text(picker, "#model-picker-filter") == "Type to filter"
 
 
 async def test_model_picker_loads_only_available_models_from_current_provider() -> None:
@@ -341,7 +348,7 @@ async def test_model_picker_marks_the_current_model_independently_of_the_cursor(
     assert "❯   accounts/fireworks/models/glm-5p3" in options
 
 
-async def test_model_picker_title_contains_guidance_and_uses_plain_bold() -> None:
+async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own_line() -> None:
     screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
@@ -351,19 +358,21 @@ async def test_model_picker_title_contains_guidance_and_uses_plain_bold() -> Non
         assert isinstance(picker, ModelPickerScreen)
         title = picker.query_one("#model-picker-title", Static).render()
         assert isinstance(title, Content)
-        assert str(title) == "Choose main model · Type to filter"
+        assert str(title) == "Choose main model · OpenAI"
         title_style = title.get_style_at_offset(0)
-        guidance_style = title.get_style_at_offset(-1)
+        context_style = title.get_style_at_offset(-1)
         assert title_style.bold
         assert title_style.foreground is None
-        assert guidance_style.dim
-        assert not guidance_style.bold
-        assert guidance_style.foreground is None
+        assert context_style == Style.parse("dim")
+        filter_line = picker.query_one("#model-picker-filter", Static).render()
+        assert isinstance(filter_line, Content)
+        assert str(filter_line) == "Type to filter"
+        assert filter_line.get_style_at_offset(0) == Style.parse("dim")
         assert picker.query_one("#change-provider", Static).styles.margin.bottom == 0
         provider_action = picker.query_one("#change-provider", Static).render()
         assert isinstance(provider_action, Content)
-        assert str(provider_action) == "    Use another provider (current: OpenAI)"
-        assert provider_action.get_style_at_offset(-1).dim
+        assert str(provider_action) == "    Change provider"
+        assert provider_action.get_style_at_offset(-1) == Style()
         hint = str(picker.query_one("#model-picker-hint", Static).render())
         assert "Navigate" not in hint
         assert "Type" not in hint
@@ -371,7 +380,7 @@ async def test_model_picker_title_contains_guidance_and_uses_plain_bold() -> Non
         await pilot.press("up")
         provider_action = picker.query_one("#change-provider", Static).render()
         assert isinstance(provider_action, Content)
-        assert str(provider_action).startswith("❯   Use another provider")
+        assert str(provider_action) == "❯   Change provider"
         assert provider_action.get_style_at_offset(0) == Style.parse(ACCENT_BOLD)
         assert provider_action.get_style_at_offset(4) == Style.parse("bold")
 
@@ -390,7 +399,7 @@ async def test_filter_accepts_a_custom_model_identifier() -> None:
         assert isinstance(picker, ModelPickerScreen)
         options = _option_text(picker)
         assert "Use test:model  (custom)" in options
-        assert "“test:model”" in str(picker.query_one("#model-picker-title", Static).render())
+        assert _text(picker, "#model-picker-filter") == "Filter: test:model"
         assert "Tab" not in str(picker.query_one("#model-picker-hint", Static).render())
 
         await pilot.press("enter")
@@ -456,19 +465,30 @@ async def test_model_picker_lists_documented_kimi_subscription_models() -> None:
         assert "kimi-for-coding" in options
         assert "kimi-for-coding-highspeed" in options
         assert "moonshotai:" not in options
-        assert "current: Kimi (Moonshot AI)" in options
+        assert _text(picker, "#model-picker-title") == "Choose main model · Kimi subscription (Global)"
+        assert "Change provider or connection" in options
 
 
-async def test_moonshot_api_connection_uses_metered_model_catalog() -> None:
+@pytest.mark.parametrize("saved_connection", [False, True])
+async def test_moonshot_api_connection_uses_metered_model_catalog(
+    monkeypatch: pytest.MonkeyPatch, saved_connection: bool,
+) -> None:
+    monkeypatch.delenv("MOONSHOTAI_BASE_URL", raising=False)
+
     async def catalog() -> tuple[str, ...]:
-        return ("moonshotai:kimi-k3",)
+        return (
+            "moonshotai:kimi-k3",
+            "moonshotai:kimi-k3.1-pro",
+            "moonshotai:kimi-k3.1-pro-highspeed",
+            "moonshotai:k3.1-pro",
+        )
 
     connection = EndpointConnection(base_url="https://api.moonshot.ai/v1", source="saved")
     picker = ModelPickerScreen(
         "main",
-        "moonshotai:kimi-k3",
+        "moonshotai:k3.1-pro",
         catalog_loader=catalog,
-        endpoint_connections={"moonshotai": connection},
+        endpoint_connections={"moonshotai": connection} if saved_connection else None,
     )
 
     class PickerApp(App[None]):
@@ -479,8 +499,43 @@ async def test_moonshot_api_connection_uses_metered_model_catalog() -> None:
         await pilot.pause()
         options = _option_text(picker)
         assert "kimi-k3" in options
-        assert "k3.1-pro" not in options
+        assert "kimi-k3.1-pro  (recommended)" in options
+        assert not any(line.lstrip("❯ ●").startswith("k3.1-pro") for line in options.splitlines())
         assert "kimi-for-coding" not in options
+
+        await pilot.press(*"moonshotai:k3.1-pro")
+        assert "(custom)" not in _option_text(picker)
+
+        await pilot.press(*(["backspace"] * len("moonshotai:k3.1-pro")), *"moonshotai:future-model")
+        assert "Use moonshotai:future-model  (custom)" in _option_text(picker)
+
+
+async def test_changing_kimi_connection_repairs_other_incompatible_role() -> None:
+    config = LLMConfig(
+        main=LLMRoleConfig(model="moonshotai:k3.1-pro", effort="high"),
+        subagent=LLMRoleConfig(model="moonshotai:kimi-for-coding", effort="medium"),
+    )
+    subscription = EndpointConnection(base_url="https://api.kimi.com/coding/v1", source="saved")
+    metered = EndpointConnection(base_url="https://api.moonshot.cn/v1", source="saved")
+    screen = ConfigScreen(
+        ResolvedLLMConfig(
+            config,
+            config,
+            endpoint_connections={"moonshotai": subscription},
+        )
+    )
+    picker = ModelPickerScreen(
+        "main",
+        config.main.model,
+        endpoint_connections={"moonshotai": metered},
+    )
+
+    async with _App(screen).run_test():
+        screen._set_model("main", "moonshotai:kimi-k3.1-pro", picker=picker)
+
+        assert screen._config.main.model == "moonshotai:kimi-k3.1-pro"
+        assert screen._config.subagent.model == "moonshotai:kimi-k3.1-pro"
+        assert screen._endpoint_connections == {"moonshotai": metered}
 
 
 async def test_model_picker_surfaces_vllm_discovery_failure() -> None:
@@ -510,7 +565,7 @@ async def test_openai_chat_models_are_custom_only() -> None:
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         assert _option_text(picker).splitlines() == [
-            "    Use another provider (current: OpenAI)",
+            "    Change provider",
             f"❯   Use {model}  (custom)",
         ]
 
@@ -550,7 +605,7 @@ async def test_no_matches_explains_custom_identifier_format() -> None:
         options = _option_text(picker)
         assert "No matching models" in options
         assert "custom model ID in provider:model format" in options
-        assert "Use another provider" in options
+        assert "Change provider" in options
 
 
 async def test_role_specific_recommendations() -> None:
@@ -658,6 +713,13 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         assert options.splitlines()[:2] == ["  ● OpenAI", "❯   Anthropic"]
         assert rendered.get_style_at_offset(options.index("Anthropic")) == Style.parse("bold")
 
+        assert _text(picker, "#provider-picker-filter") == "Type to filter"
+        await pilot.press(*"anth")
+        assert _text(picker, "#provider-picker-title") == "Choose provider"
+        assert _text(picker, "#provider-picker-filter") == "Filter: anth"
+        assert "Anthropic" in _text(picker, "#provider-options")
+        assert "OpenAI" not in _text(picker, "#provider-options")
+
 
 async def test_provider_picker_lists_one_kimi_provider() -> None:
     picker = ProviderPickerScreen("moonshotai")
@@ -696,7 +758,7 @@ async def test_selecting_kimi_opens_one_connection_and_key_screen(
         auth = app.screen
         assert isinstance(auth, APIKeyScreen)
         assert "Connect Kimi (Moonshot AI)" in str(auth.query_one("#api-key-title", Static).render())
-        assert "Kimi subscription · Mainland China" in str(
+        assert "Kimi subscription (Mainland China)" in str(
             auth.query_one("#api-key-endpoint", Static).render()
         )
         assert "Use environment MOONSHOTAI_API_KEY" in str(auth.query_one("#api-key-options", Static).render())
@@ -791,22 +853,22 @@ async def test_api_key_screen_selects_kimi_region(
             completed.set()
 
     async with PickerApp().run_test() as pilot:
-        assert tuple(endpoint.label for endpoint in provider_spec("moonshotai").endpoints) == (
-            "Kimi subscription · Global",
-            "Kimi subscription · Mainland China",
-            "Moonshot API · Global",
-            "Moonshot API · Mainland China",
+        assert tuple(connection.label for connection in provider_spec("moonshotai").connections) == (
+            "Kimi subscription (Global)",
+            "Kimi subscription (Mainland China)",
+            "Moonshot API (Global)",
+            "Moonshot API (Mainland China)",
         )
         rendered_endpoint = auth.query_one("#api-key-endpoint", Static).render()
         assert isinstance(rendered_endpoint, Content)
         endpoint_label = str(rendered_endpoint)
         assert "Connection" in endpoint_label
-        assert "Kimi subscription · Mainland China" in endpoint_label
+        assert "Kimi subscription (Mainland China)" in endpoint_label
         assert rendered_endpoint.get_style_at_offset(endpoint_label.index("‹")) == Style.parse("dim")
         assert rendered_endpoint.get_style_at_offset(endpoint_label.index("›")) == Style.parse("dim")
         assert rendered_endpoint.get_style_at_offset(endpoint_label.index("Kimi")) == Style()
         await pilot.press("left")
-        assert "Kimi subscription · Global" in str(auth.query_one("#api-key-endpoint", Static).render())
+        assert "Kimi subscription (Global)" in str(auth.query_one("#api-key-endpoint", Static).render())
         await pilot.press(*"sk-kimi-saved-secret", "enter")
         await asyncio.wait_for(completed.wait(), timeout=1)
 
@@ -814,7 +876,7 @@ async def test_api_key_screen_selects_kimi_region(
     assert selection == APIKeySelection(
         variable="MOONSHOTAI_API_KEY",
         source="saved",
-        endpoint=provider_spec("moonshotai").endpoints[0],
+        connection=provider_spec("moonshotai").connections[0],
     )
     assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.ai/coding/v1"
 

@@ -26,8 +26,6 @@ from tabulaflow.app.config import (
     LLM_OFF,
     LLM_REQUEST_RATE_OPTIONS,
     OPENAI_DEFAULT_LLM_CONFIG,
-    RECOMMENDED_MAIN_MODELS,
-    RECOMMENDED_SUBAGENT_MODELS,
     APIKeyPreference,
     ChatGPTPreference,
     ConnectionPreference,
@@ -41,7 +39,14 @@ from tabulaflow.app.model_catalog import (
     llm_model_catalog,
     load_local_model_catalog,
 )
-from tabulaflow.app.providers import ProviderEndpoint, ProviderSpec, provider_endpoint, provider_spec
+from tabulaflow.app.providers import (
+    ProviderConnectionSpec,
+    ProviderSpec,
+    model_matches_connection,
+    provider_recommendations,
+    provider_spec,
+    resolve_provider_connection,
+)
 from tabulaflow.app.tui.screens.providers import (
     APIKeyScreen,
     ChatGPTSelection,
@@ -50,10 +55,9 @@ from tabulaflow.app.tui.screens.providers import (
     VLLMConnectionScreen,
     VLLMConnectionSelection,
 )
-from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT
+from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
 _EFFORT_LEVELS: tuple[ReasoningLevel, ...] = ("minimal", "low", "medium", "high", "xhigh")
-_USE_ANOTHER_PROVIDER = "Use another provider"
 
 
 def _fit_model_id(model: str, width: int) -> str:
@@ -102,7 +106,8 @@ class ModelPickerScreen(Screen[str | None]):
     DEFAULT_CSS = """
     ModelPickerScreen { background: $background; }
     ModelPickerScreen #model-picker { height: 1fr; padding: 1 3; }
-    ModelPickerScreen #model-picker-title { height: auto; margin-bottom: 1; }
+    ModelPickerScreen #model-picker-title { height: auto; }
+    ModelPickerScreen #model-picker-filter { height: 1; margin-bottom: 1; }
     ModelPickerScreen #change-provider { height: 1; }
     ModelPickerScreen #model-options { height: 1fr; }
     ModelPickerScreen #model-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
@@ -133,7 +138,6 @@ class ModelPickerScreen(Screen[str | None]):
     ) -> None:
         super().__init__()
         self._role = role
-        self._current = current
         self._provider = current.partition(":")[0]
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
@@ -149,17 +153,20 @@ class ModelPickerScreen(Screen[str | None]):
         self._chatgpt_models: tuple[ChatGPTModel, ...] = ()
         self._catalog_error = ""
         self._credentials_changed = False
-        recommended = RECOMMENDED_MAIN_MODELS if role == "main" else RECOMMENDED_SUBAGENT_MODELS
-        self._recommendations = recommended
-        self._recommended = frozenset(recommended)
+        self._current = current if model_matches_connection(current, self._provider_connection()) else ""
         self._models = llm_model_catalog(
-            current=current,
+            current=self._current,
+            provider=self._provider,
             recommended=self._provider_recommendations(),
             pinned=self._provider_models(),
         )
         self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
         self._visible = self._models
-        self._cursor = self._visible.index(current) + 1
+        self._cursor = (
+            self._visible.index(self._current) + 1
+            if self._current in self._visible
+            else 1 if self._visible else 0
+        )
         self._filter = ""
 
     @property
@@ -181,6 +188,7 @@ class ModelPickerScreen(Screen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="model-picker"):
             yield Static(id="model-picker-title")
+            yield Static(id="model-picker-filter")
             yield Static(id="change-provider")
             yield Static(id="model-options")
         yield Static(id="model-picker-hint")
@@ -219,12 +227,13 @@ class ModelPickerScreen(Screen[str | None]):
         self._update_catalog(pinned, available)
 
     def _update_catalog(self, pinned: tuple[str, ...], available: tuple[str, ...]) -> None:
+        connection = self._provider_connection()
         self._models = llm_model_catalog(
             current=self._current,
             recommended=self._provider_recommendations(),
             provider=self._provider,
             pinned=pinned,
-            available=available,
+            available=tuple(model for model in available if model_matches_connection(model, connection)),
         )
         self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
         if self._filter:
@@ -319,9 +328,9 @@ class ModelPickerScreen(Screen[str | None]):
             self._change_provider("openai")
             return
         self._chatgpt_models = ()
-        if selected.endpoint is not None:
+        if selected.connection is not None:
             self._endpoint_connections[provider] = EndpointConnection(
-                base_url=selected.endpoint.base_url,
+                base_url=selected.connection.base_url,
                 source="saved",
             )
         if selected.source == "saved":
@@ -397,20 +406,22 @@ class ModelPickerScreen(Screen[str | None]):
             model = LLMRoleConfig(model=self._filter).model
         except ValueError:
             return None
+        if not model_matches_connection(model, self._provider_connection(model.partition(":")[0])):
+            return None
         return model if model not in self._searchable_models else None
 
     def _refresh(self) -> None:
         title_text = "Choose main model" if self._role == "main" else "Choose subagent model"
-        title = Text()
-        title.append(title_text, style="bold")
-        if self._filter:
-            title.append(" · ", style="dim")
-            title.append(f"“{self._filter}”", style="bold")
-        else:
-            title.append(" · Type to filter", style="dim")
+        provider = provider_spec(self._provider)
+        connection = self._provider_connection()
+        context = connection.label if connection is not None else provider.name
+        title = Text.assemble((title_text, "bold"), (f" · {context}", "dim"))
         self.query_one("#model-picker-title", Static).update(title)
 
+        self.query_one("#model-picker-filter", Static).update(filter_line(self._filter))
+
         custom_model = self._custom_model
+        recommended = frozenset(self._provider_recommendations())
         rows = [(model, False) for model in self._visible]
         if custom_model is not None:
             rows.insert(0, (custom_model, True))
@@ -436,7 +447,7 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
                 options.append("● " if current else "  ", style=ACCENT_BOLD if current else "")
                 leading = "Use " if is_custom else ""
-                annotation = "  (custom)" if is_custom else "  (recommended)" if model in self._recommended else ""
+                annotation = "  (custom)" if is_custom else "  (recommended)" if model in recommended else ""
                 model_width = max(
                     1,
                     options_widget.content_size.width - 4 - cell_len(leading) - cell_len(annotation),
@@ -447,7 +458,7 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append(_fit_model_id(display_model, model_width), style=model_style)
                 if is_custom:
                     options.append("  (custom)", style="dim")
-                elif model in self._recommended:
+                elif model in recommended:
                     options.append("  (recommended)", style="dim")
                 options.append("\n")
             if show_below:
@@ -462,9 +473,8 @@ class ModelPickerScreen(Screen[str | None]):
         provider_selected = self._cursor == 0
         provider_action = Text()
         provider_action.append("❯   " if provider_selected else "    ", style=ACCENT_BOLD if provider_selected else "")
-        provider_action.append(_USE_ANOTHER_PROVIDER, style="bold" if provider_selected else "")
-        provider_name = provider_spec(self._provider).name
-        provider_action.append(f" (current: {provider_name})", style="dim")
+        action = "Change provider or connection" if provider.connections else "Change provider"
+        provider_action.append(action, style="bold" if provider_selected else "")
         self.query_one("#change-provider", Static).update(provider_action)
 
         hint = Text.assemble(
@@ -475,37 +485,27 @@ class ModelPickerScreen(Screen[str | None]):
         )
         self.query_one("#model-picker-hint", Static).update(hint)
 
-    def _provider_endpoint(self, provider: str | None = None) -> ProviderEndpoint | None:
+    def _provider_connection(self, provider: str | None = None) -> ProviderConnectionSpec | None:
         provider_id = provider or self._provider
-        spec = provider_spec(provider_id)
-        connection = self._endpoint_connections.get(provider_id)
-        base_url = connection.base_url if connection is not None else ""
-        if not base_url and spec.base_url_var is not None:
-            base_url = self._environment_variables.get(
-                spec.base_url_var,
-                os.getenv(spec.base_url_var, ""),
-            )
-        return provider_endpoint(provider_id, base_url) if base_url else None
+        saved = self._endpoint_connections.get(provider_id)
+        return resolve_provider_connection(
+            provider_spec(provider_id),
+            saved.base_url if saved is not None and saved.source == "saved" else "",
+            self._environment_variables,
+        )
 
     def _provider_models(self, provider: str | None = None) -> tuple[str, ...]:
-        endpoint = self._provider_endpoint(provider)
-        return endpoint.models if endpoint is not None else ()
+        connection = self._provider_connection(provider)
+        return connection.models if connection is not None else ()
 
     def _provider_recommendations(self, provider: str | None = None) -> tuple[str, ...]:
         provider_id = provider or self._provider
-        if not self._uses_model_catalog(provider_id):
-            return self._recommendations
-        endpoint_models = {
-            model
-            for endpoint in provider_spec(provider_id).endpoints
-            if not endpoint.uses_model_catalog
-            for model in endpoint.models
-        }
-        return tuple(model for model in self._recommendations if model not in endpoint_models)
+        spec = provider_spec(provider_id)
+        return provider_recommendations(spec, self._provider_connection(provider_id), self._role)
 
     def _uses_model_catalog(self, provider: str | None = None) -> bool:
-        endpoint = self._provider_endpoint(provider)
-        return endpoint is None or endpoint.uses_model_catalog
+        connection = self._provider_connection(provider)
+        return connection is None or connection.uses_model_catalog
 
     def _status(self) -> str | None:
         if self._provider == "openai" and self._catalog_error:
@@ -690,11 +690,35 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
     def _set_model(self, role_name: str, model: str | None, *, picker: ModelPickerScreen) -> None:
         self._credentials_changed = self._credentials_changed or picker.credentials_changed
         self._connection_preferences = dict(picker.connection_preferences)
+        previous_connections = self._endpoint_connections
         self._endpoint_connections = dict(picker.endpoint_connections)
         self._chatgpt_host_id = picker.chatgpt_host_id
         if model is not None:
             getattr(self._config, role_name).model = model
-            self._refresh()
+        for dependent_role_name in ("main", "subagent"):
+            dependent_role = cast(LLMRoleConfig, getattr(self._config, dependent_role_name))
+            provider = dependent_role.model.partition(":")[0]
+            saved = self._endpoint_connections.get(provider)
+            if saved == previous_connections.get(provider) and (
+                model is None or model.partition(":")[0] != provider
+            ):
+                continue
+            spec = provider_spec(provider)
+            connection = resolve_provider_connection(
+                spec,
+                saved.base_url if saved is not None and saved.source == "saved" else "",
+                self._environment_variables,
+            )
+            if model_matches_connection(dependent_role.model, connection):
+                continue
+            recommendations = provider_recommendations(
+                spec,
+                connection,
+                dependent_role_name,
+            )
+            if recommendations:
+                dependent_role.model = recommendations[0]
+        self._refresh()
 
     def action_close(self) -> None:
         if not self.dirty:

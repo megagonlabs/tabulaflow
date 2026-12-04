@@ -49,10 +49,11 @@ from tabulaflow.app.model_catalog import (
 )
 from tabulaflow.app.providers import (
     PROVIDER_SPECS,
-    ProviderEndpoint,
+    ProviderConnectionSpec,
     ProviderSpec,
+    resolve_provider_connection,
 )
-from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT
+from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
 
 def _selection_window(cursor: int, row_count: int, height: int) -> tuple[int, int, bool, bool]:
@@ -77,7 +78,8 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
     DEFAULT_CSS = """
     ProviderPickerScreen { background: $background; }
     ProviderPickerScreen #provider-picker { height: 1fr; padding: 1 3; }
-    ProviderPickerScreen #provider-picker-title { height: auto; margin-bottom: 1; }
+    ProviderPickerScreen #provider-picker-title { height: auto; }
+    ProviderPickerScreen #provider-picker-filter { height: 1; margin-bottom: 1; }
     ProviderPickerScreen #provider-options { height: 1fr; padding: 0 0 1 0; }
     ProviderPickerScreen #provider-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
@@ -103,7 +105,8 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="provider-picker"):
-            yield Static(id="provider-picker-title")
+            yield Static(Text("Choose provider", style="bold"), id="provider-picker-title")
+            yield Static(id="provider-picker-filter")
             yield Static(id="provider-options")
         yield Static(id="provider-picker-hint")
 
@@ -150,13 +153,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
         self._refresh()
 
     def _refresh(self) -> None:
-        title = Text("Choose provider", style="bold")
-        if self._filter:
-            title.append(" · ", style="dim")
-            title.append(f"“{self._filter}”", style="bold")
-        else:
-            title.append(" · Type to search", style="dim")
-        self.query_one("#provider-picker-title", Static).update(title)
+        self.query_one("#provider-picker-filter", Static).update(filter_line(self._filter))
 
         options_widget = self.query_one("#provider-options", Static)
         options = Text(overflow="ellipsis", no_wrap=True)
@@ -192,7 +189,7 @@ class APIKeySelection:
 
     variable: str
     source: Literal["environment", "saved"]
-    endpoint: ProviderEndpoint | None = None
+    connection: ProviderConnectionSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -239,8 +236,8 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         Binding("escape", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
-        Binding("left", "change_endpoint(-1)", "Previous endpoint", show=False, priority=True),
-        Binding("right", "change_endpoint(1)", "Next endpoint", show=False, priority=True),
+        Binding("left", "change_connection(-1)", "Previous connection", show=False, priority=True),
+        Binding("right", "change_connection(1)", "Next connection", show=False, priority=True),
         Binding("enter", "select", "Select", show=False, priority=True),
     ]
 
@@ -267,24 +264,13 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._host_id = chatgpt_host_id
         self._preferred_connection = preferred_connection
         environment_variables = environment_variables or {}
-        endpoint_url = endpoint_connection.base_url if endpoint_connection is not None else ""
-        if not endpoint_url and provider.base_url_var is not None:
-            endpoint_url = environment_variables.get(
-                provider.base_url_var,
-                os.getenv(provider.base_url_var, ""),
-            ).strip()
-        default_endpoint_index = next(
-            (
-                index
-                for index, endpoint in enumerate(provider.endpoints)
-                if endpoint.base_url == provider.default_endpoint
-            ),
-            0,
+        connection = resolve_provider_connection(
+            provider,
+            endpoint_connection.base_url if endpoint_connection is not None else "",
+            environment_variables,
+            choosing=True,
         )
-        self._endpoint_index = next(
-            (index for index, endpoint in enumerate(provider.endpoints) if endpoint.base_url == endpoint_url),
-            default_endpoint_index,
-        )
+        self._connection_index = provider.connections.index(connection) if connection is not None else 0
         self._editing_key = False
         self._connecting = False
         self._error = ""
@@ -378,10 +364,10 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self._error = ""
             self._sync_focus()
 
-    def action_change_endpoint(self, delta: int) -> None:
-        if self._connecting or not self._provider.endpoints:
+    def action_change_connection(self, delta: int) -> None:
+        if self._connecting or not self._provider.connections:
             return
-        self._endpoint_index = (self._endpoint_index + delta) % len(self._provider.endpoints)
+        self._connection_index = (self._connection_index + delta) % len(self._provider.connections)
         self._refresh()
 
     def action_select(self) -> None:
@@ -406,7 +392,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             return
         if self._provider.id == "openai":
             set_chatgpt_auth(None)
-        self._activate_endpoint()
+        self._activate_connection()
         activate_api_key(option.variable, option.key, store=self._store)
         assert option.source != "chatgpt"
         self.dismiss(self._selection(option.variable, option.source))
@@ -480,36 +466,36 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self._error = "Could not save the API key. Check the credential file and try again."
             self._refresh()
             return
-        self._activate_endpoint()
+        self._activate_connection()
         if self._provider.id == "openai":
             set_chatgpt_auth(None)
         self.dismiss(self._selection(name, "saved"))
 
-    def _activate_endpoint(self) -> None:
-        endpoint = self._selected_endpoint
-        if endpoint is not None and self._provider.base_url_var is not None:
-            os.environ[self._provider.base_url_var] = endpoint.base_url
+    def _activate_connection(self) -> None:
+        connection = self._selected_connection
+        if connection is not None and self._provider.base_url_var is not None:
+            os.environ[self._provider.base_url_var] = connection.base_url
 
     @property
-    def _selected_endpoint(self) -> ProviderEndpoint | None:
-        return self._provider.endpoints[self._endpoint_index] if self._provider.endpoints else None
+    def _selected_connection(self) -> ProviderConnectionSpec | None:
+        return self._provider.connections[self._connection_index] if self._provider.connections else None
 
     def _selection(self, variable: str, source: Literal["environment", "saved"]) -> APIKeySelection:
         return APIKeySelection(
             variable=variable,
             source=source,
-            endpoint=self._selected_endpoint,
+            connection=self._selected_connection,
         )
 
     def _refresh(self) -> None:
         self.query_one("#api-key-title", Static).update(Text(f"Connect {self._provider.name}", style="bold"))
         endpoint_widget = self.query_one("#api-key-endpoint", Static)
-        endpoint = self._selected_endpoint
-        endpoint_widget.display = endpoint is not None
+        connection = self._selected_connection
+        endpoint_widget.display = connection is not None
         endpoint_text = Text("Connection  ")
-        if endpoint is not None:
+        if connection is not None:
             endpoint_text.append("‹ ", style="dim")
-            endpoint_text.append(endpoint.label)
+            endpoint_text.append(connection.label)
             endpoint_text.append(" ›", style="dim")
         endpoint_widget.update(endpoint_text)
         options = Text()
@@ -552,7 +538,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self.query_one("#api-key-status", Static).update(Text(self._error, style="dim"))
         action = "Save" if self._editing_key else "Select"
         hint = Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"))
-        if endpoint is not None:
+        if connection is not None:
             hint.append("←/→", style=KEY_HINT)
             hint.append(" Connection    ", style="dim")
         hint.append("Enter", style=KEY_HINT)

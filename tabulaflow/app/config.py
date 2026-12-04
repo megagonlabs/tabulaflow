@@ -100,17 +100,6 @@ ANTHROPIC_DEFAULT_LLM_CONFIG = LLMConfig(
     subagent=LLMRoleConfig(model="anthropic:claude-sonnet-5", effort="medium"),
 )
 
-RECOMMENDED_MAIN_MODELS: tuple[str, ...] = (
-    "openai:gpt-5.6-sol",
-    "moonshotai:k3.1-pro",
-)
-RECOMMENDED_SUBAGENT_MODELS: tuple[str, ...] = (
-    "openai:gpt-6-sol",
-    "openai:gpt-5.6-luna",
-    "moonshotai:kimi-for-coding",
-)
-
-
 class APIKeyPreference(BaseModel):
     """An API-key source explicitly selected in the app."""
 

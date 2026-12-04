@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from pygments.token import Token
 from rich.style import Style
 from rich.syntax import PygmentsSyntaxTheme
+from rich.text import Text
 from textual.highlight import HighlightTheme
 from textual.widgets.text_area import TextAreaTheme
 
@@ -28,6 +29,14 @@ if TYPE_CHECKING:
 
 ACCENT_BOLD = f"bold {ACCENT}"
 ACCENT_RGB = (95, 175, 135)  # mint (RGB)
+
+
+def filter_line(query: str) -> Text:
+    """Render the idle hint or the literal query for a type-to-filter picker."""
+    if query:
+        return Text.assemble(("Filter: ", "dim"), query, no_wrap=True, overflow="ellipsis")
+    return Text.assemble(("Type to filter", "dim"))
+
 
 # Error / danger red. An explicit hex (not the named ``red``) on purpose: Rich
 # resolves ``red`` to (128,0,0) but Textual resolves it to (255,0,0), so the same
