@@ -28,6 +28,15 @@ Choose one provider and configure it before launching TabulaFlow:
     tabulaflow
     ```
 
+=== "Kimi (Moonshot AI)"
+
+    ```bash
+    # Create a membership key at https://www.kimi.com/code/console
+    export MOONSHOTAI_API_KEY="sk-kimi-..."
+    export MOONSHOTAI_BASE_URL="https://api.kimi.ai/coding/v1"
+    tabulaflow
+    ```
+
 === "vLLM"
 
     ```bash
@@ -78,9 +87,9 @@ custom identifier. TabulaFlow saves model selections in
 Environment credentials are detected automatically and used by default. Keys
 pasted in `/config` are saved with owner-only permissions in
 `~/.tabulaflow/credentials.json`. Selecting a saved key or pasting a new one
-overrides the environment default across restarts. Saved vLLM URLs and connection
-source preferences are stored in `app_config.json`; their keys remain in
-`credentials.json`.
+overrides the environment default across restarts. Saved vLLM URLs, Kimi connections,
+and connection-source preferences are stored in `app_config.json`; their keys
+remain in `credentials.json`.
 
 Your ChatGPT connection and model selections are remembered across restarts.
 
@@ -108,7 +117,7 @@ API-key providers, ChatGPT, and vLLM interactively in `/config`.
 | [Cohere](https://pydantic.dev/docs/ai/models/cohere/) | `cohere:` | `CO_API_KEY` |
 | [Cerebras](https://pydantic.dev/docs/ai/models/cerebras/) | `cerebras:` | `CEREBRAS_API_KEY` |
 | [Alibaba Cloud Model Studio](https://pydantic.dev/docs/ai/models/openai/#alibaba-cloud-model-studio-dashscope) | `alibaba:` | `ALIBABA_API_KEY` or `DASHSCOPE_API_KEY` |
-| [Moonshot AI](https://pydantic.dev/docs/ai/models/openai/#moonshotai) | `moonshotai:` | `MOONSHOTAI_API_KEY` |
+| [Kimi (Moonshot AI)](https://www.kimi.com/code/docs/en/kimi-code/membership.html) | `moonshotai:` | `MOONSHOTAI_API_KEY`; optional `MOONSHOTAI_BASE_URL` |
 | [Nebius AI Studio](https://pydantic.dev/docs/ai/models/openai/#nebius-ai-studio) | `nebius:` | `NEBIUS_API_KEY` |
 | [Z.AI](https://pydantic.dev/docs/ai/models/zai/) | `zai:` | `ZAI_API_KEY` |
 | [Crusoe](https://pydantic.dev/docs/ai/models/crusoe/) | `crusoe:` | `CRUSOE_API_KEY` |
@@ -133,9 +142,8 @@ API-key providers, ChatGPT, and vLLM interactively in `/config`.
 | [vLLM](https://pydantic.dev/docs/ai/models/openai/#vllm) | `vllm:` | `VLLM_BASE_URL`; optional `VLLM_API_KEY` |
 
 Provider requirements can change independently of TabulaFlow. Follow the
-linked Pydantic AI provider page for account setup and provider-specific
-details. If a required setting is missing, TabulaFlow names it when model
-activation fails.
+linked provider page for account setup and provider-specific details. If a
+required setting is missing, TabulaFlow names it when model activation fails.
 
 ## Model requirements
 
