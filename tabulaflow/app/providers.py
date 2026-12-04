@@ -5,6 +5,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+KIMI_SUBSCRIPTION_MODELS = (
+    "moonshotai:k3.1-pro",
+    "moonshotai:k3.1-pro-highspeed",
+    "moonshotai:k3",
+    "moonshotai:k3-256k",
+    "moonshotai:kimi-for-coding",
+    "moonshotai:kimi-for-coding-highspeed",
+)
+
+
+@dataclass(frozen=True)
+class ProviderEndpoint:
+    """One user-selectable endpoint for an API-key provider."""
+
+    label: str
+    base_url: str
+    models: tuple[str, ...] = ()
+    uses_model_catalog: bool = True
+
+
 @dataclass(frozen=True)
 class ProviderSpec:
     """User-facing metadata for one Pydantic AI provider route."""
@@ -13,6 +33,9 @@ class ProviderSpec:
     name: str
     catalog_ids: tuple[str, ...] = ()
     api_key_vars: tuple[str, ...] = ()
+    base_url_var: str | None = None
+    endpoints: tuple[ProviderEndpoint, ...] = ()
+    default_endpoint: str | None = None
 
 
 PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
@@ -31,7 +54,30 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
     ProviderSpec("cohere", "Cohere", ("cohere",), ("CO_API_KEY",)),
     ProviderSpec("crusoe", "Crusoe", ("crusoe",), ("CRUSOE_API_KEY",)),
     ProviderSpec("xai", "xAI", ("xai",), ("XAI_API_KEY",)),
-    ProviderSpec("moonshotai", "Moonshot AI", ("moonshotai",), ("MOONSHOTAI_API_KEY",)),
+    ProviderSpec(
+        "moonshotai",
+        "Kimi (Moonshot AI)",
+        ("moonshotai",),
+        ("MOONSHOTAI_API_KEY",),
+        base_url_var="MOONSHOTAI_BASE_URL",
+        endpoints=(
+            ProviderEndpoint(
+                "Kimi subscription · Global",
+                "https://api.kimi.ai/coding/v1",
+                KIMI_SUBSCRIPTION_MODELS,
+                False,
+            ),
+            ProviderEndpoint(
+                "Kimi subscription · Mainland China",
+                "https://api.kimi.com/coding/v1",
+                KIMI_SUBSCRIPTION_MODELS,
+                False,
+            ),
+            ProviderEndpoint("Moonshot API · Global", "https://api.moonshot.ai/v1"),
+            ProviderEndpoint("Moonshot API · Mainland China", "https://api.moonshot.cn/v1"),
+        ),
+        default_endpoint="https://api.kimi.com/coding/v1",
+    ),
     ProviderSpec("fireworks", "Fireworks AI", ("fireworks-ai",), ("FIREWORKS_API_KEY",)),
     ProviderSpec("together", "Together AI", ("togetherai",), ("TOGETHER_API_KEY",)),
     ProviderSpec("huggingface", "Hugging Face", ("huggingface",), ("HF_TOKEN",)),
@@ -51,3 +97,16 @@ _PROVIDER_BY_ID = {provider.id: provider for provider in PROVIDER_SPECS}
 def provider_spec(provider_id: str) -> ProviderSpec:
     """Return metadata for a provider prefix."""
     return _PROVIDER_BY_ID.get(provider_id, ProviderSpec(provider_id, provider_id))
+
+
+def provider_endpoint(provider_id: str, base_url: str) -> ProviderEndpoint | None:
+    """Return the endpoint matching a provider base URL."""
+    normalized = base_url.rstrip("/")
+    return next(
+        (
+            endpoint
+            for endpoint in provider_spec(provider_id).endpoints
+            if endpoint.base_url.rstrip("/") == normalized
+        ),
+        None,
+    )

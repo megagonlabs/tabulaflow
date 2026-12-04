@@ -17,6 +17,7 @@ from tabulaflow.app.model_catalog import VLLMDiscoveryResult, VLLMModelDiscovery
 from tabulaflow.app.providers import provider_spec
 from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen
 from tabulaflow.app.tui.screens.providers import (
+    APIKeySelection,
     APIKeyScreen,
     ProviderPickerScreen,
     VLLMConnectionScreen,
@@ -434,6 +435,54 @@ async def test_model_picker_lists_discovered_vllm_models() -> None:
         assert "Qwen/Qwen3-8B" in _option_text(picker)
 
 
+async def test_model_picker_lists_documented_kimi_subscription_models() -> None:
+    connection = EndpointConnection(base_url="https://api.kimi.ai/coding/v1", source="saved")
+    picker = ModelPickerScreen(
+        "main",
+        "moonshotai:k3.1-pro",
+        endpoint_connections={"moonshotai": connection},
+    )
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test() as pilot:
+        await pilot.pause()
+        options = _option_text(picker)
+        assert "k3.1-pro" in options
+        assert "k3.1-pro-highspeed" in options
+        assert "k3-256k" in options
+        assert "kimi-for-coding" in options
+        assert "kimi-for-coding-highspeed" in options
+        assert "moonshotai:" not in options
+        assert "current: Kimi (Moonshot AI)" in options
+
+
+async def test_moonshot_api_connection_uses_metered_model_catalog() -> None:
+    async def catalog() -> tuple[str, ...]:
+        return ("moonshotai:kimi-k3",)
+
+    connection = EndpointConnection(base_url="https://api.moonshot.ai/v1", source="saved")
+    picker = ModelPickerScreen(
+        "main",
+        "moonshotai:kimi-k3",
+        catalog_loader=catalog,
+        endpoint_connections={"moonshotai": connection},
+    )
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test() as pilot:
+        await pilot.pause()
+        options = _option_text(picker)
+        assert "kimi-k3" in options
+        assert "k3.1-pro" not in options
+        assert "kimi-for-coding" not in options
+
+
 async def test_model_picker_surfaces_vllm_discovery_failure() -> None:
     discovery = _VLLMDiscovery(
         base_url="http://localhost:8000/v1",
@@ -610,6 +659,49 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         assert rendered.get_style_at_offset(options.index("Anthropic")) == Style.parse("bold")
 
 
+async def test_provider_picker_lists_one_kimi_provider() -> None:
+    picker = ProviderPickerScreen("moonshotai")
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test() as pilot:
+        await pilot.pause()
+        options = str(picker.query_one("#provider-options", Static).render())
+        assert options.splitlines()[0] == "❯ ● Kimi (Moonshot AI)"
+        assert options.count("Kimi (Moonshot AI)") == 1
+
+
+async def test_selecting_kimi_opens_one_connection_and_key_screen(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MOONSHOTAI_API_KEY", "sk-moonshot-test")
+    monkeypatch.delenv("MOONSHOTAI_BASE_URL", raising=False)
+    screen = ConfigScreen(
+        ResolvedLLMConfig(_CONFIG, _CONFIG),
+        credential_store=APIKeyStore(tmp_path / "credentials.json"),
+    )
+    app = _App(screen)
+
+    async with app.run_test() as pilot:
+        await pilot.press("down", "enter", "up", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
+
+        await pilot.press(*"kimi", "enter")
+        await pilot.pause()
+
+        auth = app.screen
+        assert isinstance(auth, APIKeyScreen)
+        assert "Connect Kimi (Moonshot AI)" in str(auth.query_one("#api-key-title", Static).render())
+        assert "Kimi subscription · Mainland China" in str(
+            auth.query_one("#api-key-endpoint", Static).render()
+        )
+        assert "Use environment MOONSHOTAI_API_KEY" in str(auth.query_one("#api-key-options", Static).render())
+
+
 async def test_connection_screen_offers_both_sources_even_with_identical_keys(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -669,6 +761,62 @@ async def test_saved_key_loaded_into_environment_is_not_a_second_source(
         options = str(auth.query_one("#api-key-options", Static).render())
         assert options == "❯ ● Use saved OPENAI_API_KEY (sk-***cret)"
         assert "Use environment" not in options
+
+
+async def test_api_key_screen_selects_kimi_region(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MOONSHOTAI_API_KEY", raising=False)
+    monkeypatch.delenv("MOONSHOTAI_BASE_URL", raising=False)
+    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
+    auth = APIKeyScreen(
+        provider_spec("moonshotai"),
+        credential_store=APIKeyStore(tmp_path / "credentials.json"),
+        endpoint_connection=EndpointConnection(
+            base_url="https://api.kimi.com/coding/v1",
+            source="saved",
+        ),
+        environment_variables={"MOONSHOTAI_API_KEY": "", "MOONSHOTAI_BASE_URL": ""},
+    )
+    results: list[object] = []
+    completed = asyncio.Event()
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(auth, self._completed)
+
+        def _completed(self, result: object) -> None:
+            results.append(result)
+            completed.set()
+
+    async with PickerApp().run_test() as pilot:
+        assert tuple(endpoint.label for endpoint in provider_spec("moonshotai").endpoints) == (
+            "Kimi subscription · Global",
+            "Kimi subscription · Mainland China",
+            "Moonshot API · Global",
+            "Moonshot API · Mainland China",
+        )
+        rendered_endpoint = auth.query_one("#api-key-endpoint", Static).render()
+        assert isinstance(rendered_endpoint, Content)
+        endpoint_label = str(rendered_endpoint)
+        assert "Connection" in endpoint_label
+        assert "Kimi subscription · Mainland China" in endpoint_label
+        assert rendered_endpoint.get_style_at_offset(endpoint_label.index("‹")) == Style.parse("dim")
+        assert rendered_endpoint.get_style_at_offset(endpoint_label.index("›")) == Style.parse("dim")
+        assert rendered_endpoint.get_style_at_offset(endpoint_label.index("Kimi")) == Style()
+        await pilot.press("left")
+        assert "Kimi subscription · Global" in str(auth.query_one("#api-key-endpoint", Static).render())
+        await pilot.press(*"sk-kimi-saved-secret", "enter")
+        await asyncio.wait_for(completed.wait(), timeout=1)
+
+    selection = results[0]
+    assert selection == APIKeySelection(
+        variable="MOONSHOTAI_API_KEY",
+        source="saved",
+        endpoint=provider_spec("moonshotai").endpoints[0],
+    )
+    assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.ai/coding/v1"
 
 
 async def test_provider_switch_uses_detected_key_and_updates_only_selected_role(

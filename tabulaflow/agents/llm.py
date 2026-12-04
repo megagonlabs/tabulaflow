@@ -70,6 +70,10 @@ def model_label(model: str) -> str:
 def uses_openai_responses(model: str) -> bool:
     """Whether a model identifier selects Pydantic AI's OpenAI Responses model."""
     provider, _, _ = model.partition(":")
+    if provider == "moonshotai":
+        from tabulaflow.agents.kimi import is_kimi_code_endpoint
+
+        return is_kimi_code_endpoint()
     return provider in {"openai", "openai-responses"}
 
 
@@ -112,7 +116,7 @@ def _reasoning_model_settings(reasoning: ReasoningLevel | None, *, model: str) -
     if reasoning is None:
         return ModelSettings()
     settings = ModelSettings(thinking=reasoning)
-    if reasoning is not False and uses_openai_responses(model):
+    if reasoning is not False and model.partition(":")[0] in {"openai", "openai-responses"}:
         settings = cast(ModelSettings, {**settings, "openai_reasoning_summary": "detailed"})
     return settings
 
@@ -208,6 +212,11 @@ class _ThrottledModel(WrapperModel):
 
 def _build_base(llm: str) -> Model:
     provider, _, model_name = llm.partition(":")
+    if provider == "moonshotai":
+        from tabulaflow.agents.kimi import build_kimi_code_model, is_kimi_code_endpoint
+
+        if is_kimi_code_endpoint():
+            return cast(Model, build_kimi_code_model(model_name))
     if provider in {"openai", "openai-responses"}:
         chatgpt_auth = _get_agent_runtime().chatgpt_auth()
         if chatgpt_auth is not None:
@@ -248,7 +257,12 @@ def _resolve_base(llm: str | Model) -> Model:
         # Resolved outside a running loop (e.g. sync agent construction): no loop
         # to key on, so build a fresh client and let it bind to its first caller's loop.
         return _build_base(llm)
-    return _get_agent_runtime().get_base_model(llm, lambda: _build_base(llm))
+    cache_key = llm
+    if llm.partition(":")[0] == "moonshotai":
+        from tabulaflow.agents.kimi import moonshotai_base_url
+
+        cache_key = f"{llm}@{moonshotai_base_url()}"
+    return _get_agent_runtime().get_base_model(cache_key, lambda: _build_base(llm))
 
 
 def _make_model(llm: str | Model) -> Model:

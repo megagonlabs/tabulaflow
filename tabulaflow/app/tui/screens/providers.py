@@ -47,7 +47,11 @@ from tabulaflow.app.model_catalog import (
     VLLMModelDiscovery,
     discover_vllm_models,
 )
-from tabulaflow.app.providers import PROVIDER_SPECS, ProviderSpec
+from tabulaflow.app.providers import (
+    PROVIDER_SPECS,
+    ProviderEndpoint,
+    ProviderSpec,
+)
 from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT
 
 
@@ -92,7 +96,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
         self._providers = tuple(sorted(PROVIDER_SPECS, key=lambda provider: provider.id != current))
         self._visible = self._providers
         self._cursor = next(
-            (index for index, provider in enumerate(self._providers) if provider.id == current),
+            (index for index, provider in enumerate(self._providers) if provider.id == self._current),
             0,
         )
         self._filter = ""
@@ -188,6 +192,7 @@ class APIKeySelection:
 
     variable: str
     source: Literal["environment", "saved"]
+    endpoint: ProviderEndpoint | None = None
 
 
 @dataclass(frozen=True)
@@ -219,6 +224,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     APIKeyScreen { background: $background; }
     APIKeyScreen #api-key-body { height: auto; padding: 1 3; }
     APIKeyScreen #api-key-title { height: auto; margin-bottom: 1; }
+    APIKeyScreen #api-key-endpoint { height: auto; margin-bottom: 1; }
     APIKeyScreen #api-key-options { height: auto; }
     APIKeyScreen #chatgpt-login-label { height: 1; }
     APIKeyScreen #api-key-paste { height: auto; }
@@ -233,6 +239,8 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         Binding("escape", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
+        Binding("left", "change_endpoint(-1)", "Previous endpoint", show=False, priority=True),
+        Binding("right", "change_endpoint(1)", "Next endpoint", show=False, priority=True),
         Binding("enter", "select", "Select", show=False, priority=True),
     ]
 
@@ -242,6 +250,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         *,
         credential_store: APIKeyStore | None = None,
         preferred_connection: ConnectionPreference | None = None,
+        endpoint_connection: EndpointConnection | None = None,
         environment_variables: Mapping[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
         chatgpt_host_id: str | None = None,
@@ -258,6 +267,24 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._host_id = chatgpt_host_id
         self._preferred_connection = preferred_connection
         environment_variables = environment_variables or {}
+        endpoint_url = endpoint_connection.base_url if endpoint_connection is not None else ""
+        if not endpoint_url and provider.base_url_var is not None:
+            endpoint_url = environment_variables.get(
+                provider.base_url_var,
+                os.getenv(provider.base_url_var, ""),
+            ).strip()
+        default_endpoint_index = next(
+            (
+                index
+                for index, endpoint in enumerate(provider.endpoints)
+                if endpoint.base_url == provider.default_endpoint
+            ),
+            0,
+        )
+        self._endpoint_index = next(
+            (index for index, endpoint in enumerate(provider.endpoints) if endpoint.base_url == endpoint_url),
+            default_endpoint_index,
+        )
         self._editing_key = False
         self._connecting = False
         self._error = ""
@@ -330,6 +357,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="api-key-body"):
             yield Static(id="api-key-title")
+            yield Static(id="api-key-endpoint")
             yield Static(id="api-key-options")
             yield Static(id="chatgpt-login-label")
             with Vertical(id="api-key-paste"):
@@ -349,6 +377,12 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self._cursor = cursor
             self._error = ""
             self._sync_focus()
+
+    def action_change_endpoint(self, delta: int) -> None:
+        if self._connecting or not self._provider.endpoints:
+            return
+        self._endpoint_index = (self._endpoint_index + delta) % len(self._provider.endpoints)
+        self._refresh()
 
     def action_select(self) -> None:
         if self._connecting:
@@ -372,9 +406,10 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             return
         if self._provider.id == "openai":
             set_chatgpt_auth(None)
+        self._activate_endpoint()
         activate_api_key(option.variable, option.key, store=self._store)
         assert option.source != "chatgpt"
-        self.dismiss(APIKeySelection(variable=option.variable, source=option.source))
+        self.dismiss(self._selection(option.variable, option.source))
 
     def _chatgpt_login_completed(self, credential: ChatGPTCredential | None) -> None:
         if credential is not None:
@@ -445,12 +480,38 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self._error = "Could not save the API key. Check the credential file and try again."
             self._refresh()
             return
+        self._activate_endpoint()
         if self._provider.id == "openai":
             set_chatgpt_auth(None)
-        self.dismiss(APIKeySelection(variable=name, source="saved"))
+        self.dismiss(self._selection(name, "saved"))
+
+    def _activate_endpoint(self) -> None:
+        endpoint = self._selected_endpoint
+        if endpoint is not None and self._provider.base_url_var is not None:
+            os.environ[self._provider.base_url_var] = endpoint.base_url
+
+    @property
+    def _selected_endpoint(self) -> ProviderEndpoint | None:
+        return self._provider.endpoints[self._endpoint_index] if self._provider.endpoints else None
+
+    def _selection(self, variable: str, source: Literal["environment", "saved"]) -> APIKeySelection:
+        return APIKeySelection(
+            variable=variable,
+            source=source,
+            endpoint=self._selected_endpoint,
+        )
 
     def _refresh(self) -> None:
         self.query_one("#api-key-title", Static).update(Text(f"Connect {self._provider.name}", style="bold"))
+        endpoint_widget = self.query_one("#api-key-endpoint", Static)
+        endpoint = self._selected_endpoint
+        endpoint_widget.display = endpoint is not None
+        endpoint_text = Text("Connection  ")
+        if endpoint is not None:
+            endpoint_text.append("‹ ", style="dim")
+            endpoint_text.append(endpoint.label)
+            endpoint_text.append(" ›", style="dim")
+        endpoint_widget.update(endpoint_text)
         options = Text()
         active_index = self._active_option_index()
         for index, option in enumerate(self._options):
@@ -490,9 +551,13 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self.query_one("#api-key-input", Input).disabled = self._connecting
         self.query_one("#api-key-status", Static).update(Text(self._error, style="dim"))
         action = "Save" if self._editing_key else "Select"
-        self.query_one("#api-key-hint", Static).update(
-            Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
-        )
+        hint = Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"))
+        if endpoint is not None:
+            hint.append("←/→", style=KEY_HINT)
+            hint.append(" Connection    ", style="dim")
+        hint.append("Enter", style=KEY_HINT)
+        hint.append(f" {action}", style="dim")
+        self.query_one("#api-key-hint", Static).update(hint)
 
 
 class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):

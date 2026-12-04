@@ -41,7 +41,7 @@ from tabulaflow.app.model_catalog import (
     llm_model_catalog,
     load_local_model_catalog,
 )
-from tabulaflow.app.providers import ProviderSpec, provider_spec
+from tabulaflow.app.providers import ProviderEndpoint, ProviderSpec, provider_endpoint, provider_spec
 from tabulaflow.app.tui.screens.providers import (
     APIKeyScreen,
     ChatGPTSelection,
@@ -152,7 +152,11 @@ class ModelPickerScreen(Screen[str | None]):
         recommended = RECOMMENDED_MAIN_MODELS if role == "main" else RECOMMENDED_SUBAGENT_MODELS
         self._recommendations = recommended
         self._recommended = frozenset(recommended)
-        self._models = llm_model_catalog(current=current, recommended=recommended)
+        self._models = llm_model_catalog(
+            current=current,
+            recommended=self._provider_recommendations(),
+            pinned=self._provider_models(),
+        )
         self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
         self._visible = self._models
         self._cursor = self._visible.index(current) + 1
@@ -188,7 +192,7 @@ class ModelPickerScreen(Screen[str | None]):
 
     async def _load_catalog(self) -> None:
         available: tuple[str, ...] = ()
-        pinned: tuple[str, ...] = ()
+        pinned = self._provider_models()
         try:
             chatgpt_auth = get_chatgpt_auth() if self._provider == "openai" else None
             if chatgpt_auth is not None:
@@ -202,7 +206,8 @@ class ModelPickerScreen(Screen[str | None]):
                 pinned = tuple(f"openai:{model.slug}" for model in models)
             else:
                 self._chatgpt_models = ()
-                available = await self._catalog_loader()
+                if self._uses_model_catalog():
+                    available = await self._catalog_loader()
             result = await self._vllm_discovery.warm() if self._provider == "vllm" else None
             pinned += result.models if result is not None else ()
         except ChatGPTError as error:
@@ -216,7 +221,7 @@ class ModelPickerScreen(Screen[str | None]):
     def _update_catalog(self, pinned: tuple[str, ...], available: tuple[str, ...]) -> None:
         self._models = llm_model_catalog(
             current=self._current,
-            recommended=self._recommendations,
+            recommended=self._provider_recommendations(),
             provider=self._provider,
             pinned=pinned,
             available=available,
@@ -291,6 +296,7 @@ class ModelPickerScreen(Screen[str | None]):
                 provider,
                 credential_store=self._credential_store,
                 preferred_connection=preference,
+                endpoint_connection=self._endpoint_connections.get(provider.id),
                 environment_variables=self._environment_variables,
                 chatgpt_oauth=self._chatgpt_oauth,
                 chatgpt_host_id=self._chatgpt_host_id,
@@ -313,6 +319,11 @@ class ModelPickerScreen(Screen[str | None]):
             self._change_provider("openai")
             return
         self._chatgpt_models = ()
+        if selected.endpoint is not None:
+            self._endpoint_connections[provider] = EndpointConnection(
+                base_url=selected.endpoint.base_url,
+                source="saved",
+            )
         if selected.source == "saved":
             self._connection_preferences[provider] = APIKeyPreference(source="saved", variable=selected.variable)
         else:
@@ -350,8 +361,9 @@ class ModelPickerScreen(Screen[str | None]):
             self._chatgpt_models = ()
         self._models = llm_model_catalog(
             current="",
-            recommended=self._recommendations,
+            recommended=self._provider_recommendations(provider),
             provider=provider,
+            pinned=self._provider_models(provider),
         )
         self._searchable_models = self._models
         self._visible = self._models
@@ -462,6 +474,38 @@ class ModelPickerScreen(Screen[str | None]):
             (" Select", "dim"),
         )
         self.query_one("#model-picker-hint", Static).update(hint)
+
+    def _provider_endpoint(self, provider: str | None = None) -> ProviderEndpoint | None:
+        provider_id = provider or self._provider
+        spec = provider_spec(provider_id)
+        connection = self._endpoint_connections.get(provider_id)
+        base_url = connection.base_url if connection is not None else ""
+        if not base_url and spec.base_url_var is not None:
+            base_url = self._environment_variables.get(
+                spec.base_url_var,
+                os.getenv(spec.base_url_var, ""),
+            )
+        return provider_endpoint(provider_id, base_url) if base_url else None
+
+    def _provider_models(self, provider: str | None = None) -> tuple[str, ...]:
+        endpoint = self._provider_endpoint(provider)
+        return endpoint.models if endpoint is not None else ()
+
+    def _provider_recommendations(self, provider: str | None = None) -> tuple[str, ...]:
+        provider_id = provider or self._provider
+        if not self._uses_model_catalog(provider_id):
+            return self._recommendations
+        endpoint_models = {
+            model
+            for endpoint in provider_spec(provider_id).endpoints
+            if not endpoint.uses_model_catalog
+            for model in endpoint.models
+        }
+        return tuple(model for model in self._recommendations if model not in endpoint_models)
+
+    def _uses_model_catalog(self, provider: str | None = None) -> bool:
+        endpoint = self._provider_endpoint(provider)
+        return endpoint is None or endpoint.uses_model_catalog
 
     def _status(self) -> str | None:
         if self._provider == "openai" and self._catalog_error:
