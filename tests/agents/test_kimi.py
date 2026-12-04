@@ -85,3 +85,13 @@ def test_moonshot_factory_selects_transport_from_endpoint(monkeypatch: pytest.Mo
     monkeypatch.setenv("MOONSHOTAI_BASE_URL", MOONSHOTAI_DEFAULT_BASE_URL)
     assert isinstance(_build_base("moonshotai:kimi-k3"), OpenAIChatModel)
     assert not uses_openai_responses("moonshotai:kimi-k3")
+
+
+@pytest.mark.parametrize("tier", ["default", "priority"])
+def test_kimi_subscription_omits_service_tier(monkeypatch: pytest.MonkeyPatch, tier: str) -> None:
+    monkeypatch.setenv("MOONSHOTAI_BASE_URL", KIMI_CODE_CHINA_BASE_URL)
+
+    assert make_model_settings(model="moonshotai:k3.1-pro", reasoning="high", service_tier=tier) == {
+        "thinking": "high",
+    }
+    assert make_model_settings(model="openai:gpt-5", service_tier=tier) == {"service_tier": tier}

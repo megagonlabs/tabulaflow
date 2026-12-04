@@ -94,6 +94,11 @@ def make_model_settings(
             retries the request automatically, so this doubles as a hang
             watchdog for non-streaming calls.
     """
+    if service_tier is not None and model.startswith("moonshotai:"):
+        from tabulaflow.agents.kimi import is_kimi_code_endpoint
+
+        if is_kimi_code_endpoint():
+            service_tier = None
     return cast(
         ModelSettings,
         {
