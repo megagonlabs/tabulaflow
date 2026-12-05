@@ -48,8 +48,8 @@ def normalize_endpoint_url(value: str) -> str:
 
 def model_supports_apply_patch(model: str) -> bool:
     """Whether the app should expose the GPT-trained patch tool."""
-    _, _, model_name = model.partition(":")
-    if not uses_openai_responses(model):
+    provider, _, model_name = model.partition(":")
+    if provider not in {"openai", "openai-responses"} or not uses_openai_responses(model):
         return False
     version_match = re.match(r"^gpt-(\d+)(?:[.-]|$)", model_name)
     return version_match is not None and int(version_match.group(1)) >= 5
@@ -99,15 +99,6 @@ ANTHROPIC_DEFAULT_LLM_CONFIG = LLMConfig(
     main=LLMRoleConfig(model="anthropic:claude-opus-5-5", effort="high"),
     subagent=LLMRoleConfig(model="anthropic:claude-sonnet-5", effort="medium"),
 )
-
-RECOMMENDED_MAIN_MODELS: tuple[str, ...] = (
-    "openai:gpt-5.6-sol",
-)
-RECOMMENDED_SUBAGENT_MODELS: tuple[str, ...] = (
-    "openai:gpt-6-sol",
-    "openai:gpt-5.6-luna",
-)
-
 
 class APIKeyPreference(BaseModel):
     """An API-key source explicitly selected in the app."""

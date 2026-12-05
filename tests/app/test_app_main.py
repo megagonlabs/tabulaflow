@@ -169,6 +169,39 @@ def test_startup_applies_saved_vllm_endpoint_and_preserves_environment(monkeypat
     }
 
 
+def test_startup_applies_saved_kimi_endpoint_and_preserves_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tabulaflow.app.config as app_config
+
+    preference = APIKeyPreference(source="saved", variable="MOONSHOTAI_API_KEY")
+    connection = EndpointConnection(base_url="https://api.kimi.com/coding/v1", source="saved")
+    monkeypatch.setattr(
+        app_config,
+        "load_app_config",
+        lambda: AppConfig(
+            connection_preferences={"moonshotai": preference},
+            endpoint_connections={"moonshotai": connection},
+        ),
+    )
+    monkeypatch.setenv("MOONSHOTAI_API_KEY", "environment-key")
+    monkeypatch.setenv("MOONSHOTAI_BASE_URL", "https://api.kimi.ai/coding/v1")
+
+    def load_credentials(**_kwargs: object) -> dict[str, str]:
+        monkeypatch.setenv("MOONSHOTAI_API_KEY", "saved-key")
+        return {"MOONSHOTAI_API_KEY": "environment-key"}
+
+    monkeypatch.setattr("tabulaflow.app.credentials.load_saved_api_keys", load_credentials)
+
+    result = _resolve_startup_llm_config()
+
+    assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.com/coding/v1"
+    assert os.environ["MOONSHOTAI_API_KEY"] == "saved-key"
+    assert result.endpoint_connections == {"moonshotai": connection}
+    assert result.environment_variables == {
+        "MOONSHOTAI_API_KEY": "environment-key",
+        "MOONSHOTAI_BASE_URL": "https://api.kimi.ai/coding/v1",
+    }
+
+
 def test_startup_saved_vllm_endpoint_does_not_reuse_environment_key(monkeypatch: pytest.MonkeyPatch) -> None:
     import tabulaflow.app.config as app_config
 

@@ -43,12 +43,13 @@ async def test_inline_choice_selector_filters_and_selects() -> None:
         await pilot.pause()
         selector = app.query_one(InlineChoiceSelector)
         assert selector.has_focus
-        assert "Type Filter" in cast(Text, app.query_one("#choice-title", Static).render()).plain
+        filter_widget = app.query_one("#choice-filter", Static)
+        assert str(filter_widget.render()) == "Type to filter"
 
         await pilot.press("m", "r")
         await pilot.pause()
 
-        assert "· “mr”" in cast(Text, app.query_one("#choice-title", Static).render()).plain
+        assert str(filter_widget.render()) == "Filter: mr"
         options = cast(Text, app.query_one("#choice-options", Static).render()).plain
         assert "mrpc" in options
         assert "mnli" not in options
@@ -66,7 +67,10 @@ async def test_inline_choice_selector_backspace_and_cancel() -> None:
         await pilot.press("m", "r", "backspace")
         await pilot.pause()
 
-        assert "· “m”" in cast(Text, app.query_one("#choice-title", Static).render()).plain
+        filter_widget = app.query_one("#choice-filter", Static)
+        assert str(filter_widget.render()) == "Filter: m"
+        await pilot.press("backspace")
+        assert str(filter_widget.render()) == "Type to filter"
 
         await pilot.press("escape")
         await pilot.pause()
@@ -91,4 +95,4 @@ async def test_inline_choice_selector_keeps_hints_anchored_while_filtering(
 
         filtered = cast(Text, title_widget.render()).plain
         assert filtered.index("↑↓") == hint_column
-        assert len(filtered) == len(initial)
+        assert filtered == initial

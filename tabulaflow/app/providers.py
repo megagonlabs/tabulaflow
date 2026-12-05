@@ -2,7 +2,35 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass
+
+from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
+
+
+KIMI_SUBSCRIPTION_MODELS = (
+    "moonshotai:k3.1-pro",
+    "moonshotai:k3.1-pro-highspeed",
+    "moonshotai:k3",
+    "moonshotai:k3-256k",
+    "moonshotai:kimi-for-coding",
+    "moonshotai:kimi-for-coding-highspeed",
+)
+
+
+@dataclass(frozen=True)
+class ProviderConnectionSpec:
+    """One user-selectable connection for an API-key provider."""
+
+    label: str
+    base_url: str
+    models: tuple[str, ...] = ()
+    uses_model_catalog: bool = True
+    recommended_main_models: tuple[str, ...] = ()
+    recommended_subagent_models: tuple[str, ...] = ()
+    incompatible_model_prefixes: tuple[str, ...] = ()
+    credential_help: str = ""
 
 
 @dataclass(frozen=True)
@@ -13,10 +41,25 @@ class ProviderSpec:
     name: str
     catalog_ids: tuple[str, ...] = ()
     api_key_vars: tuple[str, ...] = ()
+    recommended_main_models: tuple[str, ...] = ()
+    recommended_subagent_models: tuple[str, ...] = ()
+    base_url_var: str | None = None
+    connections: tuple[ProviderConnectionSpec, ...] = ()
+    default_connection: str | None = None
+    default_base_url: str = ""
+    credential_help: str = ""
 
 
 PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
-    ProviderSpec("openai", "OpenAI", ("openai",), ("OPENAI_API_KEY",)),
+    ProviderSpec(
+        "openai",
+        "OpenAI",
+        ("openai",),
+        ("OPENAI_API_KEY",),
+        recommended_main_models=("openai:gpt-5.6-sol",),
+        recommended_subagent_models=("openai:gpt-6-sol", "openai:gpt-5.6-luna"),
+        credential_help="Create an API key at https://platform.openai.com/api-keys and paste it below.",
+    ),
     ProviderSpec("anthropic", "Anthropic", ("anthropic",), ("ANTHROPIC_API_KEY",)),
     ProviderSpec("google", "Google Gemini", ("google",), ("GOOGLE_API_KEY", "GEMINI_API_KEY")),
     ProviderSpec("deepseek", "DeepSeek", ("deepseek",), ("DEEPSEEK_API_KEY",)),
@@ -31,7 +74,53 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
     ProviderSpec("cohere", "Cohere", ("cohere",), ("CO_API_KEY",)),
     ProviderSpec("crusoe", "Crusoe", ("crusoe",), ("CRUSOE_API_KEY",)),
     ProviderSpec("xai", "xAI", ("xai",), ("XAI_API_KEY",)),
-    ProviderSpec("moonshotai", "Moonshot AI", ("moonshotai",), ("MOONSHOTAI_API_KEY",)),
+    ProviderSpec(
+        "moonshotai",
+        "Kimi (Moonshot AI)",
+        ("moonshotai",),
+        ("MOONSHOTAI_API_KEY",),
+        base_url_var="MOONSHOTAI_BASE_URL",
+        connections=(
+            ProviderConnectionSpec(
+                "Kimi subscription (Global)",
+                KIMI_CODE_GLOBAL_BASE_URL,
+                models=KIMI_SUBSCRIPTION_MODELS,
+                uses_model_catalog=False,
+                recommended_main_models=("moonshotai:k3.1-pro",),
+                recommended_subagent_models=("moonshotai:k3.1-pro",),
+                incompatible_model_prefixes=("kimi-k",),
+                credential_help="Use a Kimi Code membership key from https://www.kimi.ai/code/console",
+            ),
+            ProviderConnectionSpec(
+                "Kimi subscription (Mainland China)",
+                KIMI_CODE_CHINA_BASE_URL,
+                models=KIMI_SUBSCRIPTION_MODELS,
+                uses_model_catalog=False,
+                recommended_main_models=("moonshotai:k3.1-pro",),
+                recommended_subagent_models=("moonshotai:k3.1-pro",),
+                incompatible_model_prefixes=("kimi-k",),
+                credential_help="Use a Kimi Code membership key from https://www.kimi.com/code/console",
+            ),
+            ProviderConnectionSpec(
+                "Moonshot API (Global)",
+                MOONSHOTAI_DEFAULT_BASE_URL,
+                recommended_main_models=("moonshotai:kimi-k3.1-pro",),
+                recommended_subagent_models=("moonshotai:kimi-k3.1-pro",),
+                incompatible_model_prefixes=("k3", "kimi-for-coding"),
+                credential_help="Use a Moonshot API key from https://platform.kimi.ai/console/api-keys",
+            ),
+            ProviderConnectionSpec(
+                "Moonshot API (Mainland China)",
+                "https://api.moonshot.cn/v1",
+                recommended_main_models=("moonshotai:kimi-k3.1-pro",),
+                recommended_subagent_models=("moonshotai:kimi-k3.1-pro",),
+                incompatible_model_prefixes=("k3", "kimi-for-coding"),
+                credential_help="Use a Moonshot API key from https://platform.kimi.com/console/api-keys",
+            ),
+        ),
+        default_connection=KIMI_CODE_CHINA_BASE_URL,
+        default_base_url=MOONSHOTAI_DEFAULT_BASE_URL,
+    ),
     ProviderSpec("fireworks", "Fireworks AI", ("fireworks-ai",), ("FIREWORKS_API_KEY",)),
     ProviderSpec("together", "Together AI", ("togetherai",), ("TOGETHER_API_KEY",)),
     ProviderSpec("huggingface", "Hugging Face", ("huggingface",), ("HF_TOKEN",)),
@@ -51,3 +140,39 @@ _PROVIDER_BY_ID = {provider.id: provider for provider in PROVIDER_SPECS}
 def provider_spec(provider_id: str) -> ProviderSpec:
     """Return metadata for a provider prefix."""
     return _PROVIDER_BY_ID.get(provider_id, ProviderSpec(provider_id, provider_id))
+
+
+def resolve_provider_connection(
+    provider: ProviderSpec,
+    saved_url: str,
+    environment: Mapping[str, str],
+    *,
+    use_default: bool = True,
+) -> ProviderConnectionSpec | None:
+    """Resolve the saved or environment connection, optionally using the runtime default."""
+    base_url = saved_url
+    if not base_url and (variable := provider.base_url_var) is not None:
+        base_url = environment.get(variable, os.getenv(variable, ""))
+    base_url = base_url.strip().rstrip("/")
+    if use_default and not base_url:
+        base_url = provider.default_base_url
+    return next((connection for connection in provider.connections if connection.base_url == base_url), None)
+
+
+def model_matches_connection(model: str, connection: ProviderConnectionSpec | None) -> bool:
+    """Whether an app model selection belongs to a provider connection."""
+    if connection is None:
+        return True
+    _, _, model_name = model.partition(":")
+    return not model_name.startswith(connection.incompatible_model_prefixes)
+
+
+def provider_recommendations(
+    provider: ProviderSpec,
+    connection: ProviderConnectionSpec | None,
+    role: str,
+) -> tuple[str, ...]:
+    """Return role-specific recommendations for a provider connection."""
+    if role == "main":
+        return (connection.recommended_main_models if connection else ()) or provider.recommended_main_models
+    return (connection.recommended_subagent_models if connection else ()) or provider.recommended_subagent_models
