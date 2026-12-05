@@ -51,6 +51,7 @@ from tabulaflow.app.tui.screens.providers import (
     APIKeyScreen,
     ChatGPTSelection,
     ConnectionSelection,
+    ProviderConnectionScreen,
     ProviderPickerScreen,
     VLLMConnectionScreen,
     VLLMConnectionSelection,
@@ -299,19 +300,29 @@ class ModelPickerScreen(Screen[str | None]):
         if not provider.api_key_vars:
             self._change_provider(provider.id)
             return
-        preference = self._connection_preferences.get(provider.id)
-        self.app.push_screen(
-            APIKeyScreen(
+        screen = (
+            ProviderConnectionScreen(
                 provider,
-                credential_store=self._credential_store,
-                preferred_connection=preference,
-                endpoint_connection=self._endpoint_connections.get(provider.id),
-                environment_variables=self._environment_variables,
-                chatgpt_oauth=self._chatgpt_oauth,
-                chatgpt_host_id=self._chatgpt_host_id,
-                chatgpt_catalog=self._chatgpt_catalog,
-            ),
-            lambda selected: self._select_connection(provider.id, selected),
+                self._provider_connection(provider.id, use_default=False),
+                lambda connection: self._credential_screen(provider, connection),
+            )
+            if provider.connections
+            else self._credential_screen(provider, None)
+        )
+        self.app.push_screen(screen, lambda selected: self._select_connection(provider.id, selected))
+
+    def _credential_screen(
+        self, provider: ProviderSpec, connection: ProviderConnectionSpec | None,
+    ) -> APIKeyScreen:
+        return APIKeyScreen(
+            provider,
+            credential_store=self._credential_store,
+            preferred_connection=self._connection_preferences.get(provider.id),
+            connection=connection,
+            environment_variables=self._environment_variables,
+            chatgpt_oauth=self._chatgpt_oauth,
+            chatgpt_host_id=self._chatgpt_host_id,
+            chatgpt_catalog=self._chatgpt_catalog,
         )
 
     def _select_connection(self, provider: str, selected: ConnectionSelection | None) -> None:
@@ -485,13 +496,16 @@ class ModelPickerScreen(Screen[str | None]):
         )
         self.query_one("#model-picker-hint", Static).update(hint)
 
-    def _provider_connection(self, provider: str | None = None) -> ProviderConnectionSpec | None:
+    def _provider_connection(
+        self, provider: str | None = None, *, use_default: bool = True,
+    ) -> ProviderConnectionSpec | None:
         provider_id = provider or self._provider
         saved = self._endpoint_connections.get(provider_id)
         return resolve_provider_connection(
             provider_spec(provider_id),
             saved.base_url if saved is not None and saved.source == "saved" else "",
             self._environment_variables,
+            use_default=use_default,
         )
 
     def _provider_models(self, provider: str | None = None) -> tuple[str, ...]:

@@ -51,7 +51,6 @@ from tabulaflow.app.providers import (
     PROVIDER_SPECS,
     ProviderConnectionSpec,
     ProviderSpec,
-    resolve_provider_connection,
 )
 from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
@@ -216,13 +215,11 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     """Select an API key or ChatGPT account for one provider."""
 
     can_focus = True
-    _CONNECTION_ROW = -1
 
     DEFAULT_CSS = """
     APIKeyScreen { background: $background; }
     APIKeyScreen #api-key-body { height: auto; padding: 1 3; }
     APIKeyScreen #api-key-title { height: auto; margin-bottom: 1; }
-    APIKeyScreen #api-key-endpoint { height: auto; margin-bottom: 1; }
     APIKeyScreen #api-key-options { height: auto; }
     APIKeyScreen #chatgpt-login-label { height: 1; }
     APIKeyScreen #api-key-paste { height: auto; }
@@ -237,8 +234,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         Binding("escape", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
-        Binding("left", "change_connection(-1)", "Previous connection", show=False, priority=True),
-        Binding("right", "change_connection(1)", "Next connection", show=False, priority=True),
         Binding("enter", "select", "Select", show=False, priority=True),
     ]
 
@@ -248,7 +243,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         *,
         credential_store: APIKeyStore | None = None,
         preferred_connection: ConnectionPreference | None = None,
-        endpoint_connection: EndpointConnection | None = None,
+        connection: ProviderConnectionSpec | None = None,
         environment_variables: Mapping[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
         chatgpt_host_id: str | None = None,
@@ -256,6 +251,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     ) -> None:
         super().__init__()
         self._provider = provider
+        self._connection = connection
         self._store = credential_store or APIKeyStore()
         self._chatgpt_store = ChatGPTCredentialStore(self._store.path)
         self._chatgpt_catalog = chatgpt_catalog or ChatGPTModelCatalog(
@@ -265,13 +261,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._host_id = chatgpt_host_id
         self._preferred_connection = preferred_connection
         environment_variables = environment_variables or {}
-        connection = resolve_provider_connection(
-            provider,
-            endpoint_connection.base_url if endpoint_connection is not None else "",
-            environment_variables,
-            choosing=True,
-        )
-        self._connection_index = provider.connections.index(connection) if connection is not None else 0
         self._editing_key = False
         self._connecting = False
         self._error = ""
@@ -342,9 +331,11 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         return None
 
     def compose(self) -> ComposeResult:
+        title = Text(f"Connect {self._provider.name}", style="bold")
+        if self._connection is not None:
+            title.append(f" · {self._connection.label}", style="dim not bold")
         with Vertical(id="api-key-body"):
-            yield Static(id="api-key-title")
-            yield Static(id="api-key-endpoint")
+            yield Static(title, id="api-key-title")
             yield Static(id="api-key-options")
             yield Static(id="chatgpt-login-label")
             with Vertical(id="api-key-paste"):
@@ -359,25 +350,14 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     def action_move(self, delta: int) -> None:
         if self._connecting:
             return
-        first_row = self._CONNECTION_ROW if self._provider.connections else 0
-        cursor = max(first_row, min(self._paste_index, self._cursor + delta))
+        cursor = max(0, min(self._paste_index, self._cursor + delta))
         if cursor != self._cursor:
             self._cursor = cursor
             self._error = ""
             self._sync_focus()
 
-    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        """Let the key input handle arrows when the connection row is not selected."""
-        if action == "change_connection":
-            return self._cursor == self._CONNECTION_ROW and not self._connecting
-        return super().check_action(action, parameters)
-
-    def action_change_connection(self, delta: int) -> None:
-        self._connection_index = (self._connection_index + delta) % len(self._provider.connections)
-        self._refresh()
-
     def action_select(self) -> None:
-        if self._connecting or self._cursor == self._CONNECTION_ROW:
+        if self._connecting:
             return
         if self._cursor == self._login_index:
             host_id = self._host_id or f"urn:uuid:{uuid4()}"
@@ -401,7 +381,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._activate_connection()
         activate_api_key(option.variable, option.key, store=self._store)
         assert option.source != "chatgpt"
-        self.dismiss(self._selection(option.variable, option.source))
+        self.dismiss(APIKeySelection(option.variable, option.source, self._connection))
 
     def _chatgpt_login_completed(self, credential: ChatGPTCredential | None) -> None:
         if credential is not None:
@@ -449,7 +429,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     def action_cancel(self) -> None:
         if self._connecting:
             return
-        if self._editing_key:
+        if self._editing_key and self._connection is None:
             self._editing_key = False
             self._error = ""
             input_widget = self.query_one("#api-key-input", Input)
@@ -475,40 +455,13 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._activate_connection()
         if self._provider.id == "openai":
             set_chatgpt_auth(None)
-        self.dismiss(self._selection(name, "saved"))
+        self.dismiss(APIKeySelection(name, "saved", self._connection))
 
     def _activate_connection(self) -> None:
-        connection = self._selected_connection
-        if connection is not None and self._provider.base_url_var is not None:
-            os.environ[self._provider.base_url_var] = connection.base_url
-
-    @property
-    def _selected_connection(self) -> ProviderConnectionSpec | None:
-        return self._provider.connections[self._connection_index] if self._provider.connections else None
-
-    def _selection(self, variable: str, source: Literal["environment", "saved"]) -> APIKeySelection:
-        return APIKeySelection(
-            variable=variable,
-            source=source,
-            connection=self._selected_connection,
-        )
+        if self._connection is not None and self._provider.base_url_var is not None:
+            os.environ[self._provider.base_url_var] = self._connection.base_url
 
     def _refresh(self) -> None:
-        self.query_one("#api-key-title", Static).update(Text(f"Connect {self._provider.name}", style="bold"))
-        endpoint_widget = self.query_one("#api-key-endpoint", Static)
-        connection = self._selected_connection
-        endpoint_widget.display = connection is not None
-        connection_focused = self._cursor == self._CONNECTION_ROW
-        row_style = "bold" if connection_focused else ""
-        endpoint_text = Text.assemble(
-            ("❯   ", ACCENT_BOLD) if connection_focused else "    ",
-            ("Connection  ", row_style),
-        )
-        if connection is not None:
-            endpoint_text.append("‹ ", style="dim")
-            endpoint_text.append(connection.label, style=row_style)
-            endpoint_text.append(" ›", style="dim")
-        endpoint_widget.update(endpoint_text)
         options = Text()
         active_index = self._active_option_index()
         for index, option in enumerate(self._options):
@@ -548,17 +501,88 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self.query_one("#api-key-input", Input).disabled = self._connecting
         self.query_one("#api-key-status", Static).update(Text(self._error, style="dim"))
         action = "Save" if self._editing_key else "Select"
-        hint = Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"))
-        if connection_focused:
-            hint.append("←→", style=KEY_HINT)
-            hint.append(" Change connection", style="dim")
-        else:
-            if connection is not None:
-                hint.append("↑↓", style=KEY_HINT)
-                hint.append(" Move    ", style="dim")
-            hint.append("Enter", style=KEY_HINT)
-            hint.append(f" {action}", style="dim")
-        self.query_one("#api-key-hint", Static).update(hint)
+        self.query_one("#api-key-hint", Static).update(
+            Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
+        )
+
+
+class ProviderConnectionScreen(Screen[ConnectionSelection | None]):
+    """Choose a named connection before opening its credential screen."""
+
+    can_focus = True
+
+    DEFAULT_CSS = """
+    ProviderConnectionScreen { background: $background; }
+    ProviderConnectionScreen #connection-picker { height: auto; padding: 1 3; }
+    ProviderConnectionScreen #connection-picker-title { height: auto; margin-bottom: 1; }
+    ProviderConnectionScreen #connection-picker-options { height: auto; }
+    ProviderConnectionScreen #connection-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Back", show=False, priority=True),
+        Binding("up", "move(-1)", "Previous", show=False, priority=True),
+        Binding("down", "move(1)", "Next", show=False, priority=True),
+        Binding("enter", "select", "Continue", show=False, priority=True),
+    ]
+
+    def __init__(
+        self,
+        provider: ProviderSpec,
+        current: ProviderConnectionSpec | None,
+        credentials: Callable[[ProviderConnectionSpec], APIKeyScreen],
+    ) -> None:
+        super().__init__()
+        self._provider = provider
+        self._current = current
+        self._credentials = credentials
+        initial_url = current.base_url if current else provider.default_connection
+        self._cursor = next(
+            (index for index, connection in enumerate(provider.connections) if connection.base_url == initial_url),
+            0,
+        )
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="connection-picker"):
+            yield Static(
+                Text.assemble(("Choose connection", "bold"), (f" · {self._provider.name}", "dim")),
+                id="connection-picker-title",
+            )
+            yield Static(id="connection-picker-options")
+        yield Static(
+            Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (" Continue", "dim")),
+            id="connection-picker-hint",
+        )
+
+    def on_mount(self) -> None:
+        self.focus()
+        self._refresh()
+
+    def action_move(self, delta: int) -> None:
+        self._cursor = max(0, min(len(self._provider.connections) - 1, self._cursor + delta))
+        self._refresh()
+
+    def action_select(self) -> None:
+        self.app.push_screen(self._credentials(self._provider.connections[self._cursor]), self._complete)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def _complete(self, selection: ConnectionSelection | None) -> None:
+        if selection is not None:
+            self.dismiss(selection)
+
+    def _refresh(self) -> None:
+        options = Text()
+        for index, connection in enumerate(self._provider.connections):
+            if index:
+                options.append("\n")
+            selected = index == self._cursor
+            active = connection == self._current
+            options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
+            options.append("● " if active else "  ", style=ACCENT_BOLD if active else "")
+            options.append(connection.label, style=ACCENT_BOLD if active else "bold" if selected else "")
+        self.query_one("#connection-picker-options", Static).update(options)
 
 
 class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):

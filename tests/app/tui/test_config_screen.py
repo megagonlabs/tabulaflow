@@ -20,6 +20,7 @@ from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen
 from tabulaflow.app.tui.screens.providers import (
     APIKeySelection,
     APIKeyScreen,
+    ProviderConnectionScreen,
     ProviderPickerScreen,
     VLLMConnectionScreen,
     VLLMConnectionSelection,
@@ -741,12 +742,12 @@ async def test_provider_picker_lists_one_kimi_provider() -> None:
         assert options.count("Kimi (Moonshot AI)") == 1
 
 
-async def test_selecting_kimi_opens_one_connection_and_key_screen(
+async def test_kimi_connection_and_key_are_separate_steps(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MOONSHOTAI_API_KEY", "sk-moonshot-test")
-    monkeypatch.delenv("MOONSHOTAI_BASE_URL", raising=False)
+    monkeypatch.setenv("MOONSHOTAI_BASE_URL", "")
     screen = ConfigScreen(
         ResolvedLLMConfig(_CONFIG, _CONFIG),
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
@@ -759,15 +760,80 @@ async def test_selecting_kimi_opens_one_connection_and_key_screen(
         assert isinstance(app.screen, ProviderPickerScreen)
 
         await pilot.press(*"kimi", "enter")
-        await pilot.pause()
+        connections = app.screen
+        assert isinstance(connections, ProviderConnectionScreen)
+        assert _text(connections, "#connection-picker-options").splitlines() == [
+            "    Kimi subscription (Global)",
+            "❯   Kimi subscription (Mainland China)",
+            "    Moonshot API (Global)",
+            "    Moonshot API (Mainland China)",
+        ]
 
+        await pilot.press("up", "enter")
         auth = app.screen
         assert isinstance(auth, APIKeyScreen)
-        assert "Connect Kimi (Moonshot AI)" in str(auth.query_one("#api-key-title", Static).render())
-        assert "Kimi subscription (Mainland China)" in str(
-            auth.query_one("#api-key-endpoint", Static).render()
-        )
-        assert "Use environment MOONSHOTAI_API_KEY" in str(auth.query_one("#api-key-options", Static).render())
+        assert _text(auth, "#api-key-title") == "Connect Kimi (Moonshot AI) · Kimi subscription (Global)"
+        assert "Use environment MOONSHOTAI_API_KEY" in _text(auth, "#api-key-options")
+
+        await pilot.press("escape")
+        assert app.screen is connections
+        assert "❯   Kimi subscription (Global)" in _text(connections, "#connection-picker-options")
+        assert not os.environ["MOONSHOTAI_BASE_URL"]
+
+        await pilot.press("down", "enter", "enter")
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _text(picker, "#model-picker-title") == "Choose main model · Kimi subscription (Mainland China)"
+        assert picker.endpoint_connections["moonshotai"].base_url == "https://api.kimi.com/coding/v1"
+        assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.com/coding/v1"
+
+
+@pytest.mark.parametrize("saved", [False, True])
+async def test_kimi_key_replacement_preselects_configured_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: bool,
+) -> None:
+    global_url = "https://api.kimi.ai/coding/v1"
+    china_url = "https://api.kimi.com/coding/v1"
+    monkeypatch.setenv("MOONSHOTAI_BASE_URL", china_url if saved else global_url)
+    monkeypatch.setenv("MOONSHOTAI_API_KEY", "")
+    config = _CONFIG.model_copy(deep=True)
+    config.main.model = "moonshotai:k3-256k"
+    endpoints = {"moonshotai": EndpointConnection(base_url=global_url, source="saved")} if saved else {}
+    store = APIKeyStore(tmp_path / "credentials.json")
+    screen = ConfigScreen(ResolvedLLMConfig(config, config, endpoint_connections=endpoints), credential_store=store)
+    app = _App(screen)
+
+    async with app.run_test() as pilot:
+        await pilot.press("down", "enter")
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _text(picker, "#change-provider") == "    Change provider or connection"
+        await pilot.press("up", "enter", "enter")
+        connections = app.screen
+        assert isinstance(connections, ProviderConnectionScreen)
+        assert "❯ ● Kimi subscription (Global)" in _text(connections, "#connection-picker-options")
+
+        await pilot.press("enter", *"discard", "escape")
+        assert app.screen is connections
+        assert not store.path.exists()
+        assert not os.environ["MOONSHOTAI_API_KEY"]
+        assert os.environ["MOONSHOTAI_BASE_URL"] == (china_url if saved else global_url)
+
+        await pilot.press("enter")
+        auth = app.screen
+        assert isinstance(auth, APIKeyScreen)
+        assert _text(auth, "#api-key-title").endswith("Kimi subscription (Global)")
+        await pilot.press(*"sk-test-replacement", "enter")
+        assert app.screen is picker
+        await pilot.press("escape")
+        assert app.screen is screen
+        await pilot.press("escape")
+
+    result = app.results[0]
+    assert result is not None
+    assert result.config == config
+    assert result.endpoint_connections == {"moonshotai": EndpointConnection(base_url=global_url, source="saved")}
+    assert store.load()["MOONSHOTAI_API_KEY"] == "sk-test-replacement"
 
 
 async def test_connection_screen_offers_both_sources_even_with_identical_keys(
@@ -831,21 +897,17 @@ async def test_saved_key_loaded_into_environment_is_not_a_second_source(
         assert "Use environment" not in options
 
 
-async def test_api_key_screen_selects_kimi_region(
+async def test_api_key_screen_saves_key_for_selected_kimi_connection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("MOONSHOTAI_API_KEY", raising=False)
-    monkeypatch.delenv("MOONSHOTAI_BASE_URL", raising=False)
+    monkeypatch.setenv("MOONSHOTAI_API_KEY", "")
+    monkeypatch.setenv("MOONSHOTAI_BASE_URL", "")
     monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     auth = APIKeyScreen(
         provider_spec("moonshotai"),
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
-        endpoint_connection=EndpointConnection(
-            base_url="https://api.kimi.com/coding/v1",
-            source="saved",
-        ),
-        environment_variables={"MOONSHOTAI_API_KEY": "", "MOONSHOTAI_BASE_URL": ""},
+        connection=provider_spec("moonshotai").connections[0],
     )
     results: list[object] = []
     completed = asyncio.Event()
@@ -859,38 +921,12 @@ async def test_api_key_screen_selects_kimi_region(
             completed.set()
 
     async with PickerApp().run_test() as pilot:
-        assert tuple(connection.label for connection in provider_spec("moonshotai").connections) == (
-            "Kimi subscription (Global)",
-            "Kimi subscription (Mainland China)",
-            "Moonshot API (Global)",
-            "Moonshot API (Mainland China)",
-        )
-        rendered_endpoint = auth.query_one("#api-key-endpoint", Static).render()
-        assert isinstance(rendered_endpoint, Content)
-        endpoint_label = str(rendered_endpoint)
-        assert "Connection" in endpoint_label
-        assert "Kimi subscription (Mainland China)" in endpoint_label
-        assert rendered_endpoint.get_style_at_offset(endpoint_label.index("‹")) == Style.parse("dim")
-        assert rendered_endpoint.get_style_at_offset(endpoint_label.index("›")) == Style.parse("dim")
-        assert rendered_endpoint.get_style_at_offset(endpoint_label.index("Kimi")) == Style()
+        assert _text(auth, "#api-key-title") == "Connect Kimi (Moonshot AI) · Kimi subscription (Global)"
         key_input = auth.query_one("#api-key-input", Input)
-        assert key_input.has_focus
         await pilot.press(*"xy", "left")
-        assert key_input.cursor_position == 1
-        assert "Kimi subscription (Mainland China)" in _text(auth, "#api-key-endpoint")
-        key_input.clear()
-
-        await pilot.press("up")
-        assert not key_input.has_focus
-        focused_endpoint = auth.query_one("#api-key-endpoint", Static).render()
-        assert isinstance(focused_endpoint, Content)
-        assert str(focused_endpoint).startswith("❯   Connection")
-        assert focused_endpoint.get_style_at_offset(0) == Style.parse(ACCENT_BOLD)
-        assert focused_endpoint.get_style_at_offset(str(focused_endpoint).index("‹")) == Style.parse("dim")
-        await pilot.press("left", "enter")
-        assert "Kimi subscription (Global)" in str(auth.query_one("#api-key-endpoint", Static).render())
-        await pilot.press("down")
         assert key_input.has_focus
+        assert key_input.cursor_position == 1
+        key_input.clear()
         await pilot.press(*"sk-kimi-saved-secret", "enter")
         await asyncio.wait_for(completed.wait(), timeout=1)
 

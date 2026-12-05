@@ -140,19 +140,16 @@ def resolve_provider_connection(
     saved_url: str,
     environment: Mapping[str, str],
     *,
-    choosing: bool = False,
+    use_default: bool = True,
 ) -> ProviderConnectionSpec | None:
-    """Resolve the active connection or the initial choice in setup."""
+    """Resolve the saved or environment connection, optionally using the runtime default."""
     base_url = saved_url
     if not base_url and (variable := provider.base_url_var) is not None:
         base_url = environment.get(variable, os.getenv(variable, ""))
     base_url = base_url.strip().rstrip("/")
-    if not choosing and not base_url:
+    if use_default and not base_url:
         base_url = provider.default_base_url
-    connections = {connection.base_url: connection for connection in provider.connections}
-    if choosing and base_url not in connections:
-        base_url = provider.default_connection or ""
-    return connections.get(base_url)
+    return next((connection for connection in provider.connections if connection.base_url == base_url), None)
 
 
 def model_matches_connection(model: str, connection: ProviderConnectionSpec | None) -> bool:
