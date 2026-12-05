@@ -219,11 +219,13 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     DEFAULT_CSS = """
     APIKeyScreen { background: $background; }
     APIKeyScreen #api-key-body { height: auto; padding: 1 3; }
-    APIKeyScreen #api-key-title { height: auto; margin-bottom: 1; }
+    APIKeyScreen #api-key-header { height: auto; margin-bottom: 1; }
+    APIKeyScreen #api-key-title, APIKeyScreen #api-key-help { height: auto; }
     APIKeyScreen #api-key-options { height: auto; }
     APIKeyScreen #chatgpt-login-label { height: 1; }
     APIKeyScreen #api-key-paste { height: auto; }
     APIKeyScreen #api-key-paste-label { width: auto; height: 1; }
+    APIKeyScreen #api-key-paste > #api-key-help { margin-left: 4; }
     APIKeyScreen #api-key-input { height: 3; width: 1fr; max-width: 64; margin: 0 0 0 4; border: round #6a737d; padding: 0 1; background: transparent; }
     APIKeyScreen #api-key-input:focus { border: round $foreground; background: transparent; }
     APIKeyScreen #api-key-status { height: auto; color: $text-muted; }
@@ -332,14 +334,21 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
 
     def compose(self) -> ComposeResult:
         title = Text(f"Connect {self._provider.name}", style="bold")
+        connection_help = ""
         if self._connection is not None:
             title.append(f" · {self._connection.label}", style="dim not bold")
+            connection_help = self._connection.credential_help
         with Vertical(id="api-key-body"):
-            yield Static(title, id="api-key-title")
+            with Vertical(id="api-key-header"):
+                yield Static(title, id="api-key-title")
+                if connection_help:
+                    yield Static(Text(connection_help, style="dim"), id="api-key-help")
             yield Static(id="api-key-options")
             yield Static(id="chatgpt-login-label")
             with Vertical(id="api-key-paste"):
                 yield Static(id="api-key-paste-label")
+                if not connection_help and self._provider.credential_help:
+                    yield Static(Text(self._provider.credential_help, style="dim"), id="api-key-help")
                 yield Input(placeholder="API key", password=True, id="api-key-input")
             yield Static(id="api-key-status")
         yield Static(id="api-key-hint")
