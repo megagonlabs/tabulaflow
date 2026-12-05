@@ -10,7 +10,7 @@ from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Static
 
-from tabulaflow.app.tui.theme import KEY_HINT
+from tabulaflow.app.tui.theme import KEY_HINT, filter_line
 
 
 class InlineChoiceSelector(Vertical):
@@ -28,6 +28,10 @@ class InlineChoiceSelector(Vertical):
     }
 
     InlineChoiceSelector #choice-title {
+        height: 1;
+    }
+
+    InlineChoiceSelector #choice-filter {
         height: 1;
         margin-bottom: 1;
     }
@@ -78,6 +82,7 @@ class InlineChoiceSelector(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Static(id="choice-title")
+        yield Static(id="choice-filter")
         yield Static(id="choice-options")
 
     def on_mount(self) -> None:
@@ -122,6 +127,7 @@ class InlineChoiceSelector(Vertical):
 
     def _refresh(self) -> None:
         self._refresh_header()
+        self.query_one("#choice-filter", Static).update(filter_line(self._filter))
         visible = len(self._visible_options)
         if not visible:
             self.query_one("#choice-options", Static).update(Text("  No matching options", style="dim"))
@@ -148,15 +154,10 @@ class InlineChoiceSelector(Vertical):
         title_widget = self.query_one("#choice-title", Static)
         available = title_widget.size.width or 80
         title = Text(self._title, style="bold dim")
-        if self._filter:
-            title.append(" · ", style="dim")
-            title.append(f"“{self._filter}”", style="bold")
 
         hint = Text(no_wrap=True)
         hint.append("↑↓", style=KEY_HINT)
         hint.append(" Move · ", style="dim")
-        hint.append("Type", style=KEY_HINT)
-        hint.append(" Filter · ", style="dim")
         hint.append("Enter", style=KEY_HINT)
         hint.append(f" {self._confirm_label} · ", style="dim")
         hint.append("Esc", style=KEY_HINT)

@@ -47,6 +47,7 @@ def _app_agent_runtime_config(max_llm_requests_per_minute: int = 300) -> AgentRu
 def _resolve_startup_llm_config() -> ResolvedLLMConfig:
     from tabulaflow.app.config import load_app_config, resolve_llm_config
     from tabulaflow.app.credentials import activate_vllm_connection, load_saved_api_keys
+    from tabulaflow.app.providers import provider_spec
 
     config = load_app_config()
     overridden = load_saved_api_keys(preferences=config.connection_preferences)
@@ -57,6 +58,11 @@ def _resolve_startup_llm_config() -> ResolvedLLMConfig:
         preference = config.connection_preferences.get("vllm")
         api_key = os.getenv("VLLM_API_KEY", "") if preference is not None and preference.source == "saved" else ""
         activate_vllm_connection(endpoint.base_url, api_key)
+    for provider_id, saved_endpoint in config.endpoint_connections.items():
+        base_url_var = provider_spec(provider_id).base_url_var
+        if saved_endpoint.source == "saved" and base_url_var is not None:
+            overridden.setdefault(base_url_var, os.getenv(base_url_var, ""))
+            os.environ[base_url_var] = saved_endpoint.base_url
     return replace(resolve_llm_config(config), environment_variables=overridden)
 
 

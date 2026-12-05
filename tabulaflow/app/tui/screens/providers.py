@@ -47,8 +47,12 @@ from tabulaflow.app.model_catalog import (
     VLLMModelDiscovery,
     discover_vllm_models,
 )
-from tabulaflow.app.providers import PROVIDER_SPECS, ProviderSpec
-from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT
+from tabulaflow.app.providers import (
+    PROVIDER_SPECS,
+    ProviderConnectionSpec,
+    ProviderSpec,
+)
+from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
 
 def _selection_window(cursor: int, row_count: int, height: int) -> tuple[int, int, bool, bool]:
@@ -73,7 +77,8 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
     DEFAULT_CSS = """
     ProviderPickerScreen { background: $background; }
     ProviderPickerScreen #provider-picker { height: 1fr; padding: 1 3; }
-    ProviderPickerScreen #provider-picker-title { height: auto; margin-bottom: 1; }
+    ProviderPickerScreen #provider-picker-title { height: auto; }
+    ProviderPickerScreen #provider-picker-filter { height: 1; margin-bottom: 1; }
     ProviderPickerScreen #provider-options { height: 1fr; padding: 0 0 1 0; }
     ProviderPickerScreen #provider-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
@@ -92,14 +97,15 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
         self._providers = tuple(sorted(PROVIDER_SPECS, key=lambda provider: provider.id != current))
         self._visible = self._providers
         self._cursor = next(
-            (index for index, provider in enumerate(self._providers) if provider.id == current),
+            (index for index, provider in enumerate(self._providers) if provider.id == self._current),
             0,
         )
         self._filter = ""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="provider-picker"):
-            yield Static(id="provider-picker-title")
+            yield Static(Text("Choose provider", style="bold"), id="provider-picker-title")
+            yield Static(id="provider-picker-filter")
             yield Static(id="provider-options")
         yield Static(id="provider-picker-hint")
 
@@ -146,13 +152,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
         self._refresh()
 
     def _refresh(self) -> None:
-        title = Text("Choose provider", style="bold")
-        if self._filter:
-            title.append(" · ", style="dim")
-            title.append(f"“{self._filter}”", style="bold")
-        else:
-            title.append(" · Type to search", style="dim")
-        self.query_one("#provider-picker-title", Static).update(title)
+        self.query_one("#provider-picker-filter", Static).update(filter_line(self._filter))
 
         options_widget = self.query_one("#provider-options", Static)
         options = Text(overflow="ellipsis", no_wrap=True)
@@ -188,6 +188,7 @@ class APIKeySelection:
 
     variable: str
     source: Literal["environment", "saved"]
+    connection: ProviderConnectionSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +243,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         *,
         credential_store: APIKeyStore | None = None,
         preferred_connection: ConnectionPreference | None = None,
+        connection: ProviderConnectionSpec | None = None,
         environment_variables: Mapping[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
         chatgpt_host_id: str | None = None,
@@ -249,6 +251,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     ) -> None:
         super().__init__()
         self._provider = provider
+        self._connection = connection
         self._store = credential_store or APIKeyStore()
         self._chatgpt_store = ChatGPTCredentialStore(self._store.path)
         self._chatgpt_catalog = chatgpt_catalog or ChatGPTModelCatalog(
@@ -328,8 +331,11 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         return None
 
     def compose(self) -> ComposeResult:
+        title = Text(f"Connect {self._provider.name}", style="bold")
+        if self._connection is not None:
+            title.append(f" · {self._connection.label}", style="dim not bold")
         with Vertical(id="api-key-body"):
-            yield Static(id="api-key-title")
+            yield Static(title, id="api-key-title")
             yield Static(id="api-key-options")
             yield Static(id="chatgpt-login-label")
             with Vertical(id="api-key-paste"):
@@ -372,9 +378,10 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             return
         if self._provider.id == "openai":
             set_chatgpt_auth(None)
+        self._activate_connection()
         activate_api_key(option.variable, option.key, store=self._store)
         assert option.source != "chatgpt"
-        self.dismiss(APIKeySelection(variable=option.variable, source=option.source))
+        self.dismiss(APIKeySelection(option.variable, option.source, self._connection))
 
     def _chatgpt_login_completed(self, credential: ChatGPTCredential | None) -> None:
         if credential is not None:
@@ -422,7 +429,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     def action_cancel(self) -> None:
         if self._connecting:
             return
-        if self._editing_key:
+        if self._editing_key and self._connection is None:
             self._editing_key = False
             self._error = ""
             input_widget = self.query_one("#api-key-input", Input)
@@ -445,12 +452,16 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self._error = "Could not save the API key. Check the credential file and try again."
             self._refresh()
             return
+        self._activate_connection()
         if self._provider.id == "openai":
             set_chatgpt_auth(None)
-        self.dismiss(APIKeySelection(variable=name, source="saved"))
+        self.dismiss(APIKeySelection(name, "saved", self._connection))
+
+    def _activate_connection(self) -> None:
+        if self._connection is not None and self._provider.base_url_var is not None:
+            os.environ[self._provider.base_url_var] = self._connection.base_url
 
     def _refresh(self) -> None:
-        self.query_one("#api-key-title", Static).update(Text(f"Connect {self._provider.name}", style="bold"))
         options = Text()
         active_index = self._active_option_index()
         for index, option in enumerate(self._options):
@@ -493,6 +504,85 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self.query_one("#api-key-hint", Static).update(
             Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
         )
+
+
+class ProviderConnectionScreen(Screen[ConnectionSelection | None]):
+    """Choose a named connection before opening its credential screen."""
+
+    can_focus = True
+
+    DEFAULT_CSS = """
+    ProviderConnectionScreen { background: $background; }
+    ProviderConnectionScreen #connection-picker { height: auto; padding: 1 3; }
+    ProviderConnectionScreen #connection-picker-title { height: auto; margin-bottom: 1; }
+    ProviderConnectionScreen #connection-picker-options { height: auto; }
+    ProviderConnectionScreen #connection-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Back", show=False, priority=True),
+        Binding("up", "move(-1)", "Previous", show=False, priority=True),
+        Binding("down", "move(1)", "Next", show=False, priority=True),
+        Binding("enter", "select", "Continue", show=False, priority=True),
+    ]
+
+    def __init__(
+        self,
+        provider: ProviderSpec,
+        current: ProviderConnectionSpec | None,
+        credentials: Callable[[ProviderConnectionSpec], APIKeyScreen],
+    ) -> None:
+        super().__init__()
+        self._provider = provider
+        self._current = current
+        self._credentials = credentials
+        initial_url = current.base_url if current else provider.default_connection
+        self._cursor = next(
+            (index for index, connection in enumerate(provider.connections) if connection.base_url == initial_url),
+            0,
+        )
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="connection-picker"):
+            yield Static(
+                Text.assemble(("Choose connection", "bold"), (f" · {self._provider.name}", "dim")),
+                id="connection-picker-title",
+            )
+            yield Static(id="connection-picker-options")
+        yield Static(
+            Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (" Continue", "dim")),
+            id="connection-picker-hint",
+        )
+
+    def on_mount(self) -> None:
+        self.focus()
+        self._refresh()
+
+    def action_move(self, delta: int) -> None:
+        self._cursor = max(0, min(len(self._provider.connections) - 1, self._cursor + delta))
+        self._refresh()
+
+    def action_select(self) -> None:
+        self.app.push_screen(self._credentials(self._provider.connections[self._cursor]), self._complete)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def _complete(self, selection: ConnectionSelection | None) -> None:
+        if selection is not None:
+            self.dismiss(selection)
+
+    def _refresh(self) -> None:
+        options = Text()
+        for index, connection in enumerate(self._provider.connections):
+            if index:
+                options.append("\n")
+            selected = index == self._cursor
+            active = connection == self._current
+            options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
+            options.append("● " if active else "  ", style=ACCENT_BOLD if active else "")
+            options.append(connection.label, style=ACCENT_BOLD if active else "bold" if selected else "")
+        self.query_one("#connection-picker-options", Static).update(options)
 
 
 class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
