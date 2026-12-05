@@ -836,6 +836,43 @@ async def test_kimi_key_replacement_preselects_configured_connection(
     assert store.load()["MOONSHOTAI_API_KEY"] == "sk-test-replacement"
 
 
+@pytest.mark.parametrize(
+    ("provider_id", "connection_label", "credential", "url"),
+    [
+        ("openai", None, "an API key", "https://platform.openai.com/api-keys"),
+        ("moonshotai", "Kimi subscription (Global)", "a Kimi Code membership key", "https://www.kimi.ai/code/console"),
+        ("moonshotai", "Kimi subscription (Mainland China)", "a Kimi Code membership key",
+         "https://www.kimi.com/code/console"),
+        ("moonshotai", "Moonshot API (Global)", "a Moonshot API key", "https://platform.kimi.ai/console/api-keys"),
+        ("moonshotai", "Moonshot API (Mainland China)", "a Moonshot API key", "https://platform.kimi.com/console/api-keys"),
+        ("anthropic", None, "", ""),
+    ],
+)
+async def test_api_key_screen_shows_setup_help_for_the_selected_connection(
+    tmp_path: Path, provider_id: str, connection_label: str | None, credential: str, url: str,
+) -> None:
+    provider = provider_spec(provider_id)
+    connection = next(item for item in provider.connections if item.label == connection_label) if connection_label else None
+    auth = APIKeyScreen(
+        provider,
+        connection=connection,
+        credential_store=APIKeyStore(tmp_path / "credentials.json"),
+        environment_variables=dict.fromkeys(provider.api_key_vars, ""),
+    )
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(auth)
+
+    async with TestApp().run_test():
+        if connection_label:
+            assert _text(auth, "#api-key-header > #api-key-help") == f"Use {credential} from {url}"
+        elif url:
+            assert _text(auth, "#api-key-paste > #api-key-help") == f"Create {credential} at {url} and paste it below."
+        else:
+            assert not list(auth.query("#api-key-help"))
+
+
 async def test_connection_screen_offers_both_sources_even_with_identical_keys(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

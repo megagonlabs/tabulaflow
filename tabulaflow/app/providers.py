@@ -30,6 +30,7 @@ class ProviderConnectionSpec:
     recommended_main_models: tuple[str, ...] = ()
     recommended_subagent_models: tuple[str, ...] = ()
     incompatible_model_prefixes: tuple[str, ...] = ()
+    credential_help: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class ProviderSpec:
     connections: tuple[ProviderConnectionSpec, ...] = ()
     default_connection: str | None = None
     default_base_url: str = ""
+    credential_help: str = ""
 
 
 PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
@@ -56,6 +58,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         ("OPENAI_API_KEY",),
         recommended_main_models=("openai:gpt-5.6-sol",),
         recommended_subagent_models=("openai:gpt-6-sol", "openai:gpt-5.6-luna"),
+        credential_help="Create an API key at https://platform.openai.com/api-keys and paste it below.",
     ),
     ProviderSpec("anthropic", "Anthropic", ("anthropic",), ("ANTHROPIC_API_KEY",)),
     ProviderSpec("google", "Google Gemini", ("google",), ("GOOGLE_API_KEY", "GEMINI_API_KEY")),
@@ -86,6 +89,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 recommended_main_models=("moonshotai:k3.1-pro",),
                 recommended_subagent_models=("moonshotai:k3.1-pro",),
                 incompatible_model_prefixes=("kimi-k",),
+                credential_help="Use a Kimi Code membership key from https://www.kimi.ai/code/console",
             ),
             ProviderConnectionSpec(
                 "Kimi subscription (Mainland China)",
@@ -95,6 +99,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 recommended_main_models=("moonshotai:k3.1-pro",),
                 recommended_subagent_models=("moonshotai:k3.1-pro",),
                 incompatible_model_prefixes=("kimi-k",),
+                credential_help="Use a Kimi Code membership key from https://www.kimi.com/code/console",
             ),
             ProviderConnectionSpec(
                 "Moonshot API (Global)",
@@ -102,6 +107,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 recommended_main_models=("moonshotai:kimi-k3.1-pro",),
                 recommended_subagent_models=("moonshotai:kimi-k3.1-pro",),
                 incompatible_model_prefixes=("k3", "kimi-for-coding"),
+                credential_help="Use a Moonshot API key from https://platform.kimi.ai/console/api-keys",
             ),
             ProviderConnectionSpec(
                 "Moonshot API (Mainland China)",
@@ -109,6 +115,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 recommended_main_models=("moonshotai:kimi-k3.1-pro",),
                 recommended_subagent_models=("moonshotai:kimi-k3.1-pro",),
                 incompatible_model_prefixes=("k3", "kimi-for-coding"),
+                credential_help="Use a Moonshot API key from https://platform.kimi.com/console/api-keys",
             ),
         ),
         default_connection=KIMI_CODE_CHINA_BASE_URL,
