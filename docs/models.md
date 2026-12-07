@@ -17,7 +17,7 @@ credentials from environment variables instead.
 
 Without a model, you can still connect data and browse it in the
 [Data Explorer](app/connecting-data.md): choose **Explore data without a
-model**. Run `/config` at any time to connect a model or switch providers.
+model**. Run `/config` later to connect one.
 
 ## Choose models
 
@@ -25,11 +25,11 @@ Run `/config` to change the models and how they run:
 
 | Setting | Purpose |
 | --- | --- |
-| Model | Holds the conversation and plans tool use |
+| Model | Leads the conversation and plans tool use |
 | Subagent model | Runs parallel extraction, classification, and other row-wise work |
 | Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
 | Max model requests/min | Caps the request rate to stay within provider limits |
-| LLM | Turns the model off, keeping data connections and the Data Explorer |
+| LLM | Turns the model on or off; data connections and the Data Explorer keep working |
 
 To switch providers, open a model and choose **Change provider**. To use a model
 that is not listed, type its full `provider:model` identifier.
@@ -87,7 +87,7 @@ export ANTHROPIC_API_KEY="your-api-key"
 | [Mistral](https://pydantic.dev/docs/ai/models/mistral/) | API key | `MISTRAL_API_KEY` | `mistral:` |
 | [Nebius AI Studio](https://pydantic.dev/docs/ai/models/openai/#nebius-ai-studio) | API key | `NEBIUS_API_KEY` | `nebius:` |
 | [Ollama](https://pydantic.dev/docs/ai/models/ollama/) | Set before launch | `OLLAMA_BASE_URL`; optional `OLLAMA_API_KEY` | `ollama:` |
-| [OpenAI](https://pydantic.dev/docs/ai/models/openai/) | ChatGPT sign-in or API key | `OPENAI_API_KEY`, or [`codex login`](https://pydantic.dev/docs/ai/models/openai-codex/) for a ChatGPT subscription | `openai:`, or `openai-codex:` for a ChatGPT subscription |
+| [OpenAI](https://pydantic.dev/docs/ai/models/openai/) | ChatGPT sign-in or API key | `OPENAI_API_KEY`, or [`codex login`](https://pydantic.dev/docs/ai/models/openai-codex/) for a ChatGPT account | `openai:`, or `openai-codex:` for a ChatGPT account |
 | [OpenRouter](https://pydantic.dev/docs/ai/models/openrouter/) | API key | `OPENROUTER_API_KEY` | `openrouter:` |
 | [OVHcloud AI Endpoints](https://pydantic.dev/docs/ai/models/openai/#ovhcloud-ai-endpoints) | API key | `OVHCLOUD_API_KEY` | `ovhcloud:` |
 | [Snowflake Cortex](https://pydantic.dev/docs/ai/models/snowflake/) | Set before launch | `SNOWFLAKE_ACCOUNT` and `SNOWFLAKE_TOKEN` | `snowflake:` |
