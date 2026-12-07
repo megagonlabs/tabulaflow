@@ -2,13 +2,13 @@
 
 This page covers installation, optional browser support, resource limits,
 schema caching, and browser-pane networking. See [Models and providers](../models.md) to
-configure cloud or local models and change them with `/config`.
+connect and change models.
 
 ## Installation
 
 Choose an installation method:
 
-=== "uv (recommended)"
+=== "uv"
 
     ```bash
     # Install as an isolated tool available from any directory
@@ -173,7 +173,8 @@ TabulaFlow stores local state beneath `~/.tabulaflow/`:
 
 | Path | Contents |
 | --- | --- |
-| `app_config.json` | Saved main-agent and subagent model configuration |
+| `app_config.json` | Saved models and provider connections |
+| `credentials.json` | Pasted API keys and ChatGPT sign-ins, readable only by you |
 | `history.jsonl` | TUI input history |
 | `sample_data/` | Shared copy of the bundled sample database |
 | `cache/` | Optional persistent schemas and other cached data |

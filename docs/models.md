@@ -1,159 +1,96 @@
 # Models and providers
 
-TabulaFlow supports hundreds of models across more than 25 cloud
-and local providers. It uses one model for the main conversation and
-another for parallel subagent work. Most users only need to export one provider
-API key and choose models in `/config`.
+TabulaFlow works with hundreds of models across more than 25 cloud and local
+providers. It uses a main model for the conversation and a subagent model for
+parallel work. Connect a provider once, and TabulaFlow remembers it.
 
-## Quick setup
+## Connect a model
 
-Choose one provider and configure it before launching TabulaFlow:
+The first time you run `tabulaflow`, it asks you to connect a model. Choose a
+provider, then paste an API key, sign in, or enter a server URL.
 
-=== "OpenAI"
+!!! tip "No API key?"
+    Choose **OpenAI**, then **Sign in with ChatGPT**. Free and paid ChatGPT
+    plans both work.
 
-    ```bash
-    export OPENAI_API_KEY="your-api-key"
-    tabulaflow
-    ```
-
-    To use a ChatGPT subscription, launch TabulaFlow and choose
-    **Continue with ChatGPT subscription** under OpenAI in `/config`.
-    Complete the browser sign-in and choose a model. If the callback cannot
-    reach TabulaFlow, paste the full redirect URL from your browser's address bar.
-
-=== "Anthropic"
-
-    ```bash
-    export ANTHROPIC_API_KEY="your-api-key"
-    tabulaflow
-    ```
-
-=== "Kimi (Moonshot AI)"
-
-    ```bash
-    # Create a membership key at https://www.kimi.com/code/console
-    export MOONSHOTAI_API_KEY="sk-kimi-..."
-    export MOONSHOTAI_BASE_URL="https://api.kimi.ai/coding/v1"
-    tabulaflow
-    ```
-
-=== "vLLM"
-
-    ```bash
-    export VLLM_BASE_URL="http://127.0.0.1:8000/v1"
-    # For authenticated endpoints:
-    # export VLLM_API_KEY="your-api-key"
-    tabulaflow
-    ```
-
-    You can also launch without these variables and connect to vLLM in `/config`.
-
-=== "Fireworks AI"
-
-    ```bash
-    export FIREWORKS_API_KEY="your-api-key"
-    tabulaflow
-    ```
-
-TabulaFlow automatically selects models for OpenAI, Anthropic, and single-model
-vLLM endpoints. Use `/config` to change them or select among multiple vLLM
-models. You can also paste API keys and connect to vLLM servers in `/config`.
-
-!!! note "vLLM tool calling"
-    TabulaFlow relies on automatic tool calling. Follow the current
-    [vLLM tool-calling guide](https://docs.vllm.ai/en/stable/features/tool_calling/)
-    to configure it for your model.
+Without a model, you can still connect data and browse it in the
+[Data Explorer](app/connecting-data.md): choose **Explore data without a
+model**. Run `/config` later to connect one.
 
 ## Choose models
 
-Run `/config` to choose the main model, subagent model, reasoning effort, and
-maximum model request rate. The main model handles the conversation and plans
-tool use; the subagent model handles parallel extraction, classification, and
-other row-wise work.
+Run `/config` to change the models and how they run:
 
-Model identifiers use the Pydantic AI `provider:model` format:
+| Setting | Purpose |
+| --- | --- |
+| Model | Leads the conversation and plans tool use |
+| Subagent model | Runs parallel extraction, classification, and other row-wise work |
+| Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
+| Max model requests/min | Caps the request rate to stay within provider limits |
+| LLM | Turns the model on or off; data connections and the Data Explorer keep working |
 
-```text
-openai:gpt-5.6-sol
-anthropic:claude-sonnet-5
-vllm:Qwen/Qwen3-8B
+To switch providers, open a model and choose **Change provider**. To use a model
+that is not listed, type its full `provider:model` identifier.
+
+Choose models that support tool calling, have a large context window, and
+produce reliable structured output. For vLLM,
+[enable tool calling](https://docs.vllm.ai/en/stable/features/tool_calling/) on
+the server.
+
+## Use models in code
+
+The Python library and research toolkit read credentials from environment
+variables and take models as `provider:model` identifiers:
+
+```bash
+export ANTHROPIC_API_KEY="your-api-key"
 ```
 
-The picker shows recommended and compatible models from the current provider.
-Choose **Use another provider** to switch providers. You can also type a complete
-custom identifier. TabulaFlow saves model selections in
-`~/.tabulaflow/app_config.json`.
+=== "Python library"
 
-Environment credentials are detected automatically and used by default. Keys
-pasted in `/config` are saved with owner-only permissions in
-`~/.tabulaflow/credentials.json`. Selecting a saved key or pasting a new one
-overrides the environment default across restarts. Saved vLLM URLs, Kimi connections,
-and connection-source preferences are stored in `app_config.json`; their keys
-remain in `credentials.json`.
+    ```python
+    async with ChatSession(
+        registry=registry,
+        model="anthropic:claude-sonnet-5",
+        reasoning="medium",
+    ) as session:
+        ...
+    ```
 
-Your ChatGPT connection and model selections are remembered across restarts.
+=== "Research CLI"
+
+    ```bash
+    tabulaflow benchmark run bird-sql --split dev --llm anthropic:claude-sonnet-5
+    ```
 
 ## Supported providers
 
-TabulaFlow supports the provider routes below through Pydantic AI. The tables
-list environment settings for shell-based configuration. You can also connect
-API-key providers, ChatGPT, and vLLM interactively in `/config`.
-
-### API key providers
-
-| Provider | Prefix | Environment variable |
-| --- | --- | --- |
-| [OpenAI](https://pydantic.dev/docs/ai/models/openai/) | `openai:` | `OPENAI_API_KEY` |
-| [Anthropic](https://pydantic.dev/docs/ai/models/anthropic/) | `anthropic:` | `ANTHROPIC_API_KEY` |
-| [Google Gemini](https://pydantic.dev/docs/ai/models/google/) | `google:` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
-| [OpenRouter](https://pydantic.dev/docs/ai/models/openrouter/) | `openrouter:` | `OPENROUTER_API_KEY` |
-| [DeepSeek](https://pydantic.dev/docs/ai/models/openai/#deepseek) | `deepseek:` | `DEEPSEEK_API_KEY` |
-| [xAI](https://pydantic.dev/docs/ai/models/xai/) | `xai:` | `XAI_API_KEY` |
-| [Groq](https://pydantic.dev/docs/ai/models/groq/) | `groq:` | `GROQ_API_KEY` |
-| [Mistral](https://pydantic.dev/docs/ai/models/mistral/) | `mistral:` | `MISTRAL_API_KEY` |
-| [Together AI](https://pydantic.dev/docs/ai/models/openai/#together-ai) | `together:` | `TOGETHER_API_KEY` |
-| [Hugging Face](https://pydantic.dev/docs/ai/models/huggingface/) | `huggingface:` | `HF_TOKEN` |
-| [Fireworks AI](https://pydantic.dev/docs/ai/models/openai/#fireworks-ai) | `fireworks:` | `FIREWORKS_API_KEY` |
-| [Cohere](https://pydantic.dev/docs/ai/models/cohere/) | `cohere:` | `CO_API_KEY` |
-| [Cerebras](https://pydantic.dev/docs/ai/models/cerebras/) | `cerebras:` | `CEREBRAS_API_KEY` |
-| [Alibaba Cloud Model Studio](https://pydantic.dev/docs/ai/models/openai/#alibaba-cloud-model-studio-dashscope) | `alibaba:` | `ALIBABA_API_KEY` or `DASHSCOPE_API_KEY` |
-| [Kimi (Moonshot AI)](https://www.kimi.com/code/docs/en/kimi-code/membership.html) | `moonshotai:` | `MOONSHOTAI_API_KEY`; optional `MOONSHOTAI_BASE_URL` |
-| [Nebius AI Studio](https://pydantic.dev/docs/ai/models/openai/#nebius-ai-studio) | `nebius:` | `NEBIUS_API_KEY` |
-| [Z.AI](https://pydantic.dev/docs/ai/models/zai/) | `zai:` | `ZAI_API_KEY` |
-| [Crusoe](https://pydantic.dev/docs/ai/models/crusoe/) | `crusoe:` | `CRUSOE_API_KEY` |
-| [OVHcloud AI Endpoints](https://pydantic.dev/docs/ai/models/openai/#ovhcloud-ai-endpoints) | `ovhcloud:` | `OVHCLOUD_API_KEY` |
-
-### Cloud and hosted authentication
-
-| Provider | Prefix | Authentication |
-| --- | --- | --- |
-| [Amazon Bedrock](https://pydantic.dev/docs/ai/models/bedrock/) | `bedrock:` | AWS credential chain and `AWS_DEFAULT_REGION`, or `AWS_BEARER_TOKEN_BEDROCK` |
-| [Azure OpenAI](https://pydantic.dev/docs/ai/models/openai/#azure-ai-foundry) | `azure:` | `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT`; `OPENAI_API_VERSION` for versioned endpoints |
-| [Google Cloud](https://pydantic.dev/docs/ai/models/google/) | `google-cloud:` | Application Default Credentials with `GOOGLE_CLOUD_PROJECT` and optional `GOOGLE_CLOUD_LOCATION`; or `GOOGLE_API_KEY` for Vertex AI Express Mode |
-| [OpenAI Codex](https://pydantic.dev/docs/ai/models/openai-codex/) | `openai-codex:` | ChatGPT subscription signed in with `codex login` |
-| [GitHub Copilot](https://pydantic.dev/docs/ai/models/github-copilot/) | `github-copilot:` | `GITHUB_COPILOT_API_KEY`, `GITHUB_COPILOT_API_TOKEN`, or `COPILOT_GITHUB_TOKEN` |
-| [Vercel AI Gateway](https://pydantic.dev/docs/ai/models/openai/#vercel-ai-gateway) | `vercel:` | `VERCEL_AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN` |
-| [Snowflake Cortex](https://pydantic.dev/docs/ai/models/snowflake/) | `snowflake:` | `SNOWFLAKE_ACCOUNT` and `SNOWFLAKE_TOKEN` |
-
-### Local and custom endpoints
-
-| Provider | Prefix | Connection settings |
-| --- | --- | --- |
-| [Ollama](https://pydantic.dev/docs/ai/models/ollama/) | `ollama:` | `OLLAMA_BASE_URL`; optional `OLLAMA_API_KEY` |
-| [vLLM](https://pydantic.dev/docs/ai/models/openai/#vllm) | `vllm:` | `VLLM_BASE_URL`; optional `VLLM_API_KEY` |
-
-Provider requirements can change independently of TabulaFlow. Follow the
-linked provider page for account setup and provider-specific details. If a
-required setting is missing, TabulaFlow names it when model activation fails.
-
-## Model requirements
-
-The Data Agent sends instructions and tool schemas and expects models to
-produce dependable tool calls. Choose models with:
-
-- Text generation and tool-calling support
-- A large context window
-- Reliable structured output for extraction and subagent work
-
-Disabling the LLM in `/config` turns off conversational analysis while keeping
-data connections and the data explorer available.
+| Provider | Connect in the app | Environment variables | Model prefix |
+| --- | --- | --- | --- |
+| [Alibaba Cloud Model Studio](https://pydantic.dev/docs/ai/models/openai/#alibaba-cloud-model-studio-dashscope) | API key | `ALIBABA_API_KEY` or `DASHSCOPE_API_KEY` | `alibaba:` |
+| [Amazon Bedrock](https://pydantic.dev/docs/ai/models/bedrock/) | Environment variables only | AWS credential chain and `AWS_DEFAULT_REGION`, or `AWS_BEARER_TOKEN_BEDROCK` | `bedrock:` |
+| [Anthropic](https://pydantic.dev/docs/ai/models/anthropic/) | API key | `ANTHROPIC_API_KEY` | `anthropic:` |
+| [Azure OpenAI](https://pydantic.dev/docs/ai/models/openai/#azure-ai-foundry) | Environment variables only | `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT`; `OPENAI_API_VERSION` for versioned endpoints | `azure:` |
+| [Cerebras](https://pydantic.dev/docs/ai/models/cerebras/) | API key | `CEREBRAS_API_KEY` | `cerebras:` |
+| [Cohere](https://pydantic.dev/docs/ai/models/cohere/) | API key | `CO_API_KEY` | `cohere:` |
+| [Crusoe](https://pydantic.dev/docs/ai/models/crusoe/) | API key | `CRUSOE_API_KEY` | `crusoe:` |
+| [DeepSeek](https://pydantic.dev/docs/ai/models/openai/#deepseek) | API key | `DEEPSEEK_API_KEY` | `deepseek:` |
+| [Fireworks AI](https://pydantic.dev/docs/ai/models/openai/#fireworks-ai) | API key | `FIREWORKS_API_KEY` | `fireworks:` |
+| [GitHub Copilot](https://pydantic.dev/docs/ai/models/github-copilot/) | Environment variables only | `GITHUB_COPILOT_API_KEY`, `GITHUB_COPILOT_API_TOKEN`, or `COPILOT_GITHUB_TOKEN` | `github-copilot:` |
+| [Google Cloud](https://pydantic.dev/docs/ai/models/google/) | Environment variables only | Application Default Credentials with `GOOGLE_CLOUD_PROJECT` and optional `GOOGLE_CLOUD_LOCATION`, or `GOOGLE_API_KEY` for Vertex AI Express Mode | `google-cloud:` |
+| [Google Gemini](https://pydantic.dev/docs/ai/models/google/) | API key | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | `google:` |
+| [Groq](https://pydantic.dev/docs/ai/models/groq/) | API key | `GROQ_API_KEY` | `groq:` |
+| [Hugging Face](https://pydantic.dev/docs/ai/models/huggingface/) | API key | `HF_TOKEN` | `huggingface:` |
+| [Kimi (Moonshot AI)](https://www.kimi.com/code/docs/en/kimi-code/membership.html) | Subscription or API key | `MOONSHOTAI_API_KEY`; optional `MOONSHOTAI_BASE_URL` | `moonshotai:` |
+| [Mistral](https://pydantic.dev/docs/ai/models/mistral/) | API key | `MISTRAL_API_KEY` | `mistral:` |
+| [Nebius AI Studio](https://pydantic.dev/docs/ai/models/openai/#nebius-ai-studio) | API key | `NEBIUS_API_KEY` | `nebius:` |
+| [Ollama](https://pydantic.dev/docs/ai/models/ollama/) | Environment variables only | `OLLAMA_BASE_URL`; optional `OLLAMA_API_KEY` | `ollama:` |
+| [OpenAI](https://pydantic.dev/docs/ai/models/openai/) | ChatGPT sign-in or API key | `OPENAI_API_KEY`, or [`codex login`](https://pydantic.dev/docs/ai/models/openai-codex/) for a ChatGPT account | `openai:`, or `openai-codex:` for a ChatGPT account |
+| [OpenRouter](https://pydantic.dev/docs/ai/models/openrouter/) | API key | `OPENROUTER_API_KEY` | `openrouter:` |
+| [OVHcloud AI Endpoints](https://pydantic.dev/docs/ai/models/openai/#ovhcloud-ai-endpoints) | API key | `OVHCLOUD_API_KEY` | `ovhcloud:` |
+| [Snowflake Cortex](https://pydantic.dev/docs/ai/models/snowflake/) | Environment variables only | `SNOWFLAKE_ACCOUNT` and `SNOWFLAKE_TOKEN` | `snowflake:` |
+| [Together AI](https://pydantic.dev/docs/ai/models/openai/#together-ai) | API key | `TOGETHER_API_KEY` | `together:` |
+| [Vercel AI Gateway](https://pydantic.dev/docs/ai/models/openai/#vercel-ai-gateway) | Environment variables only | `VERCEL_AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN` | `vercel:` |
+| [vLLM](https://pydantic.dev/docs/ai/models/openai/#vllm) | Server URL | `VLLM_BASE_URL`; optional `VLLM_API_KEY` | `vllm:` |
+| [xAI](https://pydantic.dev/docs/ai/models/xai/) | API key | `XAI_API_KEY` | `xai:` |
+| [Z.AI](https://pydantic.dev/docs/ai/models/zai/) | API key | `ZAI_API_KEY` | `zai:` |
