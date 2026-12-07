@@ -25,7 +25,7 @@ from tabulaflow.app.tui.screens.providers import (
     VLLMConnectionScreen,
     VLLMConnectionSelection,
 )
-from tabulaflow.app.tui.theme import ACCENT_BOLD
+from tabulaflow.app.tui.theme import ACCENT_BOLD, ACCENT_RGB
 
 _TEST_MODEL_CATALOG = (
     "openai:gpt-6-astra",
@@ -1481,3 +1481,18 @@ async def test_failed_vllm_discovery_does_not_change_connection(
 
     assert os.environ["VLLM_BASE_URL"] == "http://original:8000/v1"
     assert os.environ["VLLM_API_KEY"] == "original-key"
+
+
+async def test_selected_model_row_keeps_the_connection_label_plain() -> None:
+    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    async with _App(screen).run_test() as pilot:
+        await pilot.press("down")
+        row = screen.query_one("#field-main-model", Static).render()
+        assert isinstance(row, Content)
+        styles = {segment.text: segment.style for segment in row.render_segments()}
+
+    model_style, label_style = styles["gpt-5.6-sol"], styles[" · OpenAI"]
+    assert model_style is not None and model_style.color is not None
+    assert model_style.color.triplet == ACCENT_RGB
+    assert label_style is not None and label_style.color is not None
+    assert (label_style.color.is_default, label_style.bold, label_style.dim) == (True, False, True)

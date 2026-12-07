@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import cast
 
 from rich.cells import cell_len, split_graphemes
+from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
@@ -60,6 +61,8 @@ from tabulaflow.app.tui.screens.providers import (
 )
 from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
+# Connection labels stay plain dim on the selected row instead of inheriting its accent.
+_CONNECTION_LABEL_STYLE = Style(color="default", bold=False, dim=True)
 _EFFORT_LEVELS: tuple[ReasoningLevel, ...] = ("minimal", "low", "medium", "high", "xhigh")
 
 
@@ -795,7 +798,7 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                 context = f" · {self._connection_label(provider)}"
                 model_width = widget.content_size.width - 28 - cell_len(context)
                 text.append(_fit_model_id(model_name, model_width) if model_width > 0 else model_name, style=value_style)
-                text.append(context, style="dim")
+                text.append(context, style=_CONNECTION_LABEL_STYLE)
             else:
                 text.append(values[field], style=value_style)
             if field == "enabled" or field.endswith("-effort") or field == "requests-per-minute":
