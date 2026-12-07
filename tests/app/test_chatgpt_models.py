@@ -115,4 +115,4 @@ async def test_failed_discovery_is_reported(
     discovery, account_id = _discovery(tmp_path)
 
     assert await discovery.discover(account_id) == ChatGPTDiscoveryResult(error=error)
-    assert await discovery.saved(account_id) == ()
+    assert await discovery.saved(account_id) is None

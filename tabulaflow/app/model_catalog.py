@@ -186,12 +186,12 @@ class ChatGPTModelDiscovery:
         self._store = store or ChatGPTAccountStore()
         self._cache_dir = cache_dir
 
-    async def saved(self, account_id: str) -> tuple[str, ...]:
+    async def saved(self, account_id: str) -> tuple[str, ...] | None:
         """Return the account's last discovered models without accessing the network."""
         try:
             return (await read_cached_model(self._cache_path(account_id), _ChatGPTModelsCache)).models
         except (OSError, ValidationError):
-            return ()
+            return None
 
     async def discover(self, account_id: str) -> ChatGPTDiscoveryResult:
         """Fetch the account's current models and remember them."""

@@ -155,12 +155,13 @@ class ModelPickerScreen(Screen[str | None]):
             ChatGPTAccountStore(self._credential_store.path)
         )
         self._chatgpt_result: ChatGPTDiscoveryResult | None = None
+        self._discovered_models: tuple[str, ...] | None = None
         self._credentials_changed = False
         self._current = current if model_matches_connection(current, self._provider_connection()) else ""
         self._models = llm_model_catalog(
             current=self._current,
             provider=self._provider,
-            recommended=self._provider_recommendations(),
+            recommended=self._listed_recommendations(),
             pinned=self._provider_models(),
         )
         self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
@@ -202,27 +203,29 @@ class ModelPickerScreen(Screen[str | None]):
         if isinstance(preference, ChatGPTPreference):
             await self._discover_chatgpt_models(preference.credential_id)
             return
-        available: tuple[str, ...] = ()
-        pinned = self._provider_models()
-        if self._uses_model_catalog():
-            available = await self._catalog_loader()
-        result = await self._vllm_discovery.warm() if self._provider == "vllm" else None
-        pinned += result.models if result is not None else ()
-        self._update_catalog(pinned, available)
+        if self._provider == "vllm":
+            result = await self._vllm_discovery.warm()
+            if result is not None and result.error is None:
+                self._discovered_models = result.models
+            self._update_catalog()
+            return
+        self._update_catalog(await self._catalog_loader() if self._uses_model_catalog() else ())
 
     async def _discover_chatgpt_models(self, account_id: str) -> None:
-        saved = await self._chatgpt_discovery.saved(account_id)
-        self._update_catalog(saved, ())
+        self._discovered_models = await self._chatgpt_discovery.saved(account_id)
+        self._update_catalog()
         self._chatgpt_result = await self._chatgpt_discovery.discover(account_id)
-        self._update_catalog(self._chatgpt_result.models or saved, ())
+        if self._chatgpt_result.error is None:
+            self._discovered_models = self._chatgpt_result.models
+        self._update_catalog()
 
-    def _update_catalog(self, pinned: tuple[str, ...], available: tuple[str, ...]) -> None:
+    def _update_catalog(self, available: tuple[str, ...] = ()) -> None:
         connection = self._provider_connection()
         self._models = llm_model_catalog(
             current=self._current,
-            recommended=self._provider_recommendations(),
+            recommended=self._listed_recommendations(),
             provider=self._provider,
-            pinned=pinned,
+            pinned=self._provider_models(),
             available=tuple(model for model in available if model_matches_connection(model, connection)),
         )
         self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
@@ -356,11 +359,12 @@ class ModelPickerScreen(Screen[str | None]):
     def _change_provider(self, provider: str) -> None:
         self._provider = provider
         self._chatgpt_result = None
+        self._discovered_models = None
         self._current = ""
         self._filter = ""
         self._models = llm_model_catalog(
             current="",
-            recommended=self._provider_recommendations(provider),
+            recommended=self._listed_recommendations(provider),
             provider=provider,
             pinned=self._provider_models(provider),
         )
@@ -412,12 +416,12 @@ class ModelPickerScreen(Screen[str | None]):
         self.query_one("#model-picker-filter", Static).update(filter_line(self._filter))
 
         custom_model = self._custom_model
-        recommended = frozenset(self._provider_recommendations())
+        recommended = frozenset(self._listed_recommendations())
         rows = [(model, False) for model in self._visible]
         if custom_model is not None:
             rows.insert(0, (custom_model, True))
         status = self._status()
-        show_no_matches = not rows
+        show_no_matches = not rows and (bool(self._filter) or status is None)
 
         options_widget = self.query_one("#model-options", Static)
         options = Text(overflow="ellipsis", no_wrap=True)
@@ -438,7 +442,7 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
                 options.append("● " if current else "  ", style=ACCENT_BOLD if current else "")
                 leading = "Use " if is_custom else ""
-                annotation = "  (custom)" if is_custom else "  (recommended)" if model in recommended else ""
+                annotation = self._annotation(model, is_custom=is_custom, recommended=recommended)
                 model_width = max(
                     1,
                     options_widget.content_size.width - 4 - cell_len(leading) - cell_len(annotation),
@@ -447,10 +451,7 @@ class ModelPickerScreen(Screen[str | None]):
                 display_model = model if is_custom else model.partition(":")[2]
                 options.append(leading, style=model_style)
                 options.append(_fit_model_id(display_model, model_width), style=model_style)
-                if is_custom:
-                    options.append("  (custom)", style="dim")
-                elif model in recommended:
-                    options.append("  (recommended)", style="dim")
+                options.append(annotation, style="dim")
                 options.append("\n")
             if show_below:
                 options.append(f"  ↓ {len(rows) - end} more", style="dim")
@@ -489,8 +490,8 @@ class ModelPickerScreen(Screen[str | None]):
         )
 
     def _provider_models(self, provider: str | None = None) -> tuple[str, ...]:
-        if self._uses_chatgpt(provider):
-            return ()
+        if self._lists_provider_models(provider):
+            return self._discovered_models or ()
         connection = self._provider_connection(provider)
         return connection.models if connection is not None else ()
 
@@ -499,8 +500,25 @@ class ModelPickerScreen(Screen[str | None]):
         spec = provider_spec(provider_id)
         return provider_recommendations(spec, self._provider_connection(provider_id), self._role)
 
+    def _listed_recommendations(self, provider: str | None = None) -> tuple[str, ...]:
+        recommendations = self._provider_recommendations(provider)
+        if not self._lists_provider_models(provider):
+            return recommendations
+        return tuple(model for model in recommendations if model in (self._discovered_models or ()))
+
+    def _lists_provider_models(self, provider: str | None = None) -> bool:
+        """Whether the connection's own model list decides which models the picker offers."""
+        return (provider or self._provider) == "vllm" or self._uses_chatgpt(provider)
+
+    def _annotation(self, model: str, *, is_custom: bool, recommended: frozenset[str]) -> str:
+        if is_custom:
+            return "  (custom)"
+        if self._discovered_models is not None and model not in self._discovered_models:
+            return "  (not available)"
+        return "  (recommended)" if model in recommended else ""
+
     def _uses_model_catalog(self, provider: str | None = None) -> bool:
-        if self._uses_chatgpt(provider):
+        if self._lists_provider_models(provider):
             return False
         connection = self._provider_connection(provider)
         return connection is None or connection.uses_model_catalog

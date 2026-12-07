@@ -543,6 +543,26 @@ async def test_changing_kimi_connection_repairs_other_incompatible_role() -> Non
         assert screen._endpoint_connections == {"moonshotai": metered}
 
 
+async def test_model_picker_marks_a_model_the_vllm_server_no_longer_serves() -> None:
+    discovery = _VLLMDiscovery(
+        base_url="http://localhost:8000/v1",
+        result=VLLMDiscoveryResult(models=("vllm:Qwen/Qwen3-8B",)),
+        endpoint_label="localhost:8000/v1",
+    )
+    picker = ModelPickerScreen("main", "vllm:old-model", vllm_discovery=discovery)
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test():
+        await picker.workers.wait_for_complete()
+        options = _option_text(picker)
+
+    assert "old-model  (not available)" in options
+    assert "Qwen/Qwen3-8B" in options
+
+
 async def test_model_picker_surfaces_vllm_discovery_failure() -> None:
     discovery = _VLLMDiscovery(
         base_url="http://localhost:8000/v1",

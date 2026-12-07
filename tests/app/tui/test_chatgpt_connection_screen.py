@@ -151,13 +151,13 @@ async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path) -> None:
 
 
 class _Discovery(ChatGPTModelDiscovery):
-    def __init__(self, saved: tuple[str, ...], result: ChatGPTDiscoveryResult) -> None:
+    def __init__(self, saved: tuple[str, ...] | None, result: ChatGPTDiscoveryResult) -> None:
         self._saved = saved
         self._result = result
         self.release = asyncio.Event()
         self.accounts: list[str] = []
 
-    async def saved(self, account_id: str) -> tuple[str, ...]:
+    async def saved(self, account_id: str) -> tuple[str, ...] | None:
         return self._saved
 
     async def discover(self, account_id: str) -> ChatGPTDiscoveryResult:
@@ -168,14 +168,14 @@ class _Discovery(ChatGPTModelDiscovery):
 
 @asynccontextmanager
 async def _chatgpt_picker(
-    discovery: _Discovery, tmp_path: Path
+    discovery: _Discovery, tmp_path: Path, *, role: str = "main", current: str = "openai:gpt-5.6-sol"
 ) -> AsyncIterator[tuple[ModelPickerScreen, Callable[[], str]]]:
     async def unexpected_catalog() -> tuple[str, ...]:
         raise AssertionError("models.dev must not be used for ChatGPT subscriptions")
 
     picker = ModelPickerScreen(
-        "main",
-        "openai:gpt-5.6-sol",
+        role,
+        current,
         catalog_loader=unexpected_catalog,
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
         connection_preferences={"openai": ChatGPTPreference(source="chatgpt", credential_id="account-1")},
@@ -195,21 +195,52 @@ async def _chatgpt_picker(
 
 
 async def test_chatgpt_model_picker_shows_saved_models_then_discovered_models(tmp_path: Path) -> None:
-    discovery = _Discovery(("openai:gpt-saved",), ChatGPTDiscoveryResult(("openai:gpt-6-sol", "openai:gpt-6-luna")))
+    discovery = _Discovery(
+        ("openai:gpt-saved", "openai:gpt-5.6-sol"),
+        ChatGPTDiscoveryResult(("openai:gpt-6-luna", "openai:gpt-5.6-sol")),
+    )
 
     async with _chatgpt_picker(discovery, tmp_path) as (picker, options):
         title = str(picker.query_one("#model-picker-title", Static).render())
         assert title == "Choose main model · ChatGPT subscription"
-        assert "openai:gpt-saved" in picker._models
+        assert picker._models == ("openai:gpt-5.6-sol", "openai:gpt-saved")
         assert "ChatGPT subscription · discovering models…" in options()
 
         discovery.release.set()
         await picker.workers.wait_for_complete()
 
         assert discovery.accounts == ["account-1"]
-        assert {"openai:gpt-6-sol", "openai:gpt-6-luna"} <= set(picker._models)
-        assert "openai:gpt-saved" not in picker._models
+        assert picker._models == ("openai:gpt-5.6-sol", "openai:gpt-6-luna")
+        assert "gpt-5.6-sol  (recommended)" in options()
         assert "discovering" not in options()
+
+
+async def test_chatgpt_model_picker_offers_only_the_accounts_models(tmp_path: Path) -> None:
+    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-mini", "openai:gpt-5.6-luna")))
+    discovery.release.set()
+
+    async with _chatgpt_picker(discovery, tmp_path, role="subagent", current="openai:gpt-6-retired") as (
+        picker,
+        options,
+    ):
+        await picker.workers.wait_for_complete()
+
+        assert picker._models == ("openai:gpt-6-retired", "openai:gpt-5.6-luna", "openai:gpt-6-mini")
+        assert "gpt-6-retired  (not available)" in options()
+        assert "gpt-5.6-luna  (recommended)" in options()
+        assert "gpt-6-sol" not in options()
+
+
+async def test_chatgpt_model_picker_lists_only_the_current_model_until_models_are_known(tmp_path: Path) -> None:
+    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-luna",)))
+
+    async with _chatgpt_picker(discovery, tmp_path) as (picker, options):
+        assert picker._models == ("openai:gpt-5.6-sol",)
+        assert "(recommended)" not in options()
+        assert "(not available)" not in options()
+        assert "No matching models" not in options()
+        assert "ChatGPT subscription · discovering models…" in options()
+        discovery.release.set()
 
 
 async def test_chatgpt_model_picker_keeps_saved_models_when_discovery_fails(tmp_path: Path) -> None:
