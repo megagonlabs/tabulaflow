@@ -450,9 +450,10 @@ class HistoryInput(TextArea):
         menu.dismiss()
 
     def action_confirm_quit(self) -> None:
-        """Forward Ctrl+D to the app-level quit confirmation when focused."""
-        # Input consumes Ctrl+D by default; forward explicitly so the app can
-        # apply its double-press quit logic.
+        """Ctrl+D: delete forward in a draft, else start the app's quit confirmation."""
+        if self.value:
+            self.action_delete_right()
+            return
         cast("TabulaflowApp", self.app).action_confirm_quit()
 
     async def _on_paste(self, event: events.Paste) -> None:

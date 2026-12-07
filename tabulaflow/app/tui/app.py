@@ -333,7 +333,20 @@ class _SelectionGuardScreen(Screen[None]):
         return widget, offset
 
 
-class TabulaflowApp(App[None]):
+class _ChatScreen(_SelectionGuardScreen):
+    """The chat screen; its controls act only while it is the active screen."""
+
+    BINDINGS = [
+        Binding("ctrl+c", "app.interrupt_or_clear", "Interrupt / Clear", show=False),
+        Binding("ctrl+d", "app.confirm_quit", "Quit", show=False),
+        Binding("escape", "app.toggle_focus", "Toggle focus", show=False),
+        Binding("ctrl+o", "app.open_data_explorer", "Open data explorer", show=False),
+        Binding("pageup", "app.scroll_log('pageup')", "Scroll up", show=False, priority=True),
+        Binding("pagedown", "app.scroll_log('pagedown')", "Scroll down", show=False, priority=True),
+    ]
+
+
+class TabulaflowApp(App[None], inherit_bindings=False):
     """Interactive data-source chat TUI."""
 
     CSS_PATH = "tui.tcss"
@@ -350,17 +363,8 @@ class TabulaflowApp(App[None]):
         variables["focus-surface"] = FOCUS_SURFACE
         return variables
 
-    BINDINGS = [
-        ("ctrl+c", "interrupt_or_clear", "Interrupt / Clear"),
-        ("ctrl+d", "confirm_quit", "Quit"),
-        ("escape", "toggle_focus", "Toggle focus"),
-        ("ctrl+o", "open_data_explorer", "Open data explorer"),
-        Binding("pageup", "scroll_log('pageup')", "Scroll up", show=False, priority=True),
-        Binding("pagedown", "scroll_log('pagedown')", "Scroll down", show=False, priority=True),
-    ]
-
-    def get_default_screen(self) -> _SelectionGuardScreen:
-        return _SelectionGuardScreen(id="_default")
+    def get_default_screen(self) -> _ChatScreen:
+        return _ChatScreen(id="_default")
 
     _QUIT_CONFIRMATION_WINDOW = 2.0
 
@@ -720,6 +724,10 @@ class TabulaflowApp(App[None]):
         if self._input_hint_timer is not None:
             self._input_hint_timer.stop()
         self._input_hint_timer = self.set_timer(self._QUIT_CONFIRMATION_WINDOW, self._restore_input_placeholder)
+
+    async def action_quit(self) -> None:
+        """Route Textual's built-in quit (e.g. the command palette) through cleanup."""
+        self._request_exit()
 
     def _request_exit(self) -> None:
         """Single quit path: disconnect all registered connectors, then

@@ -175,7 +175,7 @@ class SchemaBrowserScreen(Screen[None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close_browser", "Back", show=True),
+        Binding("escape,ctrl+c", "close_browser", "Back", show=True),
         Binding("left", "collapse_node", "Collapse", show=False, priority=True),
         Binding("right", "expand_node", "Expand", show=False, priority=True),
         Binding("enter", "open_preview", "Preview table", show=False, priority=True),

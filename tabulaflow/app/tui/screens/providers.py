@@ -74,7 +74,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Back", show=False, priority=True),
+        Binding("escape,ctrl+c", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
         Binding("enter", "select", "Select", show=False, priority=True),
@@ -221,7 +221,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Back", show=False, priority=True),
+        Binding("escape,ctrl+c", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
         Binding("enter", "select", "Select", show=False, priority=True),
@@ -457,7 +457,7 @@ class ProviderConnectionScreen(Screen[ConnectionSelection | None]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Back", show=False, priority=True),
+        Binding("escape,ctrl+c", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
         Binding("enter", "select", "Continue", show=False, priority=True),
@@ -543,7 +543,7 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=False, priority=True),
+        Binding("escape,ctrl+c", "cancel", "Cancel", show=False, priority=True),
         Binding("enter", "submit", "Submit", show=False, priority=True),
     ]
 
@@ -685,7 +685,7 @@ class VLLMConnectionScreen(Screen[VLLMConnectionSelection | None]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Back", show=False, priority=True),
+        Binding("escape,ctrl+c", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
         Binding("enter", "select", "Connect", show=False, priority=True),

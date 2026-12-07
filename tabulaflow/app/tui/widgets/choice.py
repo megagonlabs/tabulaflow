@@ -42,7 +42,7 @@ class InlineChoiceSelector(Vertical):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=False, priority=True),
+        Binding("escape,ctrl+c", "cancel", "Cancel", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
         Binding("enter", "choose", "Choose", show=False, priority=True),
