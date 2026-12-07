@@ -375,3 +375,21 @@ async def test_login_screen_shows_oauth_start_failure(monkeypatch: pytest.Monkey
         assert pilot.app.screen is screen
         assert not screen._waiting
         assert "start failed" in str(screen.query_one("#oauth-status", Static).render())
+
+
+async def test_login_screen_wraps_redirect_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _LoginSession(_account())
+    session.release.clear()
+    screen, url_ready = _login_screen(session, monkeypatch)
+
+    class TestApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(screen)
+
+    async with TestApp().run_test(size=(80, 24)):
+        await asyncio.wait_for(url_ready.wait(), timeout=2)
+        await _wait_for_layout(screen)
+        label = screen.query_one("#oauth-manual-label", Static)
+        manual = screen.query_one("#oauth-manual")
+        assert label.region.right <= manual.content_region.right
+        assert label.region.height == 2

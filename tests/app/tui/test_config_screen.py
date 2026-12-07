@@ -588,7 +588,10 @@ async def test_model_picker_surfaces_vllm_discovery_failure() -> None:
 
     async with PickerApp().run_test() as pilot:
         await pilot.pause()
-        assert "vLLM · localhost:8000/v1: no valid vLLM models API found — check VLLM_BASE_URL" in _option_text(picker)
+        assert _option_text(picker).splitlines()[-2:] == [
+            "  vLLM · localhost:8000/v1: no valid vLLM models API found — check",
+            "  VLLM_BASE_URL",
+        ]
 
 
 async def test_openai_chat_models_are_custom_only() -> None:
@@ -1600,3 +1603,18 @@ async def test_first_model_without_recommendations_uses_picked_model_for_both_ro
     model = LLMRoleConfig(model="groq:llama-5-70b")
     config = LLMConfig(main=model, subagent=model)
     assert app.result == AppConfig(llm=config)
+
+
+async def test_escape_from_api_key_input_returns_to_providers(tmp_path: Path) -> None:
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press(*"groq", "enter")
+        await pilot.pause()
+        auth = app.screen
+        assert isinstance(auth, APIKeyScreen)
+        assert auth.query_one("#api-key-input", Input).has_focus
+
+        await pilot.press(*"gsk-typed", "escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)

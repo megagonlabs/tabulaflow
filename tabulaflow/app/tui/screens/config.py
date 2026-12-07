@@ -361,7 +361,12 @@ class ModelPickerScreen(Screen[str | None]):
         if show_no_matches:
             options.append("  No matching models\n", style="dim")
             options.append("  Enter a custom model ID in provider:model format.\n", style="dim")
-        status_height = (3 if status is not None else 0) + (2 if show_no_matches else 0)
+        status_lines: list[Text] = (
+            list(Text(status, style="dim").wrap(self.app.console, max(1, options_widget.content_size.width - 2)))
+            if status is not None
+            else []
+        )
+        status_height = (2 + len(status_lines) if status_lines else 0) + (2 if show_no_matches else 0)
         if rows:
             start, end, show_above, show_below = self._model_window(
                 len(rows), options_widget.content_size.height - status_height
@@ -388,11 +393,14 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append("\n")
             if show_below:
                 options.append(f"  ↓ {len(rows) - end} more", style="dim")
-        if status is not None:
+        if status_lines:
             if options.plain and not options.plain.endswith("\n"):
                 options.append("\n")
-            options.append("\n\n")
-            options.append(f"  {status}", style="dim")
+            options.append("\n")
+            for line in status_lines:
+                line.rstrip()
+                options.append("\n  ")
+                options.append_text(line)
         options_widget.update(options)
 
         provider_selected = self._cursor == 0

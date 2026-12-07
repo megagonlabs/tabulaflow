@@ -275,7 +275,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._chatgpt_store = ChatGPTAccountStore(self._store.path)
         self._oauth = chatgpt_oauth or ChatGPTOAuth()
         self._preferred_connection = preferred_connection
-        self._editing_key = False
         self._error = ""
         self._options: list[_ConnectionOption] = []
         for name in provider.api_key_vars:
@@ -374,10 +373,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self.app.push_screen(ChatGPTLoginScreen(oauth=self._oauth), self._chatgpt_login_completed)
             return
         if self._cursor == self._paste_index:
-            if self._editing_key:
-                self._save_key(self.query_one("#api-key-input", Input).value)
-            else:
-                self._sync_focus()
+            self._save_key(self.query_one("#api-key-input", Input).value)
             return
         option = self._options[self._cursor]
         if option.account is not None:
@@ -398,23 +394,14 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self.dismiss(ChatGPTSelection(account))
 
     def _sync_focus(self) -> None:
-        self._editing_key = self._cursor == self._paste_index
         self._refresh()
-        if self._editing_key:
+        if self._cursor == self._paste_index:
             self.query_one("#api-key-input", Input).focus()
         else:
             self.focus()
 
     def action_cancel(self) -> None:
-        if self._editing_key and self._connection is None:
-            self._editing_key = False
-            self._error = ""
-            input_widget = self.query_one("#api-key-input", Input)
-            input_widget.value = ""
-            self._refresh()
-            self.focus()
-        else:
-            self.dismiss(None)
+        self.dismiss(None)
 
     def _save_key(self, value: str) -> None:
         key = value.strip()
@@ -435,7 +422,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         options = Text()
         active_index = self._active_option_index()
         for index, option in enumerate(self._options):
-            selected = index == self._cursor and not self._editing_key
+            selected = index == self._cursor
             active = index == active_index
             options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
             options.append("● " if active else "  ", style=ACCENT_BOLD if active else "")
@@ -469,7 +456,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         paste_label.append("Paste API key", style="bold" if paste_selected else "")
         self.query_one("#api-key-paste-label", Static).update(paste_label)
         self.query_one("#api-key-status", Static).update(Text(self._error, style="dim"))
-        action = "Save" if self._editing_key else "Select"
+        action = "Save" if paste_selected else "Select"
         self.query_one("#api-key-hint", Static).update(
             Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
         )
@@ -568,7 +555,7 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
     ChatGPTLoginScreen #oauth-url { margin: 1 0 0 0; padding: 0; }
     ChatGPTLoginScreen #oauth-copy-hint { margin: 1 3 0 3; }
     ChatGPTLoginScreen #oauth-manual { height: auto; margin: 1 3 0 3; }
-    ChatGPTLoginScreen #oauth-manual-label { width: auto; height: auto; color: $text-muted; }
+    ChatGPTLoginScreen #oauth-manual-label { width: 1fr; height: auto; color: $text-muted; }
     ChatGPTLoginScreen #oauth-manual-input { height: 3; width: 1fr; max-width: 80; margin: 0; border: round #6a737d; padding: 0 1; background: transparent; }
     ChatGPTLoginScreen #oauth-manual-input:focus { border: round $foreground; background: transparent; }
     ChatGPTLoginScreen #oauth-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
