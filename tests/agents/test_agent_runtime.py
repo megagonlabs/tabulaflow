@@ -1,4 +1,5 @@
 import asyncio
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Literal, cast
@@ -10,11 +11,16 @@ from pydantic_ai.models.test import TestModel
 
 from tabulaflow.agents import AgentRuntimeConfig, initialize_agent_runtime, set_llm_requests_per_minute
 from tabulaflow.agents._cache import InvalidCacheEntry, load_or_compute_model
-from tabulaflow.agents.llm import make_agent
+from tabulaflow.agents.llm import _build_base, _resolve_base, make_agent
 from tabulaflow.agents.summarization import DataSourceSummarizer, _data_source_system_prompt
 from tabulaflow.core._cache import write_cached_model
 from tabulaflow.core.schema import SQLSchema
-from tabulaflow.agents.runtime import _get_agent_runtime, _reset_agent_runtime_for_tests
+from tabulaflow.agents.runtime import (
+    ProviderCredentials,
+    _get_agent_runtime,
+    _reset_agent_runtime_for_tests,
+    set_provider_credentials,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +35,33 @@ def test_data_source_summary_prompt_renders_display_name() -> None:
 
     assert 'The title should be "Data source: `analytics`".' in prompt
     assert "<display_name>" not in prompt
+
+
+@pytest.mark.parametrize("model", ["openai:gpt-5", "openai-chat:gpt-5"])
+def test_provider_credentials_replace_environment_without_modifying_it(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-environment")
+    set_provider_credentials(
+        {"openai": ProviderCredentials(api_key="sk-explicit", base_url="https://gateway.example/v1")}
+    )
+
+    client = cast(Any, _build_base(model)).client
+
+    assert client.api_key == "sk-explicit"
+    assert str(client.base_url) == "https://gateway.example/v1/"
+    assert os.environ["OPENAI_API_KEY"] == "sk-environment"
+
+
+async def test_changing_provider_credentials_rebuilds_cached_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    set_provider_credentials({"openai": ProviderCredentials(api_key="sk-first")})
+    first = _resolve_base("openai:gpt-5")
+    assert _resolve_base("openai:gpt-5") is first
+
+    set_provider_credentials({"openai": ProviderCredentials(api_key="sk-second")})
+
+    assert cast(Any, _resolve_base("openai:gpt-5")).client.api_key == "sk-second"
 
 
 def test_runtime_is_lazily_initialized_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:

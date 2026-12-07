@@ -3,18 +3,21 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 
-from tabulaflow.app.config import APIKeyPreference
-from tabulaflow.app.credentials import (
-    APIKeyStore,
-    InvalidCredentialStoreError,
-    activate_api_key,
-    activate_vllm_connection,
-    load_saved_api_keys,
-)
+from tabulaflow.agents.runtime import ProviderCredentials, _reset_agent_runtime_for_tests, provider_credentials
+from tabulaflow.app.config import APIKeyPreference, EndpointConnection
+from tabulaflow.app.credentials import APIKeyStore, InvalidCredentialStoreError, activate_connections
+
+
+@pytest.fixture(autouse=True)
+async def _isolated_runtime() -> AsyncIterator[None]:
+    await _reset_agent_runtime_for_tests()
+    yield
+    await _reset_agent_runtime_for_tests()
 
 
 def test_missing_store_is_empty(tmp_path: Path) -> None:
@@ -48,47 +51,81 @@ def test_invalid_store_error_does_not_expose_contents(tmp_path: Path) -> None:
         store.load()
 
 
-def test_saved_keys_do_not_override_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_saved_keys_fill_only_missing_environment_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("OPENAI_API_KEY", "saved-openai")
     store.save("ANTHROPIC_API_KEY", "saved-anthropic")
     monkeypatch.setenv("OPENAI_API_KEY", "environment-openai")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
-    environment = load_saved_api_keys(store)
+    activate_connections({}, {}, store)
 
+    assert provider_credentials() == {"anthropic": ProviderCredentials(api_key="saved-anthropic")}
     assert os.environ["OPENAI_API_KEY"] == "environment-openai"
-    assert os.environ["ANTHROPIC_API_KEY"] == "saved-anthropic"
-    assert environment == {"OPENAI_API_KEY": "environment-openai", "ANTHROPIC_API_KEY": ""}
+    assert "ANTHROPIC_API_KEY" not in os.environ
 
 
-def test_preferred_saved_key_overrides_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preferred_saved_key_overrides_environment_without_modifying_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("OPENAI_API_KEY", "saved-openai")
     monkeypatch.setenv("OPENAI_API_KEY", "environment-openai")
     preferences = {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
 
-    overridden = load_saved_api_keys(store, preferences=preferences)
+    activate_connections(preferences, {}, store)
 
-    assert os.environ["OPENAI_API_KEY"] == "saved-openai"
-    assert overridden == {"OPENAI_API_KEY": "environment-openai"}
+    assert provider_credentials() == {"openai": ProviderCredentials(api_key="saved-openai")}
+    assert os.environ["OPENAI_API_KEY"] == "environment-openai"
 
 
-def test_activate_pasted_key_persists_and_invalidates_models(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_explicit_environment_key_is_not_replaced_by_saved_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = APIKeyStore(tmp_path / "credentials.json")
+    store.save("OPENAI_API_KEY", "saved-openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    preferences = {"openai": APIKeyPreference(source="environment", variable="OPENAI_API_KEY")}
+
+    activate_connections(preferences, {}, store)
+
+    assert provider_credentials() == {}
+
+
+def test_saved_endpoint_and_key_serve_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = APIKeyStore(tmp_path / "credentials.json")
+    store.save("MOONSHOTAI_API_KEY", "saved-key")
+    monkeypatch.setenv("MOONSHOTAI_API_KEY", "environment-key")
+    monkeypatch.setenv("MOONSHOTAI_BASE_URL", "https://api.kimi.ai/coding/v1")
+    preferences = {"moonshotai": APIKeyPreference(source="saved", variable="MOONSHOTAI_API_KEY")}
+    endpoints = {
+        "moonshotai": EndpointConnection(base_url="https://api.kimi.com/coding/v1"),
+        "openai": EndpointConnection(base_url="https://environment.example/v1", source="environment"),
+    }
+
+    activate_connections(preferences, endpoints, store)
+
+    assert provider_credentials() == {
+        "moonshotai": ProviderCredentials(api_key="saved-key", base_url="https://api.kimi.com/coding/v1")
+    }
+    assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.ai/coding/v1"
+
+
+@pytest.mark.parametrize(("saved_key", "expected_key"), [("saved-key", "saved-key"), (None, "api-key-not-set")])
+def test_saved_vllm_endpoint_never_uses_environment_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved_key: str | None, expected_key: str
 ) -> None:
     store = APIKeyStore(tmp_path / "credentials.json")
-    invalidated: list[bool] = []
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: invalidated.append(True))
+    preferences = {}
+    if saved_key is not None:
+        store.save("VLLM_API_KEY", saved_key)
+        preferences["vllm"] = APIKeyPreference(source="saved", variable="VLLM_API_KEY")
+    monkeypatch.setenv("VLLM_API_KEY", "environment-key")
 
-    activate_api_key("OPENAI_API_KEY", "  sk-pasted  ", persist=True, store=store)
+    activate_connections(preferences, {"vllm": EndpointConnection(base_url="http://saved:8000/v1")}, store)
 
-    assert os.environ["OPENAI_API_KEY"] == "sk-pasted"
-    assert store.get("OPENAI_API_KEY") == "sk-pasted"
-    assert invalidated == [True]
-    with pytest.raises(ValueError, match="cannot be empty"):
-        activate_api_key("OPENAI_API_KEY", "  ", store=store)
+    assert provider_credentials() == {
+        "vllm": ProviderCredentials(api_key=expected_key, base_url="http://saved:8000/v1")
+    }
+    assert os.environ["VLLM_API_KEY"] == "environment-key"
 
 
 def test_saved_store_uses_versioned_api_key_namespace(tmp_path: Path) -> None:
@@ -99,39 +136,3 @@ def test_saved_store_uses_versioned_api_key_namespace(tmp_path: Path) -> None:
         "api_keys": {"OPENAI_API_KEY": "sk-test"},
         "chatgpt_accounts": {},
     }
-
-
-def test_explicit_environment_key_is_not_replaced_by_saved_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = APIKeyStore(tmp_path / "credentials.json")
-    store.save("VLLM_API_KEY", "saved-key")
-    monkeypatch.setenv("VLLM_API_KEY", "environment-key")
-    preferences = {"vllm": APIKeyPreference(source="environment", variable="VLLM_API_KEY")}
-
-    environment = load_saved_api_keys(store, preferences=preferences)
-
-    assert os.environ["VLLM_API_KEY"] == "environment-key"
-    assert environment == {"VLLM_API_KEY": "environment-key"}
-
-
-def test_activate_vllm_connection_replaces_url_and_optional_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = APIKeyStore(tmp_path / "credentials.json")
-    store.save("VLLM_API_KEY", "old-key")
-    monkeypatch.setenv("VLLM_BASE_URL", "http://old:8000/v1")
-    monkeypatch.setenv("VLLM_API_KEY", "old-key")
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
-
-    activate_vllm_connection("http://new:8000/v1", "new-key", persist_key=True, store=store)
-
-    assert os.environ["VLLM_BASE_URL"] == "http://new:8000/v1"
-    assert os.environ["VLLM_API_KEY"] == "new-key"
-    assert store.get("VLLM_API_KEY") == "new-key"
-
-    activate_vllm_connection("http://local:8000/v1", "", persist_key=True, store=store)
-
-    assert os.environ["VLLM_BASE_URL"] == "http://local:8000/v1"
-    assert "VLLM_API_KEY" not in os.environ
-    assert store.get("VLLM_API_KEY") is None

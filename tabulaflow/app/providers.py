@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
@@ -147,14 +146,13 @@ def provider_spec(provider_id: str) -> ProviderSpec:
 def resolve_provider_connection(
     provider: ProviderSpec,
     saved_url: str,
-    environment: Mapping[str, str],
     *,
     use_default: bool = True,
 ) -> ProviderConnectionSpec | None:
     """Resolve the saved or environment connection, optionally using the runtime default."""
     base_url = saved_url
     if not base_url and (variable := provider.base_url_var) is not None:
-        base_url = environment.get(variable, os.getenv(variable, ""))
+        base_url = os.getenv(variable, "")
     base_url = base_url.strip().rstrip("/")
     if use_default and not base_url:
         base_url = provider.default_base_url

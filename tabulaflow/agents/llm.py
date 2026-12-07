@@ -16,6 +16,7 @@ import asyncio
 import re
 from collections.abc import Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict
 from typing import Any, AsyncIterator, TypeVar, cast, overload
 
 from aiolimiter import AsyncLimiter
@@ -27,6 +28,7 @@ from pydantic_ai.profiles.anthropic import (
     ANTHROPIC_THINKING_BUDGET_MAP,
     anthropic_model_profile,
 )
+from pydantic_ai.providers import infer_provider_class
 from pydantic_ai.settings import (
     ModelSettings,
     ServiceTier as ServiceTier,
@@ -34,7 +36,7 @@ from pydantic_ai.settings import (
     ThinkingLevel as ReasoningLevel,
 )
 
-from tabulaflow.agents.runtime import _get_agent_runtime
+from tabulaflow.agents.runtime import _get_agent_runtime, provider_credentials
 
 __all__ = [
     "ReasoningEffort",
@@ -52,6 +54,9 @@ _DEFAULT_USAGE_LIMITS = UsageLimits(request_limit=None)
 _ANTHROPIC_ANSWER_TOKEN_HEADROOM = 8192
 
 _OPENAI_RESPONSES_PROVIDERS = frozenset({"openai", "openai-responses", "openai-codex"})
+
+# Model prefixes that select another API of a provider and share its credentials.
+_CREDENTIAL_PROVIDERS = {"openai-chat": "openai", "openai-responses": "openai", "azure-responses": "azure"}
 
 
 def model_label(model: str) -> str:
@@ -247,7 +252,11 @@ def _build_base(llm: str) -> Model:
                 )
             ),
         )
-    return infer_model(llm)
+    explicit = provider_credentials().get(_CREDENTIAL_PROVIDERS.get(provider, provider))
+    if explicit is None:
+        return infer_model(llm)
+    options = {name: value for name, value in asdict(explicit).items() if value is not None}
+    return infer_model(llm, provider_factory=lambda name: infer_provider_class(name)(**options))
 
 
 # Resolved base models are cached per event loop by the agent runtime. A

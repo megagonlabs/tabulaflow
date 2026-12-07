@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-import os
 from pathlib import Path
 from typing import cast
 
@@ -31,6 +30,7 @@ from tabulaflow.app.config import (
     EndpointConnection,
     LLMRoleConfig,
     ResolvedLLMConfig,
+    has_api_key,
 )
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import (
@@ -137,7 +137,6 @@ class ModelPickerScreen(Screen[str | None]):
         credential_store: APIKeyStore | None = None,
         connection_preferences: dict[str, ConnectionPreference] | None = None,
         endpoint_connections: dict[str, EndpointConnection] | None = None,
-        environment_variables: dict[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
         chatgpt_discovery: ChatGPTModelDiscovery | None = None,
     ) -> None:
@@ -149,7 +148,6 @@ class ModelPickerScreen(Screen[str | None]):
         self._credential_store = credential_store or APIKeyStore()
         self._connection_preferences = dict(connection_preferences or {})
         self._endpoint_connections = dict(endpoint_connections or {})
-        self._environment_variables = dict(environment_variables or {})
         self._chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
         self._chatgpt_discovery = chatgpt_discovery or ChatGPTModelDiscovery(
             ChatGPTAccountStore(self._credential_store.path)
@@ -284,7 +282,6 @@ class ModelPickerScreen(Screen[str | None]):
                     connection=self._endpoint_connections.get("vllm"),
                     discovery=self._vllm_discovery,
                     credential_store=self._credential_store,
-                    environment_variables=self._environment_variables,
                 ),
                 self._select_vllm_connection,
             )
@@ -311,7 +308,6 @@ class ModelPickerScreen(Screen[str | None]):
             credential_store=self._credential_store,
             preferred_connection=self._connection_preferences.get(provider.id),
             connection=connection,
-            environment_variables=self._environment_variables,
             chatgpt_oauth=self._chatgpt_oauth,
         )
 
@@ -485,7 +481,6 @@ class ModelPickerScreen(Screen[str | None]):
         return resolve_provider_connection(
             provider_spec(provider_id),
             saved.base_url if saved is not None and saved.source == "saved" else "",
-            self._environment_variables,
             use_default=use_default,
         )
 
@@ -614,13 +609,12 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         self._chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
         self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
-        self._environment_variables = dict(current.environment_variables)
         self._credentials_changed = False
         self._enabled = current.config is not None
         default = (
             ANTHROPIC_DEFAULT_LLM_CONFIG
-            if not os.getenv("OPENAI_API_KEY", "").strip()
-            and os.getenv("ANTHROPIC_API_KEY", "").strip()
+            if not has_api_key("openai", "OPENAI_API_KEY")
+            and has_api_key("anthropic", "ANTHROPIC_API_KEY")
             and not isinstance(self._connection_preferences.get("openai"), ChatGPTPreference)
             else OPENAI_DEFAULT_LLM_CONFIG
         )
@@ -706,7 +700,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                 credential_store=self._credential_store,
                 connection_preferences=self._connection_preferences,
                 endpoint_connections=self._endpoint_connections,
-                environment_variables=self._environment_variables,
                 chatgpt_oauth=self._chatgpt_oauth,
             )
             self.app.push_screen(picker, lambda value: self._set_model(role_name, value, picker=picker))
@@ -745,7 +738,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         return resolve_provider_connection(
             provider_spec(provider),
             saved.base_url if saved is not None and saved.source == "saved" else "",
-            self._environment_variables,
         )
 
     def _connection_label(self, provider: str) -> str:
@@ -763,7 +755,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                     None,
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
-                    environment_variables=self._environment_variables,
                 )
             )
         else:
@@ -774,7 +765,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                     config,
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
-                    environment_variables=self._environment_variables,
                 )
             )
 

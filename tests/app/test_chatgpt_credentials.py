@@ -161,19 +161,20 @@ async def test_removed_account_asks_to_sign_in_again(tmp_path: Path) -> None:
 
 async def test_startup_serves_the_selected_account_to_subscription_models(tmp_path: Path) -> None:
     from tabulaflow.agents.runtime import _get_agent_runtime, _reset_agent_runtime_for_tests
-    from tabulaflow.app.main import _restore_chatgpt_account
+    from tabulaflow.app.credentials import APIKeyStore, activate_connections
 
     await _reset_agent_runtime_for_tests()
     try:
         store = ChatGPTAccountStore(tmp_path / "credentials.json")
         account = store.save(_account())
 
-        _restore_chatgpt_account({"openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)}, store)
+        preferences = {"openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)}
+        activate_connections(preferences, {}, APIKeyStore(store.path))
         source = _get_agent_runtime().openai_codex_credentials()
         assert source is not None
         assert (await source.load()).access_token == account.access_token
 
-        _restore_chatgpt_account({}, store)
+        activate_connections({}, {}, APIKeyStore(store.path))
         assert _get_agent_runtime().openai_codex_credentials() is None
     finally:
         await _reset_agent_runtime_for_tests()

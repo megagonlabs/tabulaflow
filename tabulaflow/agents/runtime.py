@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from aiolimiter import AsyncLimiter
@@ -19,6 +21,19 @@ _ModelT = TypeVar("_ModelT")
 _ThrottlePair = tuple[asyncio.Semaphore | None, AsyncLimiter | None]
 
 
+@dataclass(frozen=True)
+class ProviderCredentials:
+    """Settings passed to a Pydantic AI provider in place of its environment variables.
+
+    Attributes:
+        api_key: The provider's API key, or ``None`` to read its environment variable.
+        base_url: The provider's endpoint, or ``None`` to read its environment variable.
+    """
+
+    api_key: str | None = None
+    base_url: str | None = None
+
+
 class _AgentRuntime:
     def __init__(self, config: AgentRuntimeConfig) -> None:
         self.config = config
@@ -27,6 +42,7 @@ class _AgentRuntime:
         self._base_models: dict[asyncio.AbstractEventLoop, dict[str, Any]] = {}
         self._browser_manager: WebBrowserManager | None = None
         self._openai_codex_credentials: OpenAICodexCredentialSource | None = None
+        self._provider_credentials: Mapping[str, ProviderCredentials] = MappingProxyType({})
         self._resource_lock = threading.Lock()
 
     def llm_throttles(self) -> _ThrottlePair:
@@ -78,6 +94,16 @@ class _AgentRuntime:
         """Return the selected ``openai-codex:`` credentials, if any."""
         return self._openai_codex_credentials
 
+    def set_provider_credentials(self, credentials: Mapping[str, ProviderCredentials]) -> None:
+        """Select the provider settings used by subsequently built models."""
+        with self._resource_lock:
+            self._provider_credentials = MappingProxyType(dict(credentials))
+            self._base_models.clear()
+
+    def provider_credentials(self) -> Mapping[str, ProviderCredentials]:
+        """Return the selected provider settings by provider name."""
+        return self._provider_credentials
+
     def get_browser_manager(self) -> WebBrowserManager:
         if self._browser_manager is None:
             with self._resource_lock:
@@ -98,6 +124,7 @@ class _AgentRuntime:
         self._base_models.clear()
         self._browser_manager = None
         self._openai_codex_credentials = None
+        self._provider_credentials = MappingProxyType({})
 
     @staticmethod
     def _throttles(
@@ -160,6 +187,25 @@ def set_openai_codex_credentials(source: OpenAICodexCredentialSource | None) -> 
     _get_agent_runtime().set_openai_codex_credentials(source)
 
 
+def set_provider_credentials(credentials: Mapping[str, ProviderCredentials]) -> None:
+    """Select explicit settings for Pydantic AI providers, replacing earlier ones.
+
+    Models built afterwards pass these settings to their provider. Providers
+    without an entry read their environment variables, which this never modifies,
+    so subprocesses such as shell commands do not inherit the settings.
+
+    Args:
+        credentials: Settings keyed by provider name, the model identifier prefix
+            such as ``openai`` in ``openai:gpt-5.6-sol``.
+    """
+    _get_agent_runtime().set_provider_credentials(credentials)
+
+
+def provider_credentials() -> Mapping[str, ProviderCredentials]:
+    """Return the explicit provider settings by provider name."""
+    return _get_agent_runtime().provider_credentials()
+
+
 def _get_agent_runtime() -> _AgentRuntime:
     global _runtime
     if _runtime is None:
@@ -179,8 +225,11 @@ async def _reset_agent_runtime_for_tests() -> None:
 
 
 __all__ = [
+    "ProviderCredentials",
     "initialize_agent_runtime",
     "invalidate_model_cache",
+    "provider_credentials",
     "set_openai_codex_credentials",
+    "set_provider_credentials",
     "set_llm_requests_per_minute",
 ]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -15,7 +15,6 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
-from tabulaflow.agents.runtime import set_openai_codex_credentials
 from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import (
     APIKeyPreference,
@@ -29,9 +28,6 @@ from tabulaflow.app.credentials import (
     ChatGPTAccount,
     ChatGPTAccountStore,
     InvalidCredentialStoreError,
-    SavedChatGPTAccount,
-    activate_api_key,
-    activate_vllm_connection,
     mask_api_key,
 )
 from tabulaflow.app.model_catalog import (
@@ -200,7 +196,6 @@ class _ConnectionOption:
     label: str
     source: Literal["environment", "saved", "chatgpt"]
     variable: str = ""
-    key: str = ""
     account: ChatGPTAccount | None = None
 
 
@@ -239,7 +234,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         credential_store: APIKeyStore | None = None,
         preferred_connection: ConnectionPreference | None = None,
         connection: ProviderConnectionSpec | None = None,
-        environment_variables: Mapping[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
     ) -> None:
         super().__init__()
@@ -249,19 +243,13 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._chatgpt_store = ChatGPTAccountStore(self._store.path)
         self._oauth = chatgpt_oauth or ChatGPTOAuth()
         self._preferred_connection = preferred_connection
-        environment_variables = environment_variables or {}
         self._editing_key = False
         self._error = ""
         self._options: list[_ConnectionOption] = []
         for name in provider.api_key_vars:
-            key = (
-                environment_variables[name].strip()
-                if name in environment_variables
-                else os.getenv(name, "").strip()
-            )
-            if key:
+            if key := os.getenv(name, "").strip():
                 label = f"Use environment {name} ({mask_api_key(key) or '••••'})"
-                self._options.append(_ConnectionOption(label=label, variable=name, key=key, source="environment"))
+                self._options.append(_ConnectionOption(label=label, variable=name, source="environment"))
         try:
             saved = self._store.load()
         except InvalidCredentialStoreError as error:
@@ -271,7 +259,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             saved_key = saved.get(name)
             if saved_key:
                 label = f"Use saved {name} ({mask_api_key(saved_key) or '••••'})"
-                self._options.append(_ConnectionOption(label=label, variable=name, key=saved_key, source="saved"))
+                self._options.append(_ConnectionOption(label=label, variable=name, source="saved"))
         if provider.id == "openai":
             try:
                 accounts = self._chatgpt_store.list()
@@ -361,12 +349,8 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             return
         option = self._options[self._cursor]
         if option.account is not None:
-            self._select_chatgpt(option.account)
+            self.dismiss(ChatGPTSelection(option.account))
             return
-        if self._provider.id == "openai":
-            set_openai_codex_credentials(None)
-        self._activate_connection()
-        activate_api_key(option.variable, option.key, store=self._store)
         assert option.source != "chatgpt"
         self.dismiss(APIKeySelection(option.variable, option.source, self._connection))
 
@@ -379,10 +363,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self._error = "Could not save the ChatGPT account."
             self._sync_focus()
             return
-        self._select_chatgpt(account)
-
-    def _select_chatgpt(self, account: ChatGPTAccount) -> None:
-        set_openai_codex_credentials(SavedChatGPTAccount(self._chatgpt_store, account.id))
         self.dismiss(ChatGPTSelection(account))
 
     def _sync_focus(self) -> None:
@@ -412,19 +392,12 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             return
         name = self._provider.api_key_vars[0]
         try:
-            activate_api_key(name, key, persist=True, store=self._store)
+            self._store.save(name, key)
         except (InvalidCredentialStoreError, OSError):
             self._error = "Could not save the API key. Check the credential file and try again."
             self._refresh()
             return
-        self._activate_connection()
-        if self._provider.id == "openai":
-            set_openai_codex_credentials(None)
         self.dismiss(APIKeySelection(name, "saved", self._connection))
-
-    def _activate_connection(self) -> None:
-        if self._connection is not None and self._provider.base_url_var is not None:
-            os.environ[self._provider.base_url_var] = self._connection.base_url
 
     def _refresh(self) -> None:
         options = Text()
@@ -725,16 +698,14 @@ class VLLMConnectionScreen(Screen[VLLMConnectionSelection | None]):
         discovery: VLLMModelDiscovery | None = None,
         discovery_loader: Callable[[str, str], Awaitable[VLLMDiscoveryResult]] | None = None,
         credential_store: APIKeyStore | None = None,
-        environment_variables: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
         self._connection = connection
         self._discovery = discovery or VLLMModelDiscovery()
         self._discovery_loader = discovery_loader or discover_vllm_models
         self._store = credential_store or APIKeyStore()
-        environment_variables = environment_variables or {}
-        environment_url = environment_variables.get("VLLM_BASE_URL", os.getenv("VLLM_BASE_URL", "")).strip()
-        environment_key = environment_variables.get("VLLM_API_KEY", os.getenv("VLLM_API_KEY", "")).strip()
+        environment_url = os.getenv("VLLM_BASE_URL", "").strip()
+        environment_key = os.getenv("VLLM_API_KEY", "").strip()
         self._options: list[_EndpointOption] = []
         if environment_url:
             self._options.append(_EndpointOption(environment_url, environment_key, "environment"))
@@ -829,12 +800,10 @@ class VLLMConnectionScreen(Screen[VLLMConnectionSelection | None]):
             self._sync_focus()
             return
         try:
-            activate_vllm_connection(
-                base_url,
-                api_key,
-                persist_key=source == "saved",
-                store=self._store,
-            )
+            if source == "saved" and api_key:
+                self._store.save("VLLM_API_KEY", api_key)
+            elif source == "saved":
+                self._store.delete("VLLM_API_KEY")
         except (InvalidCredentialStoreError, OSError):
             self._error = "Could not save the API key. Check the credential file and try again."
             self._sync_focus()

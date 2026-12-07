@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from tabulaflow._paths import DEFAULT_HOME_DIR
 from tabulaflow.agents.llm import ReasoningLevel, uses_openai_responses
+from tabulaflow.agents.runtime import provider_credentials
 
 APP_CONFIG_PATH = str(DEFAULT_HOME_DIR / "app_config.json")
 LLM_OFF: Literal["off"] = "off"
@@ -173,7 +174,6 @@ class ResolvedLLMConfig:
     automatic_env: str | None = None
     connection_preferences: dict[str, ConnectionPreference] = field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = field(default_factory=dict)
-    environment_variables: dict[str, str] = field(default_factory=dict)
 
     @property
     def requests_per_minute(self) -> LLMRequestsPerMinute:
@@ -201,6 +201,12 @@ class ResolvedLLMConfig:
             raise ValueError("Detected environment settings are only valid for automatic configuration")
 
 
+def has_api_key(provider: str, variable: str) -> bool:
+    """Whether models of a provider have an API key, saved or from the environment."""
+    credentials = provider_credentials().get(provider)
+    return bool(credentials is not None and credentials.api_key) or bool(os.getenv(variable, "").strip())
+
+
 def resolve_llm_config(config: AppConfig) -> ResolvedLLMConfig:
     """Resolve persisted intent into the effective runtime configuration."""
     preferences = config.connection_preferences
@@ -224,9 +230,9 @@ def resolve_llm_config(config: AppConfig) -> ResolvedLLMConfig:
         return resolved(config.llm, config.llm)
     if isinstance(preferences.get("openai"), ChatGPTPreference):
         return resolved(None, OPENAI_DEFAULT_LLM_CONFIG)
-    if os.getenv("OPENAI_API_KEY", "").strip():
+    if has_api_key("openai", "OPENAI_API_KEY"):
         return resolved(None, OPENAI_DEFAULT_LLM_CONFIG, "OPENAI_API_KEY")
-    if os.getenv("ANTHROPIC_API_KEY", "").strip():
+    if has_api_key("anthropic", "ANTHROPIC_API_KEY"):
         return resolved(None, ANTHROPIC_DEFAULT_LLM_CONFIG, "ANTHROPIC_API_KEY")
     return resolved(None, None)
 
