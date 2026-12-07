@@ -65,8 +65,9 @@ def _selection_window(cursor: int, row_count: int, height: int) -> tuple[int, in
 class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
     """Full-screen type-to-filter provider picker.
 
-    The cursor starts on the current provider, else on the first provider whose
-    API key the environment sets. With ``offer_no_model``, a row above the providers dismisses with ``"off"``
+    Rows note a detected API key, else other ways to connect, which the filter
+    also matches. The cursor starts on the current provider, else on the first
+    provider whose API key the environment sets. With ``offer_no_model``, a row above the providers dismisses with ``"off"``
     to use the app without a model.
     """
 
@@ -156,7 +157,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
         self._visible = tuple(
             provider
             for provider in self._providers
-            if query in provider.name.casefold() or query in provider.id.casefold()
+            if query in f"{provider.name} {provider.id} {provider.connect_hint}".casefold()
         )
         self._cursor = 0
         self._refresh()
@@ -190,8 +191,8 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
                 options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
                 options.append("● " if active else "  ", style=ACCENT_BOLD if active else "")
                 options.append(provider.name, style=ACCENT_BOLD if active else "bold" if selected else "")
-                if provider.id in self._detected:
-                    options.append("  key detected", style="dim")
+                if hint := "key detected" if provider.id in self._detected else provider.connect_hint:
+                    options.append(f"  {hint}", style="dim")
                 options.append("\n")
             if show_below:
                 options.append(f"  ↓ {len(self._visible) - end} more", style="dim")
@@ -370,7 +371,9 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
 
     def action_select(self) -> None:
         if self._cursor == self._login_index:
-            self.app.push_screen(ChatGPTLoginScreen(oauth=self._oauth), self._chatgpt_login_completed)
+            self.app.push_screen(
+                ChatGPTLoginScreen(store=self._chatgpt_store, oauth=self._oauth), self._chatgpt_login_completed
+            )
             return
         if self._cursor == self._paste_index:
             self._save_key(self.query_one("#api-key-input", Input).value)
@@ -383,15 +386,8 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self.dismiss(APIKeySelection(option.variable, option.source, self._connection))
 
     def _chatgpt_login_completed(self, account: ChatGPTAccount | None) -> None:
-        if account is None:
-            return
-        try:
-            account = self._chatgpt_store.save(account)
-        except (InvalidCredentialStoreError, OSError):
-            self._error = "Could not save the ChatGPT account."
-            self._sync_focus()
-            return
-        self.dismiss(ChatGPTSelection(account))
+        if account is not None:
+            self.dismiss(ChatGPTSelection(account))
 
     def _sync_focus(self) -> None:
         self._refresh()
@@ -438,9 +434,11 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         login_selected = self._cursor == self._login_index
         login_label = Text()
         login_label.append("❯   " if login_selected else "    ", style=ACCENT_BOLD if login_selected else "")
-        has_chatgpt_accounts = any(option.account is not None for option in self._options)
-        action_label = "Add another ChatGPT account" if has_chatgpt_accounts else "Continue with ChatGPT subscription"
-        login_label.append(action_label, style="bold" if login_selected else "")
+        if any(option.account is not None for option in self._options):
+            login_label.append("Sign in with another ChatGPT account", style="bold" if login_selected else "")
+        else:
+            login_label.append("Sign in with ChatGPT", style="bold" if login_selected else "")
+            login_label.append(" · free or paid plan", style="dim")
         login_widget.update(login_label)
         login_widget.styles.margin = (1 if self._options else 0, 0, 0, 0)
 
@@ -542,7 +540,7 @@ class ProviderConnectionScreen(Screen[ConnectionSelection | None]):
 
 
 class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
-    """Wait for one browser-based ChatGPT authorization transaction."""
+    """Sign in to ChatGPT in the browser and save the account."""
 
     can_focus = True
 
@@ -566,8 +564,9 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
         Binding("enter", "submit", "Submit", show=False, priority=True),
     ]
 
-    def __init__(self, *, oauth: ChatGPTOAuth) -> None:
+    def __init__(self, *, store: ChatGPTAccountStore, oauth: ChatGPTOAuth) -> None:
         super().__init__()
+        self._store = store
         self._oauth = oauth
         self._session: ChatGPTLoginSession | None = None
         self._authorization_url = ""
@@ -576,7 +575,7 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="oauth-body"):
-            yield Static(Text("Continue with ChatGPT subscription", style="bold"), id="oauth-title")
+            yield Static(Text("Sign in with ChatGPT", style="bold"), id="oauth-title")
             yield Static(id="oauth-status")
             yield Static(id="oauth-url")
             yield Static(id="oauth-copy-hint")
@@ -604,17 +603,22 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
         try:
             session = await self._oauth.start(on_authorization_url=self._set_authorization_url)
             self._session = session
-            account = await session.wait()
-        except ChatGPTError as error:
-            self._waiting = False
-            self._error = str(error)
-            self._refresh()
+            account = self._store.save(await session.wait())
+        except (ChatGPTError, InvalidCredentialStoreError) as error:
+            self._fail(str(error))
+        except OSError:
+            self._fail("Could not save the ChatGPT account.")
         else:
             self.dismiss(account)
         finally:
             if session is not None:
                 await session.close()
             self._session = None
+
+    def _fail(self, error: str) -> None:
+        self._waiting = False
+        self._error = error
+        self._refresh()
 
     def _set_authorization_url(self, url: str) -> None:
         self._authorization_url = url

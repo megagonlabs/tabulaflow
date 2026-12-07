@@ -58,6 +58,8 @@ class ProviderSpec:
     default_connection: str | None = None
     default_base_url: str = ""
     credential_help: str = ""
+    connect_hint: str = ""
+    """Ways to connect beyond an API key, shown in the provider picker."""
 
 
 PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
@@ -69,6 +71,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         recommended_main_models=("openai:gpt-5.6-sol",),
         recommended_subagent_models=("openai:gpt-6-sol", "openai:gpt-5.6-luna"),
         credential_help="Create an API key at https://platform.openai.com/api-keys and paste it below.",
+        connect_hint="ChatGPT sign-in or API key",
     ),
     ProviderSpec("anthropic", "Anthropic", ("anthropic",), ("ANTHROPIC_API_KEY",)),
     ProviderSpec("google", "Google Gemini", ("google",), ("GOOGLE_API_KEY", "GEMINI_API_KEY")),
@@ -130,6 +133,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         ),
         default_connection=KIMI_CODE_CHINA_BASE_URL,
         default_base_url=MOONSHOTAI_DEFAULT_BASE_URL,
+        connect_hint="subscription or API key",
     ),
     ProviderSpec("fireworks", "Fireworks AI", ("fireworks-ai",), ("FIREWORKS_API_KEY",)),
     ProviderSpec("together", "Together AI", ("togetherai",), ("TOGETHER_API_KEY",)),

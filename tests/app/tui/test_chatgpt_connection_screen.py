@@ -90,9 +90,7 @@ async def _select(screen: APIKeyScreen) -> ConnectionSelection | None:
     return selected[0]
 
 
-async def test_continue_with_chatgpt_subscription_saves_account(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_sign_in_with_chatgpt_saves_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     store = APIKeyStore(tmp_path / "credentials.json")
     screen = APIKeyScreen(
@@ -127,9 +125,10 @@ async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path, monkeypa
     async with TestApp().run_test() as pilot:
         await pilot.pause()
         options = str(screen.query_one("#api-key-options", Static).render())
-        assert "Add another ChatGPT account" in str(screen.query_one("#chatgpt-login-label", Static).render())
+        login_label = str(screen.query_one("#chatgpt-login-label", Static).render())
 
     assert options == "❯ ● ChatGPT subscription · user@example.com"
+    assert login_label == "    Sign in with another ChatGPT account"
     assert screen._cursor == 0
 
 
@@ -237,8 +236,10 @@ async def test_chatgpt_model_picker_keeps_saved_models_when_discovery_fails(tmp_
         assert "ChatGPT subscription · sign-in expired — sign in again" in options()
 
 
-def _login_screen(session: _LoginSession, monkeypatch: pytest.MonkeyPatch) -> tuple[ChatGPTLoginScreen, asyncio.Event]:
-    screen = ChatGPTLoginScreen(oauth=_OAuth(session))
+def _login_screen(
+    session: _LoginSession, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[ChatGPTLoginScreen, asyncio.Event]:
+    screen = ChatGPTLoginScreen(store=ChatGPTAccountStore(tmp_path / "credentials.json"), oauth=_OAuth(session))
     url_ready = asyncio.Event()
     original_set_url = screen._set_authorization_url
 
@@ -256,11 +257,11 @@ async def _wait_for_layout(screen: ChatGPTLoginScreen) -> None:
     await asyncio.wait_for(layout_refreshed.wait(), timeout=2)
 
 
-async def test_login_screen_accepts_full_redirect_url(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_login_screen_accepts_full_redirect_url(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     account = _account()
     session = _LoginSession(account)
     session.release.clear()
-    screen, url_ready = _login_screen(session, monkeypatch)
+    screen, url_ready = _login_screen(session, monkeypatch, tmp_path)
     selected: list[ChatGPTAccount | None] = []
     selection_made = asyncio.Event()
 
@@ -285,10 +286,12 @@ async def test_login_screen_accepts_full_redirect_url(monkeypatch: pytest.Monkey
     assert selected == [account]
 
 
-async def test_login_screen_authorization_url_supports_native_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_login_screen_authorization_url_supports_native_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     session = _LoginSession(_account())
     session.release.clear()
-    screen, url_ready = _login_screen(session, monkeypatch)
+    screen, url_ready = _login_screen(session, monkeypatch, tmp_path)
 
     class TestApp(App[None]):
         def on_mount(self) -> None:
@@ -318,10 +321,12 @@ async def test_login_screen_authorization_url_supports_native_copy(monkeypatch: 
         assert screen.query_one("#oauth-manual-input", Input).styles.margin.left == 0
 
 
-async def test_login_screen_rejects_invalid_redirect_without_closing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_login_screen_rejects_invalid_redirect_without_closing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     session = _LoginSession(_account())
     session.release.clear()
-    screen, url_ready = _login_screen(session, monkeypatch)
+    screen, url_ready = _login_screen(session, monkeypatch, tmp_path)
     error_rendered = asyncio.Event()
     original_refresh = screen._refresh
 
@@ -353,8 +358,10 @@ async def test_login_screen_rejects_invalid_redirect_without_closing(monkeypatch
         assert "invalid redirect" in str(screen.query_one("#oauth-status", Static).render())
 
 
-async def test_login_screen_shows_oauth_start_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    screen = ChatGPTLoginScreen(oauth=_OAuth(error=ChatGPTError("start failed")))
+async def test_login_screen_shows_oauth_start_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    screen = ChatGPTLoginScreen(
+        store=ChatGPTAccountStore(tmp_path / "credentials.json"), oauth=_OAuth(error=ChatGPTError("start failed"))
+    )
     error_rendered = asyncio.Event()
     original_refresh = screen._refresh
 
@@ -377,10 +384,10 @@ async def test_login_screen_shows_oauth_start_failure(monkeypatch: pytest.Monkey
         assert "start failed" in str(screen.query_one("#oauth-status", Static).render())
 
 
-async def test_login_screen_wraps_redirect_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_login_screen_wraps_redirect_instructions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     session = _LoginSession(_account())
     session.release.clear()
-    screen, url_ready = _login_screen(session, monkeypatch)
+    screen, url_ready = _login_screen(session, monkeypatch, tmp_path)
 
     class TestApp(App[None]):
         def on_mount(self) -> None:
