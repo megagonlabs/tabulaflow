@@ -216,7 +216,7 @@ async def _cmd_help(args: list[str], session: AppSession) -> CommandResult:
 
 async def _cmd_exit(args: list[str], session: AppSession) -> CommandResult:
     # Disconnect happens in the TUI's exit path so all quit triggers
-    # (slash command, idle Ctrl+C / Ctrl+D double-press, …) share one
+    # (slash command, idle Ctrl+D double-press, …) share one
     # cleanup site.  See ``TabulaflowApp._request_exit``.
     return CommandResult(action="quit")
 

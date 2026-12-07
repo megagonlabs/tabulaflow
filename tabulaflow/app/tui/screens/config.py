@@ -120,7 +120,7 @@ class ModelPickerScreen(Screen[str | None]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Back", show=False, priority=True),
+        Binding("escape,ctrl+c", "cancel", "Back", show=False, priority=True),
         Binding("up", "move(-1)", "Previous", show=False, priority=True),
         Binding("down", "move(1)", "Next", show=False, priority=True),
         Binding("enter", "select", "Select", show=False, priority=True),
@@ -584,7 +584,7 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close", "Back", show=False),
+        Binding("escape,ctrl+c", "close", "Back", show=False),
         Binding("up", "move(-1)", "Previous", show=False),
         Binding("down", "move(1)", "Next", show=False),
         Binding("left", "change(-1)", "Previous value", show=False),

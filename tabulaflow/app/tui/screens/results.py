@@ -124,7 +124,7 @@ class DataBrowserScreen(Screen[None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close_browser", "Back", show=True),
+        Binding("escape,ctrl+c", "close_browser", "Back", show=True),
         Binding("enter", "open_cell", "Inspect cell", priority=True),
         Binding("[", "prev_page", "Prev page", show=True),
         Binding("]", "next_page", "Next page", show=True),
@@ -534,7 +534,7 @@ class CellBrowserScreen(Screen[None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close_browser", "Back", show=True),
+        Binding("escape,ctrl+c", "close_browser", "Back", show=True),
     ]
 
     # Skip syntax highlighting above this many rendered chars — Pygments'
@@ -733,7 +733,7 @@ class QueryBrowserScreen(Screen[None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close_browser", "Back", show=True),
+        Binding("escape,ctrl+c", "close_browser", "Back", show=True),
     ]
 
     # Languages supported by Textual's TextArea.
@@ -813,7 +813,7 @@ class ChartBrowserScreen(Screen[None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close_browser", "Back", show=True),
+        Binding("escape,ctrl+c", "close_browser", "Back", show=True),
     ]
 
     def __init__(self, *, title: str, df: "pd.DataFrame", vegalite_spec: dict[str, object]) -> None:

@@ -1353,7 +1353,7 @@ async def test_ctrl_c_only_interrupts_or_explains_how_to_quit(monkeypatch: pytes
         assert exits == [True]
 
 
-async def test_ctrl_d_preserves_active_work(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ctrl_d_edits_draft_and_preserves_active_work(monkeypatch: pytest.MonkeyPatch) -> None:
     app = _app(None)
     exits: list[bool] = []
     _stub_app_startup(app, monkeypatch)
@@ -1365,9 +1365,10 @@ async def test_ctrl_d_preserves_active_work(monkeypatch: pytest.MonkeyPatch) -> 
 
         input_bar = app.query_one("#input-bar", HistoryInput)
         input_bar.value = "unfinished draft"
-        await pilot.press("ctrl+d")
+        input_bar.cursor_position = 0
+        await pilot.press("ctrl+d", "ctrl+d")
 
-        assert input_bar.value == "unfinished draft"
+        assert input_bar.value == "finished draft"
         assert exits == []
 
         input_bar.clear()
@@ -1384,6 +1385,45 @@ async def test_ctrl_d_preserves_active_work(monkeypatch: pytest.MonkeyPatch) -> 
         await pilot.press("ctrl+d")
 
         assert exits == []
+
+
+async def test_ctrl_c_backs_out_of_screens_and_quit_stays_on_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tabulaflow.app.tui.screens.config import ConfigScreen
+
+    app = _app(None)
+    exits: list[bool] = []
+    _stub_app_startup(app, monkeypatch)
+    monkeypatch.setattr(app, "_request_exit", lambda: exits.append(True))
+
+    async with app.run_test() as pilot:
+        for _ in range(3):
+            await pilot.pause()
+
+        input_bar = app.query_one("#input-bar", HistoryInput)
+        input_bar.value = "draft"
+        await app.push_screen(ConfigScreen(app._llm_config))
+        await pilot.press("ctrl+d", "ctrl+d", "ctrl+q")
+
+        assert isinstance(app.screen, ConfigScreen)
+        assert exits == []
+
+        await pilot.press("ctrl+c")
+
+        assert app.screen is app.default_screen
+        assert input_bar.value == "draft"
+
+
+async def test_builtin_quit_runs_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(None)
+    exits: list[bool] = []
+    _stub_app_startup(app, monkeypatch)
+    monkeypatch.setattr(app, "_request_exit", lambda: exits.append(True))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.action_quit()
+
+        assert exits == [True]
 
 
 async def test_config_selection_persists_and_starts_one_activation(monkeypatch: pytest.MonkeyPatch) -> None:
