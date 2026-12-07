@@ -1,15 +1,15 @@
-"""Provider selection and API-key screens for model configuration."""
+"""Provider selection and connection screens for model configuration."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from rich.text import Text
 from textual import events
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import Screen
@@ -17,6 +17,7 @@ from textual.widgets import Input, Static
 
 from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import (
+    LLM_OFF,
     APIKeyPreference,
     ChatGPTPreference,
     ConnectionPreference,
@@ -41,6 +42,7 @@ from tabulaflow.app.providers import (
     PROVIDER_SPECS,
     ProviderConnectionSpec,
     ProviderSpec,
+    resolve_provider_connection,
 )
 from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
@@ -59,8 +61,12 @@ def _selection_window(cursor: int, row_count: int, height: int) -> tuple[int, in
     return start, end, start > 0 and available > 1, end < row_count and available > 2
 
 
-class ProviderPickerScreen(Screen[ProviderSpec | None]):
-    """Full-screen type-to-filter provider picker."""
+class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
+    """Full-screen type-to-filter provider picker.
+
+    With ``offer_no_model``, a row above the providers dismisses with ``"off"``
+    to use the app without a model.
+    """
 
     can_focus = True
 
@@ -69,6 +75,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
     ProviderPickerScreen #provider-picker { height: 1fr; padding: 1 3; }
     ProviderPickerScreen #provider-picker-title { height: auto; }
     ProviderPickerScreen #provider-picker-filter { height: 1; margin-bottom: 1; }
+    ProviderPickerScreen #no-model { height: 1; }
     ProviderPickerScreen #provider-options { height: 1fr; padding: 0 0 1 0; }
     ProviderPickerScreen #provider-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
@@ -81,9 +88,10 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
         Binding("backspace", "erase_filter", "Edit filter", show=False, priority=True),
     ]
 
-    def __init__(self, current: str) -> None:
+    def __init__(self, current: str, *, offer_no_model: bool = False) -> None:
         super().__init__()
         self._current = current
+        self._offer_no_model = offer_no_model
         self._providers = tuple(sorted(PROVIDER_SPECS, key=lambda provider: provider.id != current))
         self._visible = self._providers
         self._cursor = next(
@@ -94,8 +102,11 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="provider-picker"):
-            yield Static(Text("Choose provider", style="bold"), id="provider-picker-title")
+            title = "Connect a model" if self._offer_no_model else "Choose provider"
+            yield Static(Text(title, style="bold"), id="provider-picker-title")
             yield Static(id="provider-picker-filter")
+            if self._offer_no_model:
+                yield Static(id="no-model")
             yield Static(id="provider-options")
         yield Static(id="provider-picker-hint")
 
@@ -114,13 +125,19 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
         event.stop()
         event.prevent_default()
 
+    @property
+    def _shows_no_model(self) -> bool:
+        return self._offer_no_model and not self._filter
+
     def action_move(self, delta: int) -> None:
-        if self._visible:
-            self._cursor = max(0, min(len(self._visible) - 1, self._cursor + delta))
-            self._refresh()
+        first = -1 if self._shows_no_model else 0
+        self._cursor = max(first, min(len(self._visible) - 1, self._cursor + delta))
+        self._refresh()
 
     def action_select(self) -> None:
-        if self._visible:
+        if self._cursor < 0:
+            self.dismiss(LLM_OFF)
+        elif self._visible:
             self.dismiss(self._visible[self._cursor])
 
     def action_erase_filter(self) -> None:
@@ -143,6 +160,15 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
 
     def _refresh(self) -> None:
         self.query_one("#provider-picker-filter", Static).update(filter_line(self._filter))
+
+        if self._offer_no_model:
+            no_model = Text(overflow="ellipsis", no_wrap=True)
+            if self._shows_no_model:
+                selected = self._cursor < 0
+                no_model.append("❯   " if selected else "    ", style=ACCENT_BOLD if selected else "")
+                no_model.append("Explore data without a model", style="bold" if selected else "")
+                no_model.append(" · connect later in /config", style="dim")
+            self.query_one("#no-model", Static).update(no_model)
 
         options_widget = self.query_one("#provider-options", Static)
         options = Text(overflow="ellipsis", no_wrap=True)
@@ -167,8 +193,9 @@ class ProviderPickerScreen(Screen[ProviderSpec | None]):
         else:
             options.append("  No matching providers", style="dim")
         options_widget.update(options)
+        back = " Skip    " if self._offer_no_model else " Back    "
         self.query_one("#provider-picker-hint", Static).update(
-            Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (" Select", "dim"))
+            Text.assemble(("Esc", KEY_HINT), (back, "dim"), ("Enter", KEY_HINT), (" Select", "dim"))
         )
 
 
@@ -862,3 +889,86 @@ class VLLMConnectionScreen(Screen[VLLMConnectionSelection | None]):
         self.query_one("#connection-hint", Static).update(
             Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"), ("Enter", KEY_HINT), (" Connect", "dim"))
         )
+
+
+@dataclass(frozen=True)
+class ProviderConnection:
+    """Connection settings after connecting one provider."""
+
+    connection_preferences: dict[str, ConnectionPreference]
+    endpoint_connections: dict[str, EndpointConnection]
+    models: tuple[str, ...] | None = None
+    """Models served by a connected vLLM endpoint."""
+
+
+async def connect_provider(
+    app: App[Any],
+    provider: ProviderSpec,
+    connection_preferences: Mapping[str, ConnectionPreference],
+    endpoint_connections: Mapping[str, EndpointConnection],
+    *,
+    credential_store: APIKeyStore,
+    vllm_discovery: VLLMModelDiscovery,
+    chatgpt_oauth: ChatGPTOAuth,
+) -> ProviderConnection | None:
+    """Show the screens that connect one provider; must run in a worker.
+
+    Returns:
+        The updated connection settings, or None when the user backs out.
+    """
+    preferences = dict(connection_preferences)
+    endpoints = dict(endpoint_connections)
+    if provider.id == "vllm":
+        endpoint = await app.push_screen_wait(
+            VLLMConnectionScreen(
+                connection=endpoints.get("vllm"),
+                discovery=vllm_discovery,
+                credential_store=credential_store,
+            )
+        )
+        if endpoint is None:
+            return None
+        if endpoint.source == "saved":
+            endpoints["vllm"] = EndpointConnection(base_url=endpoint.base_url, source="saved")
+            if endpoint.api_key:
+                preferences["vllm"] = APIKeyPreference(source="saved", variable="VLLM_API_KEY")
+            else:
+                preferences.pop("vllm", None)
+        else:
+            preferences["vllm"] = APIKeyPreference(source="environment", variable="VLLM_API_KEY")
+            if (existing := endpoints.get("vllm")) is not None:
+                endpoints["vllm"] = EndpointConnection(base_url=existing.base_url, source="environment")
+        return ProviderConnection(preferences, endpoints, endpoint.models)
+    if not provider.api_key_vars:
+        return ProviderConnection(preferences, endpoints)
+
+    def credentials(connection: ProviderConnectionSpec | None) -> APIKeyScreen:
+        return APIKeyScreen(
+            provider,
+            credential_store=credential_store,
+            preferred_connection=preferences.get(provider.id),
+            connection=connection,
+            chatgpt_oauth=chatgpt_oauth,
+        )
+
+    selected = await app.push_screen_wait(
+        ProviderConnectionScreen(
+            provider,
+            resolve_provider_connection(provider, endpoints, use_default=False),
+            credentials,
+        )
+        if provider.connections
+        else credentials(None)
+    )
+    if selected is None:
+        return None
+    if isinstance(selected, ChatGPTSelection):
+        preferences["openai"] = ChatGPTPreference(source="chatgpt", credential_id=selected.account.id)
+    else:
+        if selected.connection is not None:
+            endpoints[provider.id] = EndpointConnection(base_url=selected.connection.base_url, source="saved")
+        if selected.source == "saved":
+            preferences[provider.id] = APIKeyPreference(source="saved", variable=selected.variable)
+        else:
+            preferences.pop(provider.id, None)
+    return ProviderConnection(preferences, endpoints)

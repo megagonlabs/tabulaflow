@@ -12,11 +12,19 @@ from textual.style import Style
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from tabulaflow.app.config import EndpointConnection, APIKeyPreference, LLMConfig, LLMRoleConfig, ResolvedLLMConfig
+from tabulaflow.app.config import (
+    LLM_OFF,
+    OPENAI_DEFAULT_LLM_CONFIG,
+    APIKeyPreference,
+    EndpointConnection,
+    LLMConfig,
+    LLMRoleConfig,
+    ResolvedLLMConfig,
+)
 from tabulaflow.app.credentials import APIKeyStore
 from tabulaflow.app.model_catalog import VLLMDiscoveryResult, VLLMModelDiscovery
 from tabulaflow.app.providers import provider_spec
-from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen
+from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen, connect_first_model
 from tabulaflow.app.tui.screens.providers import (
     APIKeySelection,
     APIKeyScreen,
@@ -1468,3 +1476,107 @@ async def test_selected_model_row_keeps_the_connection_label_plain() -> None:
     assert model_style.color.triplet == ACCENT_RGB
     assert label_style is not None and label_style.color is not None
     assert (label_style.color.is_default, label_style.bold, label_style.dim) == (True, False, True)
+
+
+class _FirstModelApp(App[None]):
+    def __init__(self, credential_store: APIKeyStore) -> None:
+        super().__init__()
+        self.credential_store = credential_store
+        self.done = asyncio.Event()
+        self.result: ResolvedLLMConfig | None = None
+
+    def on_mount(self) -> None:
+        self.run_worker(self._connect())
+
+    async def _connect(self) -> None:
+        self.result = await connect_first_model(
+            self,
+            ResolvedLLMConfig(None, None),
+            vllm_discovery=_VLLMDiscovery(),
+            credential_store=self.credential_store,
+        )
+        self.done.set()
+
+
+async def test_first_model_picker_offers_exploring_without_a_model(tmp_path: Path) -> None:
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ProviderPickerScreen)
+        assert _text(picker, "#provider-picker-title") == "Connect a model"
+        assert _text(picker, "#no-model") == "    Explore data without a model · connect later in /config"
+        assert _text(picker, "#provider-options").splitlines()[0] == "❯   OpenAI"
+        assert "Esc Skip" in _text(picker, "#provider-picker-hint")
+
+        await pilot.press(*"open")
+        assert _text(picker, "#no-model") == ""
+        await pilot.press(*["backspace"] * 4, "up")
+        assert _text(picker, "#no-model").startswith("❯   Explore data without a model")
+
+        await pilot.press("enter")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    assert app.result == ResolvedLLMConfig(LLM_OFF, None)
+
+
+async def test_skipping_first_model_picker_returns_nothing(tmp_path: Path) -> None:
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
+        await pilot.press("escape")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    assert app.result is None
+
+
+async def test_first_model_uses_recommended_models_after_connecting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        auth = app.screen
+        assert isinstance(auth, APIKeyScreen)
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
+
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "❯ ● Use environment OPENAI_API_KEY" in _text(app.screen, "#api-key-options")
+        await pilot.press("enter")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    assert app.result == ResolvedLLMConfig(OPENAI_DEFAULT_LLM_CONFIG, OPENAI_DEFAULT_LLM_CONFIG)
+
+
+async def test_first_model_without_recommendations_uses_picked_model_for_both_roles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-groq-test")
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press(*"groq", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, APIKeyScreen)
+        await pilot.press("enter")
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _text(picker, "#model-picker-title") == "Choose main model · Groq"
+
+        await pilot.press(*"groq:llama-5-70b", "enter")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    model = LLMRoleConfig(model="groq:llama-5-70b")
+    config = LLMConfig(main=model, subagent=model)
+    assert app.result == ResolvedLLMConfig(config, config)

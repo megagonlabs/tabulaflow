@@ -32,6 +32,7 @@ from tabulaflow.app.tui.commands import (
     redact_command_credentials,
 )
 from tabulaflow.app.config import (
+    LLM_OFF,
     LLMConfig,
     LLMRoleConfig,
     ResolvedLLMConfig,
@@ -815,10 +816,11 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         url = self._browser_pane.url if self._browser_pane is not None else None
         if self._llm_config.config is not None:
-            main = self._llm_config.config.main
-            model_status_label = model_label(main.model)
-        else:
+            model_status_label = model_label(self._llm_config.config.main.model)
+        elif self._llm_config.selection == LLM_OFF:
             model_status_label = "LLM off"
+        else:
+            model_status_label = "No model"
         model_status.update(Text(f"{model_status_label} · {_compact_project_dir(self._project_dir)}", style="dim"))
         url_status.update(Text(f"View in browser: {url}" if url else "", style="dim"))
 
@@ -855,13 +857,16 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         if config is None:
             session.activate_llm_config(None)
-            if vllm_status is not None:
-                status = vllm_status
-            elif selection.selection is None:
-                status = "✓ LLM off · Choose models in /config."
-            else:
-                status = "✓ LLM off · /connect and the data explorer remain available."
-            await self._publish_initialization_status(Text(status, style="dim"))
+            if selection.selection is None:
+                await self._remove_initialization_spinner()
+                skip_status = vllm_status or "No model connected · Run /config to connect one."
+                self.run_worker(
+                    self._connect_first_model(selection, skip_status=skip_status), exclusive=True, group="first-model"
+                )
+                return
+            await self._publish_initialization_status(
+                Text("LLM off · /connect and the data explorer remain available.", style="dim")
+            )
             return
         await self._show_initialization_spinner("Initializing agent...")
         try:
@@ -871,6 +876,19 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             await self._finish_llm_activation(selection, result=error)
             return
         await self._finish_llm_activation(selection, result=keys)
+
+    async def _connect_first_model(self, current: ResolvedLLMConfig, *, skip_status: str | None = None) -> None:
+        from tabulaflow.app.tui.screens.config import connect_first_model
+
+        selection = await connect_first_model(
+            self,
+            current,
+            catalog_loader=self._model_catalog.get,
+            vllm_discovery=self._vllm_discovery,
+        )
+        if selection is None and skip_status is not None:
+            await self._publish_initialization_status(Text(skip_status, style="dim"))
+        self._apply_llm_selection(selection)
 
     async def _resolve_automatic_vllm(self, selection: ResolvedLLMConfig) -> tuple[ResolvedLLMConfig, str | None]:
         if selection.selection is not None or selection.config is not None or not self._vllm_discovery.base_url:
@@ -900,9 +918,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
     def _vllm_discovery_status(self, result: VLLMDiscoveryResult) -> str:
         endpoint = self._vllm_discovery.endpoint_label or "configured endpoint"
         if result.error:
-            return f"✓ LLM off · vLLM discovery failed at {endpoint}: {result.error}. Retry in /config."
+            return f"No model connected · vLLM discovery failed at {endpoint}: {result.error}. Retry in /config."
         count = len(result.models)
-        return f"✓ LLM off · {count} vLLM models discovered at {endpoint}. Choose models in /config."
+        return f"No model connected · {count} vLLM models discovered at {endpoint}. Choose one in /config."
 
     async def _show_initialization_spinner(self, label: str) -> None:
         if self._initialization_spinner is not None:
@@ -1274,13 +1292,16 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         if result.action == "open_config":
             from tabulaflow.app.tui.screens.config import ConfigScreen
 
+            if self._llm_config.selection is None and self._llm_config.config is None:
+                self.run_worker(self._connect_first_model(self._llm_config), exclusive=True, group="first-model")
+                return
             self.push_screen(
                 ConfigScreen(
                     self._llm_config,
                     catalog_loader=self._model_catalog.get,
                     vllm_discovery=self._vllm_discovery,
                 ),
-                self._on_config_closed,
+                self._apply_llm_selection,
             )
             return
 
@@ -1359,7 +1380,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         input_bar.disabled = False
         input_bar.focus()
 
-    def _on_config_closed(self, selection: ResolvedLLMConfig | None) -> None:
+    def _apply_llm_selection(self, selection: ResolvedLLMConfig | None) -> None:
         self.call_after_refresh(self.query_one("#input-bar", HistoryInput).focus)
         if selection is None:
             return

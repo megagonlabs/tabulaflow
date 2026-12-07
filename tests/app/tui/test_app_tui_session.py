@@ -602,15 +602,17 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
 
 
 @pytest.mark.parametrize(
-    ("llm_enabled", "session_ready", "expected"),
+    ("llm_enabled", "inferred", "session_ready", "expected"),
     [
-        (True, True, "claude-opus-4-8 · "),
-        (True, False, "claude-opus-4-8 · "),
-        (False, False, "LLM off · "),
+        (True, False, True, "claude-opus-4-8 · "),
+        (True, False, False, "claude-opus-4-8 · "),
+        (False, False, False, "LLM off · "),
+        (False, True, False, "No model · "),
     ],
 )
 def test_bottom_status_uses_selected_startup_profile(
     llm_enabled: bool,
+    inferred: bool,
     session_ready: bool,
     expected: str,
     tmp_path: Path,
@@ -625,7 +627,7 @@ def test_bottom_status_uses_selected_startup_profile(
         if llm_enabled
         else None
     )
-    app = _app(config, project_dir=tmp_path)
+    app = _app_for_selection(_selection(config, inferred=inferred), project_dir=tmp_path)
     if session_ready:
         app._session = _session(llm_config=config, tmp_path=tmp_path)
     model_status = _StatusCapture()
@@ -879,7 +881,7 @@ async def test_starting_llm_off_reports_available_tools(
             await pilot.pause()
         assert len(app.query(SpinnerWidget)) == 0
         messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == ["✓ LLM off · /connect and the data explorer remain available."]
+        assert messages == ["LLM off · /connect and the data explorer remain available."]
         app._llm_activation_error = "old failure"
         app._llm_activation_in_progress = True
 
@@ -892,8 +894,8 @@ async def test_starting_llm_off_reports_available_tools(
         assert not app.query_one("#input-bar", HistoryInput).disabled
         messages = [str(message.render()) for message in app.query(SystemMessage)]
         assert messages == [
-            "✓ LLM off · /connect and the data explorer remain available.",
-            "✓ LLM off · /connect and the data explorer remain available.",
+            "LLM off · /connect and the data explorer remain available.",
+            "LLM off · /connect and the data explorer remain available.",
         ]
 
 
@@ -918,23 +920,142 @@ async def test_startup_paints_banner_before_starting_initialization(
         assert started == [True]
 
 
-async def test_unconfigured_prompts_model_selection(
+async def test_unconfigured_startup_skipping_model_connection_reports_no_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _app_for_selection(_selection(None, inferred=True))
+    prompted: list[ResolvedLLMConfig] = []
 
     async def fake_ensure_session() -> object:
-        return _InactiveSession()
+        app._session = _InactiveSession()  # type: ignore[assignment]
+        return app._session
+
+    async def skip(_app: object, current: ResolvedLLMConfig, **_kwargs: object) -> None:
+        prompted.append(current)
 
     _stub_app_startup(app, monkeypatch)
     monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_first_model", skip)
 
     async with app.run_test() as pilot:
-        for _ in range(3):
-            await pilot.pause()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
+        assert prompted == [_selection(None, inferred=True)]
         messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == ["✓ LLM off · Choose models in /config."]
+        assert messages == ["No model connected · Run /config to connect one."]
+        assert len(app.query(SpinnerWidget)) == 0
+
+
+async def test_unconfigured_startup_applies_connected_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _app_for_selection(_selection(None, inferred=True))
+    config = _llm_config(model="openai:gpt-5.6-sol", subagent_model="openai:gpt-5.6-luna")
+    connected = ResolvedLLMConfig(config, config)
+    updates: list[dict[str, object]] = []
+    activated: list[LLMConfig | None] = []
+
+    class FakeSession(_InactiveSession):
+        def activate_llm_config(self, llm_config: LLMConfig | None) -> tuple[None, None]:
+            activated.append(llm_config)
+            return None, None
+
+    async def fake_ensure_session() -> object:
+        app._session = FakeSession()  # type: ignore[assignment]
+        return app._session
+
+    async def connect(_app: object, _current: ResolvedLLMConfig, **_kwargs: object) -> ResolvedLLMConfig:
+        return connected
+
+    _stub_app_startup(app, monkeypatch)
+    monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
+    monkeypatch.setattr(tui, "update_app_config", lambda **prefs: updates.append(prefs))
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_first_model", connect)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert updates == [{"llm": config, "connection_preferences": {}, "endpoint_connections": {}}]
+        assert activated == [None, config]
+        assert app._llm_config == connected
+        messages = [str(message.render()) for message in app.query(SystemMessage)]
+        assert len(messages) == 1
+        assert messages[0].startswith("✓ Main: gpt-5.6-sol")
+
+
+async def test_unconfigured_startup_can_choose_no_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _app_for_selection(_selection(None, inferred=True))
+    updates: list[dict[str, object]] = []
+
+    async def fake_ensure_session() -> object:
+        app._session = _InactiveSession()  # type: ignore[assignment]
+        return app._session
+
+    async def choose_no_model(_app: object, _current: ResolvedLLMConfig, **_kwargs: object) -> ResolvedLLMConfig:
+        return ResolvedLLMConfig(LLM_OFF, None)
+
+    _stub_app_startup(app, monkeypatch)
+    monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
+    monkeypatch.setattr(tui, "update_app_config", lambda **prefs: updates.append(prefs))
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_first_model", choose_no_model)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert updates == [{"llm": LLM_OFF, "connection_preferences": {}, "endpoint_connections": {}}]
+        messages = [str(message.render()) for message in app.query(SystemMessage)]
+        assert messages == ["LLM off · /connect and the data explorer remain available."]
+
+
+@pytest.mark.parametrize(("inferred", "opens_connection"), [(True, True), (False, False)])
+async def test_config_command_connects_a_model_until_one_is_chosen(
+    monkeypatch: pytest.MonkeyPatch,
+    inferred: bool,
+    opens_connection: bool,
+) -> None:
+    from tabulaflow.app.tui.screens.config import ConfigScreen
+
+    app = _app_for_selection(_selection(None, inferred=inferred))
+    prompted: list[ResolvedLLMConfig] = []
+
+    async def fake_ensure_session() -> object:
+        app._session = _InactiveSession()  # type: ignore[assignment]
+        return app._session
+
+    async def skip(_app: object, current: ResolvedLLMConfig, **_kwargs: object) -> None:
+        prompted.append(current)
+
+    _stub_app_startup(app, monkeypatch)
+    monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_first_model", skip)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        prompted.clear()
+        chat_log = app.query_one(ChatLog)
+        messages_before = len(app.query(SystemMessage))
+
+        await app._show_command_result(
+            CommandResult(action="open_config"),
+            cast(AppSession, app._session),
+            chat_log,
+        )
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert prompted == ([app._llm_config] if opens_connection else [])
+        assert isinstance(app.screen, ConfigScreen) is not opens_connection
+        assert len(app.query(SystemMessage)) == messages_before
 
 
 async def test_unconfigured_single_vllm_model_is_selected_automatically(
@@ -981,41 +1102,50 @@ async def test_unconfigured_single_vllm_model_is_selected_automatically(
     [
         (
             VLLMDiscoveryResult(models=("vllm:main", "vllm:fast")),
-            "✓ LLM off · 2 vLLM models discovered at localhost:8000/v1. Choose models in /config.",
+            "No model connected · 2 vLLM models discovered at localhost:8000/v1. Choose one in /config.",
         ),
         (
             VLLMDiscoveryResult(error="authentication failed — check VLLM_API_KEY"),
-            "✓ LLM off · vLLM discovery failed at localhost:8000/v1: authentication failed — check "
+            "No model connected · vLLM discovery failed at localhost:8000/v1: authentication failed — check "
             "VLLM_API_KEY. Retry in /config.",
         ),
         (
             VLLMDiscoveryResult(error="no valid vLLM models API found — check VLLM_BASE_URL"),
-            "✓ LLM off · vLLM discovery failed at localhost:8000/v1: no valid vLLM models API found — "
+            "No model connected · vLLM discovery failed at localhost:8000/v1: no valid vLLM models API found — "
             "check VLLM_BASE_URL. Retry in /config.",
         ),
     ],
 )
-async def test_unconfigured_vllm_without_one_model_stays_off(
+async def test_unconfigured_vllm_without_one_model_offers_connection_then_reports_discovery(
     monkeypatch: pytest.MonkeyPatch,
     result: VLLMDiscoveryResult,
     expected: str,
 ) -> None:
     app = _app_for_selection(_selection(None, inferred=True))
     app._vllm_discovery = VLLMModelDiscovery(base_url="http://localhost:8000/v1")  # noqa: SLF001
+    prompted: list[ResolvedLLMConfig] = []
 
     async def warm_vllm() -> VLLMDiscoveryResult:
         return result
 
     async def fake_ensure_session() -> object:
-        return _InactiveSession()
+        app._session = _InactiveSession()  # type: ignore[assignment]
+        return app._session
+
+    async def skip(_app: object, current: ResolvedLLMConfig, **_kwargs: object) -> None:
+        prompted.append(current)
 
     _stub_app_startup(app, monkeypatch)
     monkeypatch.setattr(app._vllm_discovery, "warm", warm_vllm)  # noqa: SLF001
     monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_first_model", skip)
 
     async with app.run_test() as pilot:
-        for _ in range(3):
-            await pilot.pause()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(prompted) == 1
 
         messages = [str(message.render()) for message in app.query(SystemMessage)]
         assert messages == [expected]
@@ -1447,7 +1577,7 @@ async def test_config_selection_persists_and_starts_one_activation(monkeypatch: 
         config = _llm_config(label="Selected")
 
         selection = ResolvedLLMConfig(config, config)
-        app._on_config_closed(selection)
+        app._apply_llm_selection(selection)
         await pilot.pause()
 
         assert session.selected_llm_config == config
@@ -1473,7 +1603,7 @@ async def test_closing_config_restores_input_focus(monkeypatch: pytest.MonkeyPat
         await pilot.pause()
         assert explorer_button.has_focus
 
-        app._on_config_closed(None)
+        app._apply_llm_selection(None)
         await pilot.pause()
 
         assert app.query_one("#input-bar", HistoryInput).has_focus
