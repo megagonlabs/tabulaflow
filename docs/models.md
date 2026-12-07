@@ -30,7 +30,7 @@ Run `/config` to change the models and how they run:
 | LLM | Turns the model on or off; data connections and the Data Explorer keep working |
 
 To switch providers, open a model and choose **Change provider**. To use a model
-that is not listed, type its full `provider:model` identifier.
+that is not listed, type its name.
 
 Choose models that support tool calling, have a large context window, and
 produce reliable structured output. For vLLM,

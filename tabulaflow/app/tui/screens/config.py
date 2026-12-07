@@ -158,7 +158,6 @@ class ModelPickerScreen(Screen[str | None]):
             recommended=self._listed_recommendations(),
             pinned=self._provider_models(),
         )
-        self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
         self._visible = self._models
         self._cursor = (
             self._visible.index(self._current) + 1
@@ -222,7 +221,6 @@ class ModelPickerScreen(Screen[str | None]):
             pinned=self._provider_models(),
             available=tuple(model for model in available if model_matches_connection(model, connection)),
         )
-        self._searchable_models = tuple(model for model in self._models if not model.startswith("openai-chat:"))
         if self._filter:
             self._apply_filter()
         else:
@@ -257,14 +255,11 @@ class ModelPickerScreen(Screen[str | None]):
         if self._cursor == 0:
             self.run_worker(self._change_connection(), group="connection", exclusive=True)
             return
-        custom_model = self._custom_model
         model_index = self._cursor - 1
-        if custom_model is not None and model_index == 0:
+        if model_index < len(self._visible):
+            self.dismiss(self._visible[model_index])
+        elif (custom_model := self._custom_model) is not None:
             self.dismiss(custom_model)
-            return
-        visible_index = model_index - (custom_model is not None)
-        if 0 <= visible_index < len(self._visible):
-            self.dismiss(self._visible[visible_index])
 
     async def _change_connection(self) -> None:
         provider = await self.app.push_screen_wait(ProviderPickerScreen(self._provider))
@@ -301,7 +296,6 @@ class ModelPickerScreen(Screen[str | None]):
             provider=provider,
             pinned=self._provider_models(provider),
         )
-        self._searchable_models = self._models
         self._visible = self._models
         self._cursor = 1
         self._refresh()
@@ -315,13 +309,8 @@ class ModelPickerScreen(Screen[str | None]):
 
     def _apply_filter(self) -> None:
         query = self._filter.casefold()
-        self._visible = tuple(model for model in self._searchable_models if query in model.casefold())
-        if self._visible:
-            self._cursor = 1 + (self._custom_model is not None)
-        elif self._custom_model is not None:
-            self._cursor = 1
-        else:
-            self._cursor = 0
+        self._visible = tuple(model for model in self._models if query in model.casefold())
+        self._cursor = 1 if self._visible or self._custom_model is not None else 0
         self._refresh()
 
     def action_cancel(self) -> None:
@@ -329,13 +318,18 @@ class ModelPickerScreen(Screen[str | None]):
 
     @property
     def _custom_model(self) -> str | None:
+        """The typed model ID for the current connection, offered when its list may be incomplete."""
+        if not self._filter or self._lists_provider_models():
+            return None
+        prefix = f"{self._provider}:"
+        model = self._filter if self._filter.startswith(prefix) else f"{prefix}{self._filter}"
         try:
-            model = LLMRoleConfig(model=self._filter).model
+            model = LLMRoleConfig(model=model).model
         except ValueError:
             return None
-        if not model_matches_connection(model, self._provider_connection(model.partition(":")[0])):
+        if not model_matches_connection(model, self._provider_connection()):
             return None
-        return model if model not in self._searchable_models else None
+        return model if model not in self._models else None
 
     def _refresh(self) -> None:
         title_text = "Choose main model" if self._role == "main" else "Choose subagent model"
@@ -352,7 +346,7 @@ class ModelPickerScreen(Screen[str | None]):
         recommended = frozenset(self._listed_recommendations())
         rows = [(model, False) for model in self._visible]
         if custom_model is not None:
-            rows.insert(0, (custom_model, True))
+            rows.append((custom_model, True))
         status = self._status()
         show_no_matches = not rows and (bool(self._filter) or status is None)
 
@@ -360,13 +354,12 @@ class ModelPickerScreen(Screen[str | None]):
         options = Text(overflow="ellipsis", no_wrap=True)
         if show_no_matches:
             options.append("  No matching models\n", style="dim")
-            options.append("  Enter a custom model ID in provider:model format.\n", style="dim")
         status_lines: list[Text] = (
             list(Text(status, style="dim").wrap(self.app.console, max(1, options_widget.content_size.width - 2)))
             if status is not None
             else []
         )
-        status_height = (2 + len(status_lines) if status_lines else 0) + (2 if show_no_matches else 0)
+        status_height = (2 + len(status_lines) if status_lines else 0) + (1 if show_no_matches else 0)
         if rows:
             start, end, show_above, show_below = self._model_window(
                 len(rows), options_widget.content_size.height - status_height
@@ -386,9 +379,8 @@ class ModelPickerScreen(Screen[str | None]):
                     options_widget.content_size.width - 4 - cell_len(leading) - cell_len(annotation),
                 )
                 model_style = ACCENT_BOLD if current else "bold" if selected else ""
-                display_model = model if is_custom else model.partition(":")[2]
                 options.append(leading, style=model_style)
-                options.append(_fit_model_id(display_model, model_width), style=model_style)
+                options.append(_fit_model_id(model.partition(":")[2], model_width), style=model_style)
                 options.append(annotation, style="dim")
                 options.append("\n")
             if show_below:
