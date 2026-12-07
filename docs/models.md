@@ -7,19 +7,17 @@ parallel work. Connect a provider once, and TabulaFlow remembers it.
 ## Connect a model
 
 The first time you run `tabulaflow`, it asks you to connect a model. Choose a
-provider, then paste an API key, sign in, or enter a server URL. Providers marked *Set before launch* in the
-[provider table](#supported-providers) read credentials from environment
-variables instead.
-
-TabulaFlow starts with recommended models when the provider has them, and
-otherwise asks you to choose one. Pasted keys are saved for later sessions.
+provider, then paste an API key, sign in, or enter a server URL. Providers
+marked *Set before launch* in the [provider table](#supported-providers) read
+credentials from environment variables instead.
 
 !!! tip "No API key?"
     Choose **OpenAI**, then **Sign in with ChatGPT**. Free and paid ChatGPT
     plans both work.
 
-To work with data only, choose **Explore data without a model**. Run `/config`
-at any time to connect a model or switch providers.
+Without a model, you can still connect data and browse it in the
+[Data Explorer](app/connecting-data.md): choose **Explore data without a
+model**. Run `/config` at any time to connect a model or switch providers.
 
 ## Choose models
 
@@ -31,7 +29,7 @@ Run `/config` to change the models and how they run:
 | Subagent model | Runs parallel extraction, classification, and other row-wise work |
 | Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
 | Max model requests/min | Caps the request rate to stay within provider limits |
-| LLM | Turns the model off, keeping data connections and the data explorer |
+| LLM | Turns the model off, keeping data connections and the Data Explorer |
 
 To switch providers, open a model and choose **Change provider**. To use a model
 that is not listed, type its full `provider:model` identifier.
@@ -98,6 +96,3 @@ export ANTHROPIC_API_KEY="your-api-key"
 | [vLLM](https://pydantic.dev/docs/ai/models/openai/#vllm) | Server URL | `VLLM_BASE_URL`; optional `VLLM_API_KEY` | `vllm:` |
 | [xAI](https://pydantic.dev/docs/ai/models/xai/) | API key | `XAI_API_KEY` | `xai:` |
 | [Z.AI](https://pydantic.dev/docs/ai/models/zai/) | API key | `ZAI_API_KEY` | `zai:` |
-
-Linked pages cover account setup and provider-specific options. If a required
-setting is missing, TabulaFlow names it when the model fails to start.
