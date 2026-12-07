@@ -22,6 +22,7 @@ from pydantic_ai.providers.openai_codex import (
 )
 
 from tabulaflow import __version__
+from tabulaflow.agents.runtime import ProviderCredentials, provider_credentials
 from tabulaflow.app.credentials import ChatGPTAccountMissingError, ChatGPTAccountStore, SavedChatGPTAccount
 from tabulaflow.app.providers import PROVIDER_SPECS
 from tabulaflow.core._cache import DEFAULT_CACHE_DIR, cache_lock, read_cached_model, write_cached_model
@@ -83,8 +84,13 @@ class VLLMModelDiscovery:
     """Shared background model discovery for the active vLLM endpoint."""
 
     def __init__(self, *, base_url: str | None = None, api_key: str | None = None) -> None:
-        self.base_url = (base_url if base_url is not None else os.getenv("VLLM_BASE_URL", "")).strip()
-        self._api_key = api_key if api_key is not None else os.getenv("VLLM_API_KEY", "").strip()
+        selected = provider_credentials().get("vllm") or ProviderCredentials()
+        if base_url is None:
+            base_url = selected.base_url or os.getenv("VLLM_BASE_URL") or ""
+        if api_key is None:
+            api_key = selected.api_key or os.getenv("VLLM_API_KEY") or ""
+        self.base_url = base_url.strip()
+        self._api_key = api_key.strip()
         self.endpoint_label = _endpoint_label(self.base_url) if self.base_url else None
         self._task: asyncio.Task[VLLMDiscoveryResult] | None = None
         self._result: VLLMDiscoveryResult | None = None

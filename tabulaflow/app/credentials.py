@@ -16,8 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexCredentialSource
 
 from tabulaflow._paths import DEFAULT_HOME_DIR
-from tabulaflow.agents.runtime import invalidate_model_cache
-from tabulaflow.app.config import APIKeyPreference, ConnectionPreference
+from tabulaflow.agents.runtime import ProviderCredentials, set_openai_codex_credentials, set_provider_credentials
+from tabulaflow.app.config import APIKeyPreference, ChatGPTPreference, ConnectionPreference, EndpointConnection
+from tabulaflow.app.providers import PROVIDER_SPECS, ProviderSpec
 
 CREDENTIALS_PATH = DEFAULT_HOME_DIR / "credentials.json"
 
@@ -229,59 +230,54 @@ class SavedChatGPTAccount(OpenAICodexCredentialSource):
         await asyncio.to_thread(self._store.update_credentials, self._account_id, credentials)
 
 
-def load_saved_api_keys(
-    store: APIKeyStore | None = None,
-    *,
-    preferences: Mapping[str, ConnectionPreference] | None = None,
-) -> dict[str, str]:
-    """Load saved keys and return the original environment values for their names."""
-    credentials = store or APIKeyStore()
-    api_preferences = {
-        provider: preference
-        for provider, preference in (preferences or {}).items()
-        if isinstance(preference, APIKeyPreference)
-    }
-    preferred_variables = {
-        preference.variable for preference in api_preferences.values() if preference.source == "saved"
-    }
-    explicit_variables = {preference.variable for preference in api_preferences.values()}
-    environment_variables: dict[str, str] = {}
-    for name, key in credentials.load().items():
-        environment_key = os.getenv(name, "")
-        environment_variables[name] = environment_key
-        if name in preferred_variables or (name not in explicit_variables and not environment_key.strip()):
-            os.environ[name] = key
-    return environment_variables
+# vLLM's own placeholder for a server without authentication. Passing it keeps
+# the provider from falling back to VLLM_API_KEY, which may belong to another server.
+_UNAUTHENTICATED_VLLM_KEY = "api-key-not-set"
 
 
-def activate_api_key(name: str, key: str, *, persist: bool = False, store: APIKeyStore | None = None) -> None:
-    """Select an API key for new model clients and optionally persist it."""
-    key = key.strip()
-    if not key:
-        raise ValueError("API key cannot be empty")
-    if persist:
-        (store or APIKeyStore()).save(name, key)
-    os.environ[name] = key
-    invalidate_model_cache()
+def _saved_api_key(
+    provider: ProviderSpec,
+    preference: ConnectionPreference | None,
+    saved: Mapping[str, str],
+) -> str | None:
+    if isinstance(preference, APIKeyPreference):
+        return saved.get(preference.variable) if preference.source == "saved" else None
+    if any(os.getenv(name, "").strip() for name in provider.api_key_vars):
+        return None
+    return next((saved[name] for name in provider.api_key_vars if name in saved), None)
 
 
-def activate_vllm_connection(
-    base_url: str,
-    api_key: str,
-    *,
-    persist_key: bool = False,
+def activate_connections(
+    preferences: Mapping[str, ConnectionPreference],
+    endpoints: Mapping[str, EndpointConnection],
     store: APIKeyStore | None = None,
 ) -> None:
-    """Activate one vLLM endpoint and its optional authentication key."""
-    if persist_key:
-        credentials = store or APIKeyStore()
-        if api_key:
-            credentials.save("VLLM_API_KEY", api_key)
-        else:
-            credentials.delete("VLLM_API_KEY")
-    os.environ["VLLM_BASE_URL"] = base_url
-    if api_key:
-        os.environ["VLLM_API_KEY"] = api_key
-    else:
-        os.environ.pop("VLLM_API_KEY", None)
-    invalidate_model_cache()
+    """Serve the selected saved credentials and endpoints to subsequently built models.
+
+    Environment credentials apply where nothing saved is selected. The process
+    environment is never modified.
+
+    Args:
+        preferences: The connection selected for each provider.
+        endpoints: The endpoint saved for each provider.
+        store: The credential store holding saved keys and ChatGPT accounts.
+    """
+    store = store or APIKeyStore()
+    saved = store.load()
+    credentials: dict[str, ProviderCredentials] = {}
+    for provider in PROVIDER_SPECS:
+        api_key = _saved_api_key(provider, preferences.get(provider.id), saved)
+        endpoint = endpoints.get(provider.id)
+        base_url = endpoint.base_url if endpoint is not None and endpoint.source == "saved" else None
+        if provider.id == "vllm" and base_url is not None:
+            api_key = api_key or _UNAUTHENTICATED_VLLM_KEY
+        if api_key is not None or base_url is not None:
+            credentials[provider.id] = ProviderCredentials(api_key=api_key, base_url=base_url)
+    set_provider_credentials(credentials)
+
+    openai = preferences.get("openai")
+    set_openai_codex_credentials(
+        SavedChatGPTAccount(ChatGPTAccountStore(store.path), openai.credential_id)
+        if isinstance(openai, ChatGPTPreference)
+        else None
+    )

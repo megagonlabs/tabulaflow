@@ -797,14 +797,12 @@ async def test_kimi_connection_and_key_are_separate_steps(
         await pilot.press("escape")
         assert app.screen is connections
         assert "❯   Kimi subscription (Global)" in _text(connections, "#connection-picker-options")
-        assert not os.environ["MOONSHOTAI_BASE_URL"]
 
         await pilot.press("down", "enter", "enter")
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         assert _text(picker, "#model-picker-title") == "Choose main model · Kimi subscription (Mainland China)"
         assert picker.endpoint_connections["moonshotai"].base_url == "https://api.kimi.com/coding/v1"
-        assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.com/coding/v1"
 
 
 @pytest.mark.parametrize("saved", [False, True])
@@ -868,15 +866,21 @@ async def test_kimi_key_replacement_preselects_configured_connection(
     ],
 )
 async def test_api_key_screen_shows_setup_help_for_the_selected_connection(
-    tmp_path: Path, provider_id: str, connection_label: str | None, credential: str, url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_id: str,
+    connection_label: str | None,
+    credential: str,
+    url: str,
 ) -> None:
     provider = provider_spec(provider_id)
+    for name in provider.api_key_vars:
+        monkeypatch.delenv(name, raising=False)
     connection = next(item for item in provider.connections if item.label == connection_label) if connection_label else None
     auth = APIKeyScreen(
         provider,
         connection=connection,
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
-        environment_variables=dict.fromkeys(provider.api_key_vars, ""),
     )
 
     class TestApp(App[None]):
@@ -929,40 +933,15 @@ async def test_connection_screen_offers_both_sources_even_with_identical_keys(
         assert rendered.get_style_at_offset(4) == Style.parse("bold")
 
 
-async def test_saved_key_loaded_into_environment_is_not_a_second_source(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-saved-secret")
-    store = APIKeyStore(tmp_path / "credentials.json")
-    store.save("OPENAI_API_KEY", "sk-saved-secret")
-    auth = APIKeyScreen(
-        provider_spec("openai"),
-        credential_store=store,
-        environment_variables={"OPENAI_API_KEY": ""},
-    )
-
-    class PickerApp(App[None]):
-        def on_mount(self) -> None:
-            self.push_screen(auth)
-
-    async with PickerApp().run_test() as pilot:
-        await pilot.pause()
-        options = str(auth.query_one("#api-key-options", Static).render())
-        assert options == "❯ ● Use saved OPENAI_API_KEY (sk-***cret)"
-        assert "Use environment" not in options
-
-
 async def test_api_key_screen_saves_key_for_selected_kimi_connection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MOONSHOTAI_API_KEY", "")
-    monkeypatch.setenv("MOONSHOTAI_BASE_URL", "")
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
+    store = APIKeyStore(tmp_path / "credentials.json")
     auth = APIKeyScreen(
         provider_spec("moonshotai"),
-        credential_store=APIKeyStore(tmp_path / "credentials.json"),
+        credential_store=store,
         connection=provider_spec("moonshotai").connections[0],
     )
     results: list[object] = []
@@ -992,7 +971,7 @@ async def test_api_key_screen_saves_key_for_selected_kimi_connection(
         source="saved",
         connection=provider_spec("moonshotai").connections[0],
     )
-    assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.ai/coding/v1"
+    assert store.get("MOONSHOTAI_API_KEY") == "sk-kimi-saved-secret"
 
 
 async def test_provider_switch_uses_detected_key_and_updates_only_selected_role(
@@ -1000,7 +979,6 @@ async def test_provider_switch_uses_detected_key_and_updates_only_selected_role(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-anthropic-test")
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     screen = ConfigScreen(
         ResolvedLLMConfig(_CONFIG, _CONFIG),
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
@@ -1069,7 +1047,6 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     store = APIKeyStore(tmp_path / "credentials.json")
     screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG), credential_store=store)
     app = _App(screen)
@@ -1103,7 +1080,6 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
         await pilot.pause()
 
         assert store.get("OPENAI_API_KEY") == "sk-pasted-secret"
-        assert os.environ["OPENAI_API_KEY"] == "sk-pasted-secret"
         assert _active_screen(app) == picker
         await pilot.press("enter")
         await pilot.pause()
@@ -1121,7 +1097,6 @@ async def test_cancelling_model_picker_after_key_change_still_applies_credential
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-original-secret")
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     store = APIKeyStore(tmp_path / "credentials.json")
     screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG), credential_store=store)
     app = _App(screen)
@@ -1135,7 +1110,6 @@ async def test_cancelling_model_picker_after_key_change_still_applies_credential
         await pilot.pause()
 
         assert store.get("OPENAI_API_KEY") == "sk-replacement-secret"
-        assert os.environ["OPENAI_API_KEY"] == "sk-replacement-secret"
         assert _active_screen(app) == picker
         await pilot.press("escape")
         await pilot.pause()
@@ -1154,7 +1128,6 @@ async def test_saved_key_can_be_selected_explicitly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("ANTHROPIC_API_KEY", "sk-saved-secret")
     screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG), credential_store=store)
@@ -1177,7 +1150,6 @@ async def test_saved_key_can_be_selected_explicitly(
         assert "sk-saved-secret" not in options
         await pilot.press("enter")
         await pilot.pause()
-        assert os.environ["ANTHROPIC_API_KEY"] == "sk-saved-secret"
         assert _active_screen(app) == picker
         assert picker.connection_preferences == {
             "anthropic": APIKeyPreference(source="saved", variable="ANTHROPIC_API_KEY")
@@ -1188,18 +1160,12 @@ async def test_environment_selection_restores_automatic_precedence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-saved-secret")
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-environment-secret")
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("OPENAI_API_KEY", "sk-saved-secret")
     preference = APIKeyPreference(source="saved", variable="OPENAI_API_KEY")
     screen = ConfigScreen(
-        ResolvedLLMConfig(
-            _CONFIG,
-            _CONFIG,
-            connection_preferences={"openai": preference},
-            environment_variables={"OPENAI_API_KEY": "sk-environment-secret"},
-        ),
+        ResolvedLLMConfig(_CONFIG, _CONFIG, connection_preferences={"openai": preference}),
         credential_store=store,
     )
     app = _App(screen)
@@ -1211,7 +1177,6 @@ async def test_environment_selection_restores_automatic_precedence(
         picker._cursor = 0
         await pilot.press("enter", "enter", "up", "enter")
         await pilot.pause()
-        assert os.environ["OPENAI_API_KEY"] == "sk-environment-secret"
         assert _active_screen(app) == picker
         assert picker.connection_preferences == {}
         await pilot.press("escape", "escape")
@@ -1219,7 +1184,6 @@ async def test_environment_selection_restores_automatic_precedence(
 
     result = app.results[0]
     assert result is not None and result.connection_preferences == {}
-    assert result.environment_variables == {"OPENAI_API_KEY": "sk-environment-secret"}
 
 
 async def test_cancelling_provider_or_key_selection_preserves_configuration(tmp_path: Path) -> None:
@@ -1263,7 +1227,6 @@ async def test_vllm_provider_connects_and_auto_selects_single_model(
 ) -> None:
     monkeypatch.delenv("VLLM_BASE_URL", raising=False)
     monkeypatch.delenv("VLLM_API_KEY", raising=False)
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     discovery = _VLLMDiscovery()
     store = APIKeyStore(tmp_path / "credentials.json")
     picker = ModelPickerScreen(
@@ -1321,8 +1284,6 @@ async def test_vllm_provider_connects_and_auto_selects_single_model(
         await asyncio.wait_for(selection_made.wait(), timeout=2)
 
     assert selected == ["vllm:Qwen/Qwen3-8B"]
-    assert os.environ["VLLM_BASE_URL"] == "http://127.0.0.1:8000/v1"
-    assert "VLLM_API_KEY" not in os.environ
     assert picker.endpoint_connections == {
         "vllm": EndpointConnection(base_url="http://127.0.0.1:8000/v1", source="saved")
     }
@@ -1334,7 +1295,6 @@ async def test_vllm_connection_requests_key_after_authentication_failure(
 ) -> None:
     monkeypatch.setenv("VLLM_BASE_URL", "http://127.0.0.1:8001/v1")
     monkeypatch.delenv("VLLM_API_KEY", raising=False)
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
     store = APIKeyStore(tmp_path / "credentials.json")
     discovery = _VLLMDiscovery()
     calls: list[str] = []
@@ -1410,15 +1370,13 @@ async def test_vllm_connection_requests_key_after_authentication_failure(
         VLLMConnectionSelection("http://127.0.0.1:8001/v1", "secret-key", "saved", ("vllm:private",))
     ]
     assert store.get("VLLM_API_KEY") == "secret-key"
-    assert os.environ["VLLM_API_KEY"] == "secret-key"
 
 
 async def test_vllm_connection_switches_back_to_original_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("VLLM_BASE_URL", "http://saved:8000/v1")
-    monkeypatch.setenv("VLLM_API_KEY", "saved-key")
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
+    monkeypatch.setenv("VLLM_BASE_URL", "http://environment:8000/v1")
+    monkeypatch.setenv("VLLM_API_KEY", "environment-key")
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("VLLM_API_KEY", "saved-key")
     saved = EndpointConnection(base_url="http://saved:8000/v1", source="saved")
@@ -1431,10 +1389,6 @@ async def test_vllm_connection_switches_back_to_original_environment(
         discovery=_VLLMDiscovery(),
         discovery_loader=discover,
         credential_store=store,
-        environment_variables={
-            "VLLM_BASE_URL": "http://environment:8000/v1",
-            "VLLM_API_KEY": "environment-key",
-        },
     )
     selected: list[VLLMConnectionSelection | None] = []
     selection_made = asyncio.Event()
@@ -1456,11 +1410,9 @@ async def test_vllm_connection_switches_back_to_original_environment(
         await pilot.press("up", "enter")
         await asyncio.wait_for(selection_made.wait(), timeout=2)
 
-    assert selected[0] is not None
-    assert selected[0].source == "environment"
-    assert selected[0].models == ("vllm:main", "vllm:fast")
-    assert os.environ["VLLM_BASE_URL"] == "http://environment:8000/v1"
-    assert os.environ["VLLM_API_KEY"] == "environment-key"
+    assert selected == [
+        VLLMConnectionSelection("http://environment:8000/v1", "environment-key", "environment", ("vllm:main", "vllm:fast"))
+    ]
     assert store.get("VLLM_API_KEY") == "saved-key"
 
 

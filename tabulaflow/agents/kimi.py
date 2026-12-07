@@ -9,6 +9,8 @@ from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.openai import OpenAIModelProfile, OpenAIReasoningEffort
 from pydantic_ai.providers.moonshotai import MoonshotAIProvider
 
+from tabulaflow.agents.runtime import provider_credentials
+
 KIMI_CODE_GLOBAL_BASE_URL = "https://api.kimi.ai/coding/v1"
 KIMI_CODE_CHINA_BASE_URL = "https://api.kimi.com/coding/v1"
 MOONSHOTAI_DEFAULT_BASE_URL = "https://api.moonshot.ai/v1"
@@ -16,7 +18,13 @@ MOONSHOTAI_DEFAULT_BASE_URL = "https://api.moonshot.ai/v1"
 
 def moonshotai_base_url(base_url: str | None = None) -> str:
     """Resolve the configured Moonshot AI endpoint."""
-    configured = base_url or os.getenv("MOONSHOTAI_BASE_URL") or MOONSHOTAI_DEFAULT_BASE_URL
+    credentials = provider_credentials().get("moonshotai")
+    configured = (
+        base_url
+        or (credentials.base_url if credentials is not None else None)
+        or os.getenv("MOONSHOTAI_BASE_URL")
+        or MOONSHOTAI_DEFAULT_BASE_URL
+    )
     return configured.strip().rstrip("/")
 
 
@@ -68,6 +76,8 @@ def build_kimi_code_model(
     base_url: str | None = None,
 ) -> OpenAIResponsesModel:
     """Build a Pydantic AI Responses model backed by a Kimi subscription."""
+    credentials = provider_credentials().get("moonshotai")
+    api_key = api_key or (credentials.api_key if credentials is not None else None)
     resolved_base_url = moonshotai_base_url(base_url)
     provider = (
         _KimiCodeProvider(base_url=resolved_base_url)

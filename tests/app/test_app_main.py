@@ -2,17 +2,26 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 
+from tabulaflow.agents.runtime import ProviderCredentials, _reset_agent_runtime_for_tests, provider_credentials
 from tabulaflow.app.config import AppConfig, APIKeyPreference, EndpointConnection, ResolvedLLMConfig
+from tabulaflow.app.credentials import APIKeyStore
 from tabulaflow.app.main import _app_agent_runtime_config, _resolve_startup_llm_config
 from tabulaflow.app.tui import app as tui
 
 
 @pytest.fixture(autouse=True)
-def _isolate_saved_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("tabulaflow.app.credentials.load_saved_api_keys", lambda **_kwargs: {})
+async def _isolate_saved_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    monkeypatch.setattr(
+        "tabulaflow.app.credentials.APIKeyStore", lambda: APIKeyStore(tmp_path / "credentials.json")
+    )
+    await _reset_agent_runtime_for_tests()
+    yield
+    await _reset_agent_runtime_for_tests()
 
 
 def test_app_disables_preprocessing_cache_regardless_of_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,45 +107,26 @@ async def test_run_tui_restores_terminal_modes(
     assert stdout.flushed is True
 
 
-def test_startup_loads_saved_credentials_before_automatic_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_startup_serves_saved_credentials_before_automatic_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import tabulaflow.app.config as app_config
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(app_config, "load_app_config", lambda: AppConfig())
+    APIKeyStore(tmp_path / "credentials.json").save("ANTHROPIC_API_KEY", "saved-key")
 
-    def load_credentials(**_kwargs: object) -> dict[str, str]:
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "saved-key")
-        return {}
-
-    monkeypatch.setattr("tabulaflow.app.credentials.load_saved_api_keys", load_credentials)
     result = _resolve_startup_llm_config()
+
     assert result.automatic_env == "ANTHROPIC_API_KEY"
+    assert provider_credentials() == {"anthropic": ProviderCredentials(api_key="saved-key")}
+    assert "ANTHROPIC_API_KEY" not in os.environ
 
 
-def test_startup_passes_saved_connection_preferences(monkeypatch: pytest.MonkeyPatch) -> None:
-    import tabulaflow.app.config as app_config
-
-    preference = APIKeyPreference(source="saved", variable="OPENAI_API_KEY")
-    monkeypatch.setattr(
-        app_config,
-        "load_app_config",
-        lambda: AppConfig(connection_preferences={"openai": preference}),
-    )
-    received: list[dict[str, APIKeyPreference]] = []
-
-    def load_credentials(*, preferences: dict[str, APIKeyPreference]) -> dict[str, str]:
-        received.append(preferences)
-        return {"OPENAI_API_KEY": "environment-key"}
-
-    monkeypatch.setattr("tabulaflow.app.credentials.load_saved_api_keys", load_credentials)
-    result = _resolve_startup_llm_config()
-    assert received == [{"openai": preference}]
-    assert result.connection_preferences == {"openai": preference}
-    assert result.environment_variables == {"OPENAI_API_KEY": "environment-key"}
-
-
-def test_startup_applies_saved_vllm_endpoint_and_preserves_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_startup_applies_saved_connections_without_modifying_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import tabulaflow.app.config as app_config
 
     preference = APIKeyPreference(source="saved", variable="VLLM_API_KEY")
@@ -144,76 +134,18 @@ def test_startup_applies_saved_vllm_endpoint_and_preserves_environment(monkeypat
     monkeypatch.setattr(
         app_config,
         "load_app_config",
-        lambda: AppConfig(
-            connection_preferences={"vllm": preference}, endpoint_connections={"vllm": connection}
-        ),
+        lambda: AppConfig(connection_preferences={"vllm": preference}, endpoint_connections={"vllm": connection}),
     )
     monkeypatch.setenv("VLLM_BASE_URL", "http://environment:8000/v1")
     monkeypatch.setenv("VLLM_API_KEY", "environment-key")
-
-    def load_credentials(**_kwargs: object) -> dict[str, str]:
-        monkeypatch.setenv("VLLM_API_KEY", "saved-key")
-        return {"VLLM_API_KEY": "environment-key"}
-
-    monkeypatch.setattr("tabulaflow.app.credentials.load_saved_api_keys", load_credentials)
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
+    APIKeyStore(tmp_path / "credentials.json").save("VLLM_API_KEY", "saved-key")
 
     result = _resolve_startup_llm_config()
 
-    assert os.environ["VLLM_BASE_URL"] == "http://saved:8000/v1"
-    assert os.environ["VLLM_API_KEY"] == "saved-key"
+    assert result.connection_preferences == {"vllm": preference}
     assert result.endpoint_connections == {"vllm": connection}
-    assert result.environment_variables == {
-        "VLLM_API_KEY": "environment-key",
-        "VLLM_BASE_URL": "http://environment:8000/v1",
+    assert provider_credentials() == {
+        "vllm": ProviderCredentials(api_key="saved-key", base_url="http://saved:8000/v1")
     }
-
-
-def test_startup_applies_saved_kimi_endpoint_and_preserves_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    import tabulaflow.app.config as app_config
-
-    preference = APIKeyPreference(source="saved", variable="MOONSHOTAI_API_KEY")
-    connection = EndpointConnection(base_url="https://api.kimi.com/coding/v1", source="saved")
-    monkeypatch.setattr(
-        app_config,
-        "load_app_config",
-        lambda: AppConfig(
-            connection_preferences={"moonshotai": preference},
-            endpoint_connections={"moonshotai": connection},
-        ),
-    )
-    monkeypatch.setenv("MOONSHOTAI_API_KEY", "environment-key")
-    monkeypatch.setenv("MOONSHOTAI_BASE_URL", "https://api.kimi.ai/coding/v1")
-
-    def load_credentials(**_kwargs: object) -> dict[str, str]:
-        monkeypatch.setenv("MOONSHOTAI_API_KEY", "saved-key")
-        return {"MOONSHOTAI_API_KEY": "environment-key"}
-
-    monkeypatch.setattr("tabulaflow.app.credentials.load_saved_api_keys", load_credentials)
-
-    result = _resolve_startup_llm_config()
-
-    assert os.environ["MOONSHOTAI_BASE_URL"] == "https://api.kimi.com/coding/v1"
-    assert os.environ["MOONSHOTAI_API_KEY"] == "saved-key"
-    assert result.endpoint_connections == {"moonshotai": connection}
-    assert result.environment_variables == {
-        "MOONSHOTAI_API_KEY": "environment-key",
-        "MOONSHOTAI_BASE_URL": "https://api.kimi.ai/coding/v1",
-    }
-
-
-def test_startup_saved_vllm_endpoint_does_not_reuse_environment_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    import tabulaflow.app.config as app_config
-
-    connection = EndpointConnection(base_url="http://saved:8000/v1", source="saved")
-    monkeypatch.setattr(
-        app_config, "load_app_config", lambda: AppConfig(endpoint_connections={"vllm": connection})
-    )
-    monkeypatch.setenv("VLLM_BASE_URL", "http://environment:8000/v1")
-    monkeypatch.setenv("VLLM_API_KEY", "environment-key")
-    monkeypatch.setattr("tabulaflow.app.credentials.invalidate_model_cache", lambda: None)
-
-    _resolve_startup_llm_config()
-
-    assert os.environ["VLLM_BASE_URL"] == "http://saved:8000/v1"
-    assert "VLLM_API_KEY" not in os.environ
+    assert os.environ["VLLM_BASE_URL"] == "http://environment:8000/v1"
+    assert os.environ["VLLM_API_KEY"] == "environment-key"

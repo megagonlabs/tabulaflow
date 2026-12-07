@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Mapping
-from dataclasses import replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from tabulaflow.app.config import ConnectionPreference, ResolvedLLMConfig
+from tabulaflow.app.config import ResolvedLLMConfig
 
 if TYPE_CHECKING:
     from tabulaflow.agents import AgentRuntimeConfig
-    from tabulaflow.app.credentials import ChatGPTAccountStore
 
 
 class AppLLMServiceTier(StrEnum):
@@ -46,40 +42,11 @@ def _app_agent_runtime_config(max_llm_requests_per_minute: int = 300) -> AgentRu
 
 def _resolve_startup_llm_config() -> ResolvedLLMConfig:
     from tabulaflow.app.config import load_app_config, resolve_llm_config
-    from tabulaflow.app.credentials import activate_vllm_connection, load_saved_api_keys
-    from tabulaflow.app.providers import provider_spec
+    from tabulaflow.app.credentials import activate_connections
 
     config = load_app_config()
-    overridden = load_saved_api_keys(preferences=config.connection_preferences)
-    endpoint = config.endpoint_connections.get("vllm")
-    if endpoint is not None and endpoint.source == "saved":
-        overridden.setdefault("VLLM_BASE_URL", os.getenv("VLLM_BASE_URL", ""))
-        overridden.setdefault("VLLM_API_KEY", os.getenv("VLLM_API_KEY", ""))
-        preference = config.connection_preferences.get("vllm")
-        api_key = os.getenv("VLLM_API_KEY", "") if preference is not None and preference.source == "saved" else ""
-        activate_vllm_connection(endpoint.base_url, api_key)
-    for provider_id, saved_endpoint in config.endpoint_connections.items():
-        base_url_var = provider_spec(provider_id).base_url_var
-        if saved_endpoint.source == "saved" and base_url_var is not None:
-            overridden.setdefault(base_url_var, os.getenv(base_url_var, ""))
-            os.environ[base_url_var] = saved_endpoint.base_url
-    return replace(resolve_llm_config(config), environment_variables=overridden)
-
-
-def _restore_chatgpt_account(
-    preferences: Mapping[str, ConnectionPreference],
-    store: ChatGPTAccountStore | None = None,
-) -> None:
-    """Serve the selected ChatGPT account to subscription models."""
-    from tabulaflow.agents.runtime import set_openai_codex_credentials
-    from tabulaflow.app.config import ChatGPTPreference
-    from tabulaflow.app.credentials import ChatGPTAccountStore, SavedChatGPTAccount
-
-    preference = preferences.get("openai")
-    if isinstance(preference, ChatGPTPreference):
-        set_openai_codex_credentials(SavedChatGPTAccount(store or ChatGPTAccountStore(), preference.credential_id))
-    else:
-        set_openai_codex_credentials(None)
+    activate_connections(config.connection_preferences, config.endpoint_connections)
+    return resolve_llm_config(config)
 
 
 def run_chat(
@@ -95,15 +62,14 @@ def run_chat(
     import asyncio
     import logging
 
-    startup_llm = _resolve_startup_llm_config()
-
-    logging.basicConfig(level=logging.WARNING)
-
-    from tabulaflow.agents import initialize_agent_runtime
+    from tabulaflow.agents import initialize_agent_runtime, set_llm_requests_per_minute
     from tabulaflow.app.tui import run_tui
 
-    initialize_agent_runtime(_app_agent_runtime_config(startup_llm.requests_per_minute))
-    _restore_chatgpt_account(startup_llm.connection_preferences)
+    initialize_agent_runtime(_app_agent_runtime_config())
+    startup_llm = _resolve_startup_llm_config()
+    set_llm_requests_per_minute(startup_llm.requests_per_minute)
+
+    logging.basicConfig(level=logging.WARNING)
     asyncio.run(
         run_tui(
             llm_config=startup_llm,

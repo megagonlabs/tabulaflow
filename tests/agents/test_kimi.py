@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+
 import pytest
 from pydantic_ai import UserError
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
@@ -16,6 +18,14 @@ from tabulaflow.agents.kimi import (
     moonshotai_base_url,
 )
 from tabulaflow.agents.llm import ServiceTier, _build_base, make_model_settings, uses_openai_responses
+from tabulaflow.agents.runtime import ProviderCredentials, _reset_agent_runtime_for_tests, set_provider_credentials
+
+
+@pytest.fixture(autouse=True)
+async def reset_runtime() -> AsyncIterator[None]:
+    await _reset_agent_runtime_for_tests()
+    yield
+    await _reset_agent_runtime_for_tests()
 
 
 def test_base_url_uses_explicit_value_then_moonshot_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -85,6 +95,20 @@ def test_moonshot_factory_selects_transport_from_endpoint(monkeypatch: pytest.Mo
     monkeypatch.setenv("MOONSHOTAI_BASE_URL", MOONSHOTAI_DEFAULT_BASE_URL)
     assert isinstance(_build_base("moonshotai:kimi-k3"), OpenAIChatModel)
     assert not uses_openai_responses("moonshotai:kimi-k3")
+
+
+def test_selected_credentials_choose_kimi_endpoint_and_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MOONSHOTAI_API_KEY", raising=False)
+    monkeypatch.setenv("MOONSHOTAI_BASE_URL", MOONSHOTAI_DEFAULT_BASE_URL)
+    set_provider_credentials(
+        {"moonshotai": ProviderCredentials(api_key="sk-kimi-saved", base_url=KIMI_CODE_GLOBAL_BASE_URL)}
+    )
+
+    model = _build_base("moonshotai:k3.1-pro")
+
+    assert isinstance(model, OpenAIResponsesModel)
+    assert model.base_url.rstrip("/") == KIMI_CODE_GLOBAL_BASE_URL
+    assert model.client.api_key == "sk-kimi-saved"
 
 
 @pytest.mark.parametrize("tier", ["default", "priority"])

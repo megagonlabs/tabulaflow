@@ -9,10 +9,10 @@ import pytest
 from textual.app import App
 from textual.widgets import Input, Static
 
-from tabulaflow.agents.runtime import _get_agent_runtime, _reset_agent_runtime_for_tests
+from tabulaflow.agents.runtime import _reset_agent_runtime_for_tests
 from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import ChatGPTPreference
-from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccount, ChatGPTAccountStore, SavedChatGPTAccount
+from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccount, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import ChatGPTDiscoveryResult, ChatGPTModelDiscovery
 from tabulaflow.app.providers import provider_spec
 from tabulaflow.app.tui.screens.config import ModelPickerScreen
@@ -90,12 +90,14 @@ async def _select(screen: APIKeyScreen) -> ConnectionSelection | None:
     return selected[0]
 
 
-async def test_continue_with_chatgpt_subscription_saves_and_activates_account(tmp_path: Path) -> None:
+async def test_continue_with_chatgpt_subscription_saves_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     store = APIKeyStore(tmp_path / "credentials.json")
     screen = APIKeyScreen(
         provider_spec("openai"),
         credential_store=store,
-        environment_variables={"OPENAI_API_KEY": ""},
         chatgpt_oauth=_OAuth(_LoginSession(_account())),
     )
 
@@ -103,29 +105,11 @@ async def test_continue_with_chatgpt_subscription_saves_and_activates_account(tm
 
     assert isinstance(selected, ChatGPTSelection)
     assert ChatGPTAccountStore(store.path).list() == (selected.account,)
-    source = _get_agent_runtime().openai_codex_credentials()
-    assert isinstance(source, SavedChatGPTAccount)
-    credentials = await source.load()
-    assert (credentials.access_token, credentials.account_id) == ("access-account-1", "account-1")
+    assert (selected.account.access_token, selected.account.account_id) == ("access-account-1", "account-1")
 
 
-async def test_selecting_an_api_key_clears_chatgpt_credentials(tmp_path: Path) -> None:
-    accounts = ChatGPTAccountStore(tmp_path / "credentials.json")
-    account = accounts.save(_account())
-    _get_agent_runtime().set_openai_codex_credentials(SavedChatGPTAccount(accounts, account.id))
-    screen = APIKeyScreen(
-        provider_spec("openai"),
-        credential_store=APIKeyStore(accounts.path),
-        environment_variables={"OPENAI_API_KEY": "sk-environment-key"},
-    )
-
-    selected = await _select(screen)
-
-    assert selected is not None and not isinstance(selected, ChatGPTSelection)
-    assert _get_agent_runtime().openai_codex_credentials() is None
-
-
-async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path) -> None:
+async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     path = tmp_path / "credentials.json"
     store = ChatGPTAccountStore(path)
     first = store.save(_account("account-1"))
@@ -133,7 +117,6 @@ async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path) -> None:
     screen = APIKeyScreen(
         provider_spec("openai"),
         credential_store=APIKeyStore(path),
-        environment_variables={"OPENAI_API_KEY": ""},
         preferred_connection=ChatGPTPreference(source="chatgpt", credential_id=first.id),
     )
 

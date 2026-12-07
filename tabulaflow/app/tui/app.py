@@ -22,6 +22,7 @@ from textual.worker import Worker
 from textual.widgets import Button, Static
 
 from tabulaflow.agents.llm import model_label
+from tabulaflow.agents.runtime import provider_credentials
 from tabulaflow.app.tui.commands import (
     CommandResult,
     HuggingFaceSubsetSelection,
@@ -36,7 +37,7 @@ from tabulaflow.app.config import (
     ResolvedLLMConfig,
     update_app_config,
 )
-from tabulaflow.app.credentials import mask_api_key
+from tabulaflow.app.credentials import activate_connections, mask_api_key
 from tabulaflow.app.model_catalog import ModelCatalog, VLLMDiscoveryResult, VLLMModelDiscovery
 from tabulaflow.app.tui.rendering import build_resolved_output_card_views
 from tabulaflow.app.pane.cards import render_resolved_output
@@ -127,11 +128,13 @@ def _pane_panel(result: "ChatResult") -> PanePanel | None:
 
 
 def _sanitize_exception_message(error: Exception) -> str:
-    """Return a display-ready error sentence with environment API keys masked."""
+    """Return a display-ready error sentence with API keys masked."""
     message = " ".join(str(error).split())
-    for name, value in os.environ.items():
-        if name.endswith("_API_KEY") and len(value) >= 12:
-            message = message.replace(value, mask_api_key(value) or "***")
+    keys = [value for name, value in os.environ.items() if name.endswith("_API_KEY")]
+    keys += [credentials.api_key for credentials in provider_credentials().values() if credentials.api_key]
+    for key in keys:
+        if len(key) >= 12:
+            message = message.replace(key, mask_api_key(key) or "***")
     if len(message) > _MAX_ERROR_MESSAGE_LENGTH:
         return f"{message[: _MAX_ERROR_MESSAGE_LENGTH - 1].rstrip()}…"
     if message and not message.endswith((".", "!", "?", "…")):
@@ -883,7 +886,6 @@ class TabulaflowApp(App[None]):
                 automatic_env,
                 connection_preferences=selection.connection_preferences,
                 endpoint_connections=selection.endpoint_connections,
-                environment_variables=selection.environment_variables,
             ), None
         return selection, self._vllm_discovery_status(result)
 
@@ -1357,6 +1359,7 @@ class TabulaflowApp(App[None]):
         session = self._session
         if session is None:
             raise RuntimeError("Config closed before the session was initialized.")
+        activate_connections(selection.connection_preferences, selection.endpoint_connections)
         if selection.config is not None:
             session.apply_llm_request_rate(selection.config.requests_per_minute)
         session.select_llm_config(selection.runtime_config)
