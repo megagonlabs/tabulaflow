@@ -22,17 +22,11 @@ provider:
   launching.
 
 TabulaFlow starts with recommended models when the provider has them, and
-otherwise asks you to choose one. Pasted keys are saved for later sessions in
-`~/.tabulaflow/credentials.json`, readable only by you.
+otherwise asks you to choose one. Pasted keys are saved for later sessions.
 
 To use TabulaFlow without a model, choose **Explore data without a model**. You
 can still connect data sources and browse them in the data explorer. Run
 `/config` at any time to connect a model or switch providers.
-
-!!! note "vLLM tool calling"
-    TabulaFlow relies on automatic tool calling. Follow the
-    [vLLM tool-calling guide](https://docs.vllm.ai/en/stable/features/tool_calling/)
-    to configure it for your model.
 
 ## Choose models
 
@@ -50,7 +44,9 @@ To switch providers, open a model and choose **Change provider**. To use a model
 that is not listed, type its full `provider:model` identifier.
 
 Choose models that support tool calling, have a large context window, and
-produce reliable structured output.
+produce reliable structured output. For vLLM,
+[enable tool calling](https://docs.vllm.ai/en/stable/features/tool_calling/) on
+the server.
 
 ## Use models in code
 

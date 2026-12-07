@@ -8,7 +8,7 @@ connect and change models.
 
 Choose an installation method:
 
-=== "uv (recommended)"
+=== "uv"
 
     ```bash
     # Install as an isolated tool available from any directory
