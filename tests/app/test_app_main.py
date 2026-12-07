@@ -107,7 +107,7 @@ async def test_run_tui_restores_terminal_modes(
     assert stdout.flushed is True
 
 
-def test_startup_serves_saved_credentials_before_automatic_selection(
+def test_startup_serves_saved_credentials_without_modifying_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import tabulaflow.app.config as app_config
@@ -117,9 +117,8 @@ def test_startup_serves_saved_credentials_before_automatic_selection(
     monkeypatch.setattr(app_config, "load_app_config", lambda: AppConfig())
     APIKeyStore(tmp_path / "credentials.json").save("ANTHROPIC_API_KEY", "saved-key")
 
-    result = _resolve_startup_llm_config()
+    _resolve_startup_llm_config()
 
-    assert result.automatic_env == "ANTHROPIC_API_KEY"
     assert provider_credentials() == {"anthropic": ProviderCredentials(api_key="saved-key")}
     assert "ANTHROPIC_API_KEY" not in os.environ
 

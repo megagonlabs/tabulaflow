@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from tabulaflow._paths import DEFAULT_HOME_DIR
 from tabulaflow.agents.llm import ReasoningLevel, uses_openai_responses
-from tabulaflow.agents.runtime import provider_credentials
 
 APP_CONFIG_PATH = str(DEFAULT_HOME_DIR / "app_config.json")
 LLM_OFF: Literal["off"] = "off"
@@ -154,8 +153,8 @@ class EndpointConnection(BaseModel):
 class AppConfig(BaseModel):
     """Durable interactive-app preferences.
 
-    ``None`` chooses defaults from detected credentials, ``"off"`` explicitly
-    disables the LLM, and an :class:`LLMConfig` is an explicit configuration.
+    ``llm`` is ``None`` until the user connects a model or chooses ``"off"``
+    to use the app without one.
     """
 
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=(), extra="forbid")
@@ -171,7 +170,6 @@ class ResolvedLLMConfig:
 
     selection: LLMConfig | Literal["off"] | None
     config: LLMConfig | None
-    automatic_env: str | None = None
     connection_preferences: dict[str, ConnectionPreference] = field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = field(default_factory=dict)
 
@@ -192,49 +190,19 @@ class ResolvedLLMConfig:
 
     def __post_init__(self) -> None:
         if self.selection is not None and self.selection != LLM_OFF and not isinstance(self.selection, LLMConfig):
-            raise ValueError("LLM selection must be automatic, off, or an LLM configuration")
-        if self.selection == LLM_OFF and self.config is not None:
-            raise ValueError("LLM off cannot resolve to a configuration")
-        if isinstance(self.selection, LLMConfig) and self.selection != self.config:
-            raise ValueError("An explicit LLM selection must be its effective configuration")
-        if self.automatic_env is not None and (self.selection is not None or self.config is None):
-            raise ValueError("Detected environment settings are only valid for automatic configuration")
-
-
-def has_api_key(provider: str, variable: str) -> bool:
-    """Whether models of a provider have an API key, saved or from the environment."""
-    credentials = provider_credentials().get(provider)
-    return bool(credentials is not None and credentials.api_key) or bool(os.getenv(variable, "").strip())
+            raise ValueError("LLM selection must be unset, off, or an LLM configuration")
+        if self.selection != self.config and not (self.selection == LLM_OFF and self.config is None):
+            raise ValueError("An LLM selection must be its effective configuration")
 
 
 def resolve_llm_config(config: AppConfig) -> ResolvedLLMConfig:
     """Resolve persisted intent into the effective runtime configuration."""
-    preferences = config.connection_preferences
-
-    def resolved(
-        selection: LLMConfig | Literal["off"] | None,
-        llm_config: LLMConfig | None,
-        automatic_env: str | None = None,
-    ) -> ResolvedLLMConfig:
-        return ResolvedLLMConfig(
-            selection,
-            llm_config,
-            automatic_env,
-            connection_preferences=preferences,
-            endpoint_connections=config.endpoint_connections,
-        )
-
-    if config.llm == LLM_OFF:
-        return resolved(LLM_OFF, None)
-    if isinstance(config.llm, LLMConfig):
-        return resolved(config.llm, config.llm)
-    if isinstance(preferences.get("openai"), ChatGPTPreference):
-        return resolved(None, OPENAI_DEFAULT_LLM_CONFIG)
-    if has_api_key("openai", "OPENAI_API_KEY"):
-        return resolved(None, OPENAI_DEFAULT_LLM_CONFIG, "OPENAI_API_KEY")
-    if has_api_key("anthropic", "ANTHROPIC_API_KEY"):
-        return resolved(None, ANTHROPIC_DEFAULT_LLM_CONFIG, "ANTHROPIC_API_KEY")
-    return resolved(None, None)
+    return ResolvedLLMConfig(
+        config.llm,
+        config.llm if isinstance(config.llm, LLMConfig) else None,
+        connection_preferences=config.connection_preferences,
+        endpoint_connections=config.endpoint_connections,
+    )
 
 
 def load_app_config(path: str = APP_CONFIG_PATH) -> AppConfig:

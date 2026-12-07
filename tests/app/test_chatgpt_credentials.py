@@ -14,7 +14,6 @@ from tabulaflow.app.config import (
     InvalidAppConfigError,
     ResolvedLLMConfig,
     load_app_config,
-    resolve_llm_config,
     runtime_model,
     save_app_config,
 )
@@ -62,15 +61,6 @@ def test_legacy_credential_preferences_are_rejected(tmp_path: Path) -> None:
         load_app_config(str(path))
 
     assert path.read_text() == contents
-
-
-def test_chatgpt_preference_overrides_environment_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "environment-key")
-
-    resolved = resolve_llm_config(AppConfig(connection_preferences=_CHATGPT))
-
-    assert resolved.config == OPENAI_DEFAULT_LLM_CONFIG
-    assert resolved.automatic_env is None
 
 
 @pytest.mark.parametrize(

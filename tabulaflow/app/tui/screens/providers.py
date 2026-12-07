@@ -42,6 +42,7 @@ from tabulaflow.app.providers import (
     PROVIDER_SPECS,
     ProviderConnectionSpec,
     ProviderSpec,
+    api_key_detected,
     resolve_provider_connection,
 )
 from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
@@ -64,7 +65,8 @@ def _selection_window(cursor: int, row_count: int, height: int) -> tuple[int, in
 class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
     """Full-screen type-to-filter provider picker.
 
-    With ``offer_no_model``, a row above the providers dismisses with ``"off"``
+    The cursor starts on the current provider, else on the first provider whose
+    API key the environment sets. With ``offer_no_model``, a row above the providers dismisses with ``"off"``
     to use the app without a model.
     """
 
@@ -93,10 +95,11 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
         self._current = current
         self._offer_no_model = offer_no_model
         self._providers = tuple(sorted(PROVIDER_SPECS, key=lambda provider: provider.id != current))
+        self._detected = frozenset(provider.id for provider in self._providers if api_key_detected(provider))
         self._visible = self._providers
         self._cursor = next(
             (index for index, provider in enumerate(self._providers) if provider.id == self._current),
-            0,
+            next((index for index, provider in enumerate(self._providers) if provider.id in self._detected), 0),
         )
         self._filter = ""
 
@@ -187,6 +190,8 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
                 options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
                 options.append("● " if active else "  ", style=ACCENT_BOLD if active else "")
                 options.append(provider.name, style=ACCENT_BOLD if active else "bold" if selected else "")
+                if provider.id in self._detected:
+                    options.append("  key detected", style="dim")
                 options.append("\n")
             if show_below:
                 options.append(f"  ↓ {len(self._visible) - end} more", style="dim")

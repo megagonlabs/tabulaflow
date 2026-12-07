@@ -24,7 +24,6 @@ from tabulaflow.app.tui.commands import (
 )
 from tabulaflow.app.config import LLM_OFF, LLMRoleConfig, LLMConfig, ResolvedLLMConfig
 from tabulaflow.app.credentials import mask_api_key
-from tabulaflow.app.model_catalog import VLLMDiscoveryResult, VLLMModelDiscovery
 from tabulaflow.app.runtime_paths import RuntimePaths
 from tabulaflow.app.session import AppSession
 from tabulaflow.app.tui import TabulaflowApp
@@ -80,11 +79,11 @@ def _llm_config(
 def _selection(
     config: LLMConfig | None,
     *,
-    inferred: bool = False,
-    automatic_env: str | None = None,
+    unset: bool = False,
 ) -> ResolvedLLMConfig:
-    selection = None if inferred else (config if config is not None else LLM_OFF)
-    return ResolvedLLMConfig(selection, config, automatic_env)
+    if unset:
+        return ResolvedLLMConfig(None, None)
+    return ResolvedLLMConfig(config if config is not None else LLM_OFF, config)
 
 
 def _app_for_selection(
@@ -602,7 +601,7 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
 
 
 @pytest.mark.parametrize(
-    ("llm_enabled", "inferred", "session_ready", "expected"),
+    ("llm_enabled", "unset", "session_ready", "expected"),
     [
         (True, False, True, "claude-opus-4-8 · "),
         (True, False, False, "claude-opus-4-8 · "),
@@ -612,7 +611,7 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
 )
 def test_bottom_status_uses_selected_startup_profile(
     llm_enabled: bool,
-    inferred: bool,
+    unset: bool,
     session_ready: bool,
     expected: str,
     tmp_path: Path,
@@ -627,7 +626,7 @@ def test_bottom_status_uses_selected_startup_profile(
         if llm_enabled
         else None
     )
-    app = _app_for_selection(_selection(config, inferred=inferred), project_dir=tmp_path)
+    app = _app_for_selection(_selection(config, unset=unset), project_dir=tmp_path)
     if session_ready:
         app._session = _session(llm_config=config, tmp_path=tmp_path)
     model_status = _StatusCapture()
@@ -692,38 +691,20 @@ async def test_startup_llm_activation_reports_session_then_agent_progress(
 
 
 @pytest.mark.parametrize(
-    ("api_keys", "detected_env", "expected"),
+    ("api_keys", "expected"),
     [
         (
             ("sk-shared123456789ABCD", "sk-shared123456789ABCD"),
-            None,
             "✓ Main: claude-opus-4-8 · high · Subagent: gpt-5.4-mini · medium [API key sk-***ABCD]",
         ),
         (
             ("sk-main123456789AAAA", "sk-subagent123456BBBB"),
-            None,
             "✓ Main: claude-opus-4-8 · high [API key sk-***AAAA] · Subagent: gpt-5.4-mini · medium [API key sk-***BBBB]",
-        ),
-        (
-            ("sk-shared123456789ABCD", "sk-shared123456789ABCD"),
-            "ANTHROPIC_API_KEY",
-            "✓ ANTHROPIC_API_KEY detected (sk-***ABCD) · using claude-opus-4-8. Change models in /config.",
-        ),
-        (
-            ("short", "short"),
-            "ANTHROPIC_API_KEY",
-            "✓ ANTHROPIC_API_KEY detected · using claude-opus-4-8. Change models in /config.",
-        ),
-        (
-            ("api-key-not-set", "api-key-not-set"),
-            "VLLM_BASE_URL",
-            "✓ VLLM_BASE_URL detected · using claude-opus-4-8. Change models in /config.",
         ),
     ],
 )
 def test_llm_config_success_message(
     api_keys: tuple[str, str],
-    detected_env: str | None,
     expected: str,
 ) -> None:
     config = _llm_config(
@@ -732,7 +713,7 @@ def test_llm_config_success_message(
         subagent_model="openai:gpt-5.4-mini",
     )
 
-    message = tui._llm_config_success_message(config, api_keys, automatic_env=detected_env)
+    message = tui._llm_config_success_message(config, api_keys)
 
     assert message.plain == expected
     assert str(message.style) == "dim"
@@ -923,7 +904,7 @@ async def test_startup_paints_banner_before_starting_initialization(
 async def test_unconfigured_startup_skipping_model_connection_reports_no_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = _app_for_selection(_selection(None, inferred=True))
+    app = _app_for_selection(_selection(None, unset=True))
     prompted: list[ResolvedLLMConfig] = []
 
     async def fake_ensure_session() -> object:
@@ -942,7 +923,7 @@ async def test_unconfigured_startup_skipping_model_connection_reports_no_model(
         await app.workers.wait_for_complete()
         await pilot.pause()
 
-        assert prompted == [_selection(None, inferred=True)]
+        assert prompted == [_selection(None, unset=True)]
         messages = [str(message.render()) for message in app.query(SystemMessage)]
         assert messages == ["No model connected · Run /config to connect one."]
         assert len(app.query(SpinnerWidget)) == 0
@@ -951,7 +932,7 @@ async def test_unconfigured_startup_skipping_model_connection_reports_no_model(
 async def test_unconfigured_startup_applies_connected_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = _app_for_selection(_selection(None, inferred=True))
+    app = _app_for_selection(_selection(None, unset=True))
     config = _llm_config(model="openai:gpt-5.6-sol", subagent_model="openai:gpt-5.6-luna")
     connected = ResolvedLLMConfig(config, config)
     updates: list[dict[str, object]] = []
@@ -990,7 +971,7 @@ async def test_unconfigured_startup_applies_connected_model(
 async def test_unconfigured_startup_can_choose_no_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = _app_for_selection(_selection(None, inferred=True))
+    app = _app_for_selection(_selection(None, unset=True))
     updates: list[dict[str, object]] = []
 
     async def fake_ensure_session() -> object:
@@ -1015,15 +996,15 @@ async def test_unconfigured_startup_can_choose_no_model(
         assert messages == ["LLM off · /connect and the data explorer remain available."]
 
 
-@pytest.mark.parametrize(("inferred", "opens_connection"), [(True, True), (False, False)])
+@pytest.mark.parametrize(("unset", "opens_connection"), [(True, True), (False, False)])
 async def test_config_command_connects_a_model_until_one_is_chosen(
     monkeypatch: pytest.MonkeyPatch,
-    inferred: bool,
+    unset: bool,
     opens_connection: bool,
 ) -> None:
     from tabulaflow.app.tui.screens.config import ConfigScreen
 
-    app = _app_for_selection(_selection(None, inferred=inferred))
+    app = _app_for_selection(_selection(None, unset=unset))
     prompted: list[ResolvedLLMConfig] = []
 
     async def fake_ensure_session() -> object:
@@ -1058,105 +1039,10 @@ async def test_config_command_connects_a_model_until_one_is_chosen(
         assert len(app.query(SystemMessage)) == messages_before
 
 
-async def test_unconfigured_single_vllm_model_is_selected_automatically(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _app_for_selection(_selection(None, inferred=True))
-    app._vllm_discovery = VLLMModelDiscovery(base_url="http://localhost:8000/v1")  # noqa: SLF001
-    discovered = VLLMDiscoveryResult(models=("vllm:Qwen/Qwen3-8B",))
-    events: list[str] = []
-
-    async def warm_vllm() -> VLLMDiscoveryResult:
-        if not events:
-            events.append("discovery")
-        return discovered
-
-    class FakeSession:
-        def activate_llm_config(self, config: LLMConfig) -> tuple[None, None]:
-            events.append("activation")
-            assert config.main.model == "vllm:Qwen/Qwen3-8B"
-            assert config.subagent.model == "vllm:Qwen/Qwen3-8B"
-            return None, None
-
-    async def fake_ensure_session() -> object:
-        events.append("session")
-        return FakeSession()
-
-    _stub_app_startup(app, monkeypatch)
-    monkeypatch.setattr(app._vllm_discovery, "warm", warm_vllm)  # noqa: SLF001
-    monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
-
-    async with app.run_test() as pilot:
-        for _ in range(3):
-            await pilot.pause()
-
-        messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == ["✓ VLLM_BASE_URL detected · using Qwen3-8B. Change models in /config."]
-        assert events == ["discovery", "session", "activation"]
-        assert app._llm_config.config is not None  # noqa: SLF001
-        assert app._llm_config.config.main.model == "vllm:Qwen/Qwen3-8B"  # noqa: SLF001
-
-
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    [
-        (
-            VLLMDiscoveryResult(models=("vllm:main", "vllm:fast")),
-            "No model connected · 2 vLLM models discovered at localhost:8000/v1. Choose one in /config.",
-        ),
-        (
-            VLLMDiscoveryResult(error="authentication failed — check VLLM_API_KEY"),
-            "No model connected · vLLM discovery failed at localhost:8000/v1: authentication failed — check "
-            "VLLM_API_KEY. Retry in /config.",
-        ),
-        (
-            VLLMDiscoveryResult(error="no valid vLLM models API found — check VLLM_BASE_URL"),
-            "No model connected · vLLM discovery failed at localhost:8000/v1: no valid vLLM models API found — "
-            "check VLLM_BASE_URL. Retry in /config.",
-        ),
-    ],
-)
-async def test_unconfigured_vllm_without_one_model_offers_connection_then_reports_discovery(
-    monkeypatch: pytest.MonkeyPatch,
-    result: VLLMDiscoveryResult,
-    expected: str,
-) -> None:
-    app = _app_for_selection(_selection(None, inferred=True))
-    app._vllm_discovery = VLLMModelDiscovery(base_url="http://localhost:8000/v1")  # noqa: SLF001
-    prompted: list[ResolvedLLMConfig] = []
-
-    async def warm_vllm() -> VLLMDiscoveryResult:
-        return result
-
-    async def fake_ensure_session() -> object:
-        app._session = _InactiveSession()  # type: ignore[assignment]
-        return app._session
-
-    async def skip(_app: object, current: ResolvedLLMConfig, **_kwargs: object) -> None:
-        prompted.append(current)
-
-    _stub_app_startup(app, monkeypatch)
-    monkeypatch.setattr(app._vllm_discovery, "warm", warm_vllm)  # noqa: SLF001
-    monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
-    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_first_model", skip)
-
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-
-        assert len(prompted) == 1
-
-        messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == [expected]
-        assert app._llm_config.config is None  # noqa: SLF001
-        assert not app._llm_activation_in_progress  # noqa: SLF001
-
-
 async def test_llm_activation_flag_is_cleared_after_unexpected_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    selection = _selection(None, inferred=True)
+    selection = _selection(None, unset=True)
     app = _app_for_selection(selection)
     app._llm_activation_in_progress = True  # noqa: SLF001
 
@@ -1171,7 +1057,7 @@ async def test_llm_activation_flag_is_cleared_after_unexpected_failure(
     assert not app._llm_activation_in_progress  # noqa: SLF001
 
 
-async def test_inferred_startup_reports_masked_api_key_in_chat_log(
+async def test_startup_reports_masked_api_key_in_chat_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = _llm_config(
@@ -1180,7 +1066,7 @@ async def test_inferred_startup_reports_masked_api_key_in_chat_log(
         subagent_model="openai:gpt-5-mini",
         subagent_reasoning="medium",
     )
-    app = _app_for_selection(_selection(config, inferred=True, automatic_env="OPENAI_API_KEY"))
+    app = _app(config)
 
     class FakeSession:
         def activate_llm_config(self, selected: LLMConfig) -> tuple[str | None, str | None]:
@@ -1197,7 +1083,7 @@ async def test_inferred_startup_reports_masked_api_key_in_chat_log(
         for _ in range(3):
             await pilot.pause()
         messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == ["✓ OPENAI_API_KEY detected (sk-***E0QA) · using gpt-5. Change models in /config."]
+        assert messages == ["✓ Main: gpt-5 · medium · Subagent: gpt-5-mini · medium [API key sk-***E0QA]"]
         assert not app._llm_activation_in_progress
         assert not app.query_one("#input-bar", HistoryInput).disabled
 

@@ -34,12 +34,11 @@ from tabulaflow.app.tui.commands import (
 from tabulaflow.app.config import (
     LLM_OFF,
     LLMConfig,
-    LLMRoleConfig,
     ResolvedLLMConfig,
     update_app_config,
 )
 from tabulaflow.app.credentials import activate_connections, mask_api_key
-from tabulaflow.app.model_catalog import ModelCatalog, VLLMDiscoveryResult, VLLMModelDiscovery
+from tabulaflow.app.model_catalog import ModelCatalog, VLLMModelDiscovery
 from tabulaflow.app.tui.rendering import build_resolved_output_card_views
 from tabulaflow.app.pane.cards import render_resolved_output
 from tabulaflow.app.pane.contract import (
@@ -272,25 +271,12 @@ def _normalize_llm_activation_error(error: Exception, *, model: str | None = Non
 def _llm_config_success_message(
     config: LLMConfig,
     keys: tuple[str | None, str | None],
-    *,
-    automatic_env: str | None = None,
 ) -> Text:
     """Build the status message for an activated LLM configuration."""
     main_key, subagent_key = keys
     main_mask = mask_api_key(main_key)
     subagent_mask = mask_api_key(subagent_key)
     shared_key = main_key is not None and main_key == subagent_key
-
-    if automatic_env is not None:
-        detected_key = main_key or subagent_key
-        detected_mask = mask_api_key(detected_key) if automatic_env.endswith("_API_KEY") else None
-        detected = f"{automatic_env} detected"
-        if detected_mask:
-            detected += f" ({detected_mask})"
-        return Text(
-            f"✓ {detected} · using {model_label(config.main.model)}. Change models in /config.",
-            style="dim",
-        )
 
     message = Text("✓ Main: ", style="dim")
     message.append(f"{model_label(config.main.model)} · {config.main.effort}")
@@ -844,7 +830,6 @@ class TabulaflowApp(App[None], inherit_bindings=False):
     async def _activate_llm_selection(self, selection: ResolvedLLMConfig) -> None:
         import asyncio
 
-        selection, vllm_status = await self._resolve_automatic_vllm(selection)
         self._llm_config = selection
         config = selection.runtime_config
         if self._session is None:
@@ -859,9 +844,8 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             session.activate_llm_config(None)
             if selection.selection is None:
                 await self._remove_initialization_spinner()
-                skip_status = vllm_status or "No model connected · Run /config to connect one."
                 self.run_worker(
-                    self._connect_first_model(selection, skip_status=skip_status), exclusive=True, group="first-model"
+                    self._connect_first_model(selection, report_skip=True), exclusive=True, group="first-model"
                 )
                 return
             await self._publish_initialization_status(
@@ -877,7 +861,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         await self._finish_llm_activation(selection, result=keys)
 
-    async def _connect_first_model(self, current: ResolvedLLMConfig, *, skip_status: str | None = None) -> None:
+    async def _connect_first_model(self, current: ResolvedLLMConfig, *, report_skip: bool = False) -> None:
         from tabulaflow.app.tui.screens.config import connect_first_model
 
         selection = await connect_first_model(
@@ -886,41 +870,11 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             catalog_loader=self._model_catalog.get,
             vllm_discovery=self._vllm_discovery,
         )
-        if selection is None and skip_status is not None:
-            await self._publish_initialization_status(Text(skip_status, style="dim"))
-        self._apply_llm_selection(selection)
-
-    async def _resolve_automatic_vllm(self, selection: ResolvedLLMConfig) -> tuple[ResolvedLLMConfig, str | None]:
-        if selection.selection is not None or selection.config is not None or not self._vllm_discovery.base_url:
-            return selection, None
-
-        await self._show_initialization_spinner("Discovering vLLM models...")
-        result = await self._vllm_discovery.warm()
-        if result is None:
-            return selection, None
-        if len(result.models) == 1:
-            model = result.models[0]
-            config = LLMConfig(
-                main=LLMRoleConfig(model=model, effort="medium"),
-                subagent=LLMRoleConfig(model=model, effort="medium"),
+        if selection is None and report_skip:
+            await self._publish_initialization_status(
+                Text("No model connected · Run /config to connect one.", style="dim")
             )
-            connection = selection.endpoint_connections.get("vllm")
-            automatic_env = "VLLM_BASE_URL" if connection is None or connection.source == "environment" else None
-            return ResolvedLLMConfig(
-                None,
-                config,
-                automatic_env,
-                connection_preferences=selection.connection_preferences,
-                endpoint_connections=selection.endpoint_connections,
-            ), None
-        return selection, self._vllm_discovery_status(result)
-
-    def _vllm_discovery_status(self, result: VLLMDiscoveryResult) -> str:
-        endpoint = self._vllm_discovery.endpoint_label or "configured endpoint"
-        if result.error:
-            return f"No model connected · vLLM discovery failed at {endpoint}: {result.error}. Retry in /config."
-        count = len(result.models)
-        return f"No model connected · {count} vLLM models discovered at {endpoint}. Choose one in /config."
+        self._apply_llm_selection(selection)
 
     async def _show_initialization_spinner(self, label: str) -> None:
         if self._initialization_spinner is not None:
@@ -966,11 +920,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             message.append(self._llm_unavailable_message())
         else:
             self._llm_activation_error = None
-            message = _llm_config_success_message(
-                config,
-                result,
-                automatic_env=selection.automatic_env,
-            )
+            message = _llm_config_success_message(config, result)
         await self._publish_initialization_status(message)
         input_bar = self.query_one("#input-bar", HistoryInput)
         if len(self.screen_stack) == 1:

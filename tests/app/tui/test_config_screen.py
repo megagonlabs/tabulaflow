@@ -23,7 +23,7 @@ from tabulaflow.app.config import (
 )
 from tabulaflow.app.credentials import APIKeyStore
 from tabulaflow.app.model_catalog import VLLMDiscoveryResult, VLLMModelDiscovery
-from tabulaflow.app.providers import provider_spec
+from tabulaflow.app.providers import PROVIDER_SPECS, provider_spec
 from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen, connect_first_model
 from tabulaflow.app.tui.screens.providers import (
     APIKeySelection,
@@ -40,6 +40,13 @@ _TEST_MODEL_CATALOG = (
     "anthropic:claude-sonnet-5",
     *(f"openai:model-{index}" for index in range(40)),
 )
+
+
+@pytest.fixture(autouse=True)
+def _clear_provider_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for provider in PROVIDER_SPECS:
+        for variable in provider.api_key_vars:
+            monkeypatch.delenv(variable, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -753,6 +760,23 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         assert _text(picker, "#provider-picker-filter") == "Filter: anth"
         assert "Anthropic" in _text(picker, "#provider-options")
         assert "OpenAI" not in _text(picker, "#provider-options")
+
+
+async def test_provider_picker_starts_on_first_detected_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-groq-test")
+    monkeypatch.setenv("MISTRAL_API_KEY", "mistral-test")
+    picker = ProviderPickerScreen("")
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test() as pilot:
+        await pilot.pause()
+        options = _text(picker, "#provider-options").splitlines()
+        assert "❯   Groq  key detected" in options
+        assert "    Mistral  key detected" in options
+        assert "    DeepSeek" in options
 
 
 async def test_provider_picker_lists_one_kimi_provider() -> None:

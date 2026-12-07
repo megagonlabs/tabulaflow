@@ -152,6 +152,11 @@ def provider_spec(provider_id: str) -> ProviderSpec:
     return _PROVIDER_BY_ID.get(provider_id, ProviderSpec(provider_id, provider_id))
 
 
+def api_key_detected(provider: ProviderSpec) -> bool:
+    """Whether the environment sets one of the provider's API keys."""
+    return any(os.getenv(variable, "").strip() for variable in provider.api_key_vars)
+
+
 def resolve_provider_connection(
     provider: ProviderSpec,
     endpoint_connections: Mapping[str, EndpointConnection],

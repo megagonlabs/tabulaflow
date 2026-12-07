@@ -32,7 +32,7 @@ def _config() -> LLMConfig:
     )
 
 
-def test_default_config_is_automatic() -> None:
+def test_default_config_is_unset() -> None:
     assert AppConfig().llm is None
 
 
@@ -160,17 +160,9 @@ def test_resolve_explicit_and_off() -> None:
     assert resolve_llm_config(AppConfig(llm=LLM_OFF)) == ResolvedLLMConfig(LLM_OFF, None)
 
 
-def test_resolve_automatic_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
-    assert resolve_llm_config(AppConfig()) == ResolvedLLMConfig(None, ANTHROPIC_DEFAULT_LLM_CONFIG, "ANTHROPIC_API_KEY")
+def test_unset_config_resolves_to_no_model_even_with_environment_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "key")
-    assert resolve_llm_config(AppConfig()) == ResolvedLLMConfig(None, OPENAI_DEFAULT_LLM_CONFIG, "OPENAI_API_KEY")
-
-
-def test_resolve_without_credentials_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
     assert resolve_llm_config(AppConfig()) == ResolvedLLMConfig(None, None)
 
 

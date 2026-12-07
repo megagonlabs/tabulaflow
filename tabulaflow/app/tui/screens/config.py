@@ -19,7 +19,6 @@ from textual.widgets import Static
 from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
 from tabulaflow.app.config import (
-    ANTHROPIC_DEFAULT_LLM_CONFIG,
     APP_CONFIG_PATH,
     LLM_OFF,
     LLM_REQUEST_RATE_OPTIONS,
@@ -30,7 +29,6 @@ from tabulaflow.app.config import (
     LLMConfig,
     LLMRoleConfig,
     ResolvedLLMConfig,
-    has_api_key,
 )
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import (
@@ -542,14 +540,7 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         self._endpoint_connections = dict(current.endpoint_connections)
         self._credentials_changed = False
         self._enabled = current.config is not None
-        default = (
-            ANTHROPIC_DEFAULT_LLM_CONFIG
-            if not has_api_key("openai", "OPENAI_API_KEY")
-            and has_api_key("anthropic", "ANTHROPIC_API_KEY")
-            and not isinstance(self._connection_preferences.get("openai"), ChatGPTPreference)
-            else OPENAI_DEFAULT_LLM_CONFIG
-        )
-        self._config = (current.config or default).model_copy(deep=True)
+        self._config = (current.config or OPENAI_DEFAULT_LLM_CONFIG).model_copy(deep=True)
         self._initial_enabled = self._enabled
         self._initial_config = self._config.model_copy(deep=True)
         self._cursor = 0
