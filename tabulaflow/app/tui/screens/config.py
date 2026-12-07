@@ -28,7 +28,7 @@ from tabulaflow.app.config import (
     EndpointConnection,
     LLMConfig,
     LLMRoleConfig,
-    ResolvedLLMConfig,
+    AppConfig,
 )
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import (
@@ -502,7 +502,7 @@ class ModelPickerScreen(Screen[str | None]):
         return start, end, show_above, show_below
 
 
-class ConfigScreen(Screen[ResolvedLLMConfig | None]):
+class ConfigScreen(Screen[AppConfig | None]):
     """Full-screen editor for main-agent and subagent model settings."""
 
     DEFAULT_CSS = """
@@ -523,7 +523,7 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
 
     def __init__(
         self,
-        current: ResolvedLLMConfig,
+        current: AppConfig,
         *,
         catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
         vllm_discovery: VLLMModelDiscovery | None = None,
@@ -539,8 +539,8 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
         self._credentials_changed = False
-        self._enabled = current.config is not None
-        self._config = (current.config or OPENAI_DEFAULT_LLM_CONFIG).model_copy(deep=True)
+        self._enabled = current.llm_config is not None
+        self._config = (current.llm_config or OPENAI_DEFAULT_LLM_CONFIG).model_copy(deep=True)
         self._initial_enabled = self._enabled
         self._initial_config = self._config.model_copy(deep=True)
         self._cursor = 0
@@ -666,21 +666,10 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
     def action_close(self) -> None:
         if not self.dirty:
             self.dismiss(None)
-        elif not self._enabled:
-            self.dismiss(
-                ResolvedLLMConfig(
-                    LLM_OFF,
-                    None,
-                    connection_preferences=self._connection_preferences,
-                    endpoint_connections=self._endpoint_connections,
-                )
-            )
         else:
-            config = self._config.model_copy(deep=True)
             self.dismiss(
-                ResolvedLLMConfig(
-                    config,
-                    config,
+                AppConfig(
+                    llm=self._config.model_copy(deep=True) if self._enabled else LLM_OFF,
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
                 )
@@ -746,13 +735,13 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
 
 async def connect_first_model(
     app: App[Any],
-    current: ResolvedLLMConfig,
+    current: AppConfig,
     *,
     catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
     vllm_discovery: VLLMModelDiscovery | None = None,
     credential_store: APIKeyStore | None = None,
     chatgpt_oauth: ChatGPTOAuth | None = None,
-) -> ResolvedLLMConfig | None:
+) -> AppConfig | None:
     """Guide connecting a first model provider; must run in a worker.
 
     Providers with recommended models start with them; others open the model
@@ -772,7 +761,7 @@ async def connect_first_model(
         if provider is None:
             return None
         if provider == LLM_OFF:
-            return ResolvedLLMConfig(LLM_OFF, None, connection_preferences=preferences, endpoint_connections=endpoints)
+            return AppConfig(llm=LLM_OFF, connection_preferences=preferences, endpoint_connections=endpoints)
         connected = await connect_provider(
             app,
             provider,
@@ -803,7 +792,7 @@ async def connect_first_model(
             if model is None:
                 continue
             config = LLMConfig(main=LLMRoleConfig(model=model), subagent=LLMRoleConfig(model=model))
-        return ResolvedLLMConfig(config, config, connection_preferences=preferences, endpoint_connections=endpoints)
+        return AppConfig(llm=config, connection_preferences=preferences, endpoint_connections=endpoints)
 
 
 def _starting_config(provider: ProviderSpec, connected: ProviderConnection) -> LLMConfig | None:

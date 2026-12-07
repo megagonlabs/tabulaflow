@@ -9,19 +9,16 @@ from tabulaflow.app.config import (
     ANTHROPIC_DEFAULT_LLM_CONFIG,
     LLM_OFF,
     OPENAI_DEFAULT_LLM_CONFIG,
-    AppConfig,
     APIKeyPreference,
     EndpointConnection,
     InvalidAppConfigError,
     LLMConfig,
     LLMRoleConfig,
-    ResolvedLLMConfig,
+    AppConfig,
     fanout_concurrency_for_rpm,
     load_app_config,
     model_supports_apply_patch,
-    resolve_llm_config,
     save_app_config,
-    update_app_config,
 )
 
 
@@ -47,9 +44,9 @@ def test_anthropic_defaults_use_claude_5() -> None:
 
 
 def test_resolved_config_exposes_effective_request_rate() -> None:
-    assert ResolvedLLMConfig(None, None).requests_per_minute == 300
+    assert AppConfig(llm=None).requests_per_minute == 300
     config = _config().model_copy(update={"requests_per_minute": 1500})
-    assert ResolvedLLMConfig(config, config).requests_per_minute == 1500
+    assert AppConfig(llm=config).requests_per_minute == 1500
 
 
 @pytest.mark.parametrize(
@@ -154,22 +151,12 @@ def test_invalid_config_gets_a_concise_validation_error(tmp_path: Path) -> None:
     )
 
 
-def test_resolve_explicit_and_off() -> None:
+def test_llm_config_is_set_only_for_connected_models() -> None:
     config = _config()
-    assert resolve_llm_config(AppConfig(llm=config)) == ResolvedLLMConfig(config, config)
-    assert resolve_llm_config(AppConfig(llm=LLM_OFF)) == ResolvedLLMConfig(LLM_OFF, None)
-
-
-def test_unset_config_resolves_to_no_model_even_with_environment_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "key")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
-    assert resolve_llm_config(AppConfig()) == ResolvedLLMConfig(None, None)
-
-
-def test_update_app_config(tmp_path: Path) -> None:
-    path = str(tmp_path / "app_config.json")
-    update_app_config(path, llm=_config())
-    assert load_app_config(path).llm == _config()
+    assert AppConfig(llm=config).llm_config == config
+    assert AppConfig(llm=LLM_OFF).llm_config is None
+    assert AppConfig().llm_config is None
+    assert AppConfig().requests_per_minute == 300
 
 
 @pytest.mark.parametrize(

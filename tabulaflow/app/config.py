@@ -6,8 +6,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal, TypeAlias
+from typing import Annotated, Literal, TypeAlias
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -157,52 +156,31 @@ class AppConfig(BaseModel):
     to use the app without one.
     """
 
-    model_config = ConfigDict(validate_assignment=True, protected_namespaces=(), extra="forbid")
+    model_config = ConfigDict(frozen=True, protected_namespaces=(), extra="forbid")
 
     llm: LLMConfig | Literal["off"] | None = None
     connection_preferences: dict[str, ConnectionPreference] = Field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = Field(default_factory=dict)
 
-
-@dataclass(frozen=True)
-class ResolvedLLMConfig:
-    """Persisted LLM and connection intent paired with its effective runtime configuration."""
-
-    selection: LLMConfig | Literal["off"] | None
-    config: LLMConfig | None
-    connection_preferences: dict[str, ConnectionPreference] = field(default_factory=dict)
-    endpoint_connections: dict[str, EndpointConnection] = field(default_factory=dict)
+    @property
+    def llm_config(self) -> LLMConfig | None:
+        """Return the configured models, or None without a connected model."""
+        return self.llm if isinstance(self.llm, LLMConfig) else None
 
     @property
     def requests_per_minute(self) -> LLMRequestsPerMinute:
-        """Return the active request rate, including the app default."""
-        return self.config.requests_per_minute if self.config is not None else 300
+        """Return the configured request rate, including the app default."""
+        return self.llm_config.requests_per_minute if self.llm_config is not None else 300
 
     @property
     def runtime_config(self) -> LLMConfig | None:
-        """Return the effective configuration with models routed through their connections."""
-        if self.config is None:
+        """Return the configured models routed through their connections."""
+        if self.llm_config is None:
             return None
-        config = self.config.model_copy(deep=True)
+        config = self.llm_config.model_copy(deep=True)
         for role in (config.main, config.subagent):
             role.model = runtime_model(role.model, self.connection_preferences)
         return config
-
-    def __post_init__(self) -> None:
-        if self.selection is not None and self.selection != LLM_OFF and not isinstance(self.selection, LLMConfig):
-            raise ValueError("LLM selection must be unset, off, or an LLM configuration")
-        if self.selection != self.config and not (self.selection == LLM_OFF and self.config is None):
-            raise ValueError("An LLM selection must be its effective configuration")
-
-
-def resolve_llm_config(config: AppConfig) -> ResolvedLLMConfig:
-    """Resolve persisted intent into the effective runtime configuration."""
-    return ResolvedLLMConfig(
-        config.llm,
-        config.llm if isinstance(config.llm, LLMConfig) else None,
-        connection_preferences=config.connection_preferences,
-        endpoint_connections=config.endpoint_connections,
-    )
 
 
 def load_app_config(path: str = APP_CONFIG_PATH) -> AppConfig:
@@ -237,11 +215,3 @@ def save_app_config(config: AppConfig, path: str = APP_CONFIG_PATH) -> None:
         json.dump(config.model_dump(mode="json", exclude_unset=True), f, indent=2)
         f.write("\n")
     os.replace(tmp, path)
-
-
-def update_app_config(path: str = APP_CONFIG_PATH, **prefs: Any) -> None:
-    """Load, update, validate, and save app preferences."""
-    config = load_app_config(path)
-    data = config.model_dump(mode="python")
-    data.update(prefs)
-    save_app_config(AppConfig.model_validate(data), path)

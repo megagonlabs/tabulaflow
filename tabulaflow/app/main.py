@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from tabulaflow.app.config import ResolvedLLMConfig
+from tabulaflow.app.config import AppConfig
 
 if TYPE_CHECKING:
     from tabulaflow.agents import AgentRuntimeConfig
@@ -40,13 +40,13 @@ def _app_agent_runtime_config(max_llm_requests_per_minute: int = 300) -> AgentRu
     )
 
 
-def _resolve_startup_llm_config() -> ResolvedLLMConfig:
-    from tabulaflow.app.config import load_app_config, resolve_llm_config
+def _load_startup_config() -> AppConfig:
+    from tabulaflow.app.config import load_app_config
     from tabulaflow.app.credentials import activate_connections
 
     config = load_app_config()
     activate_connections(config.connection_preferences, config.endpoint_connections)
-    return resolve_llm_config(config)
+    return config
 
 
 def run_chat(
@@ -66,13 +66,13 @@ def run_chat(
     from tabulaflow.app.tui import run_tui
 
     initialize_agent_runtime(_app_agent_runtime_config())
-    startup_llm = _resolve_startup_llm_config()
-    set_llm_requests_per_minute(startup_llm.requests_per_minute)
+    app_config = _load_startup_config()
+    set_llm_requests_per_minute(app_config.requests_per_minute)
 
     logging.basicConfig(level=logging.WARNING)
     asyncio.run(
         run_tui(
-            llm_config=startup_llm,
+            app_config=app_config,
             llm_service_tier=llm_service_tier.value,
             enable_schema_cache=enable_schema_cache,
             log_level=getattr(logging, log_level.name),

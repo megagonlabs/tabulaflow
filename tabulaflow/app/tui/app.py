@@ -34,8 +34,8 @@ from tabulaflow.app.tui.commands import (
 from tabulaflow.app.config import (
     LLM_OFF,
     LLMConfig,
-    ResolvedLLMConfig,
-    update_app_config,
+    AppConfig,
+    save_app_config,
 )
 from tabulaflow.app.credentials import activate_connections, mask_api_key
 from tabulaflow.app.model_catalog import ModelCatalog, VLLMModelDiscovery
@@ -358,7 +358,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
     def __init__(
         self,
         *,
-        llm_config: ResolvedLLMConfig,
+        app_config: AppConfig,
         runtime_paths: RuntimePaths,
         project_dir: Path,
         llm_service_tier: ServiceTier = "default",
@@ -372,7 +372,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
 
         super().__init__()
         self.error_console = Console(color_system=None, markup=False, highlight=False, stderr=True)
-        self._llm_config = llm_config
+        self._app_config = app_config
         self._llm_service_tier = llm_service_tier
         self._enable_schema_cache = enable_schema_cache
         self._log_level = log_level
@@ -441,7 +441,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         self._ensure_browser_pane()
         self.run_worker(self._model_catalog.warm(), exclusive=True, group="model-catalog")
         self.run_worker(self._vllm_discovery.warm(), exclusive=True, group="vllm-discovery")
-        self.call_after_refresh(self._start_llm_activation, self._llm_config)
+        self.call_after_refresh(self._start_llm_activation, self._app_config)
 
     def on_text_selected(self, event: events.TextSelected) -> None:
         """Auto-copy the chat selection to the clipboard when a drag ends.
@@ -801,16 +801,16 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         except Exception:
             return
         url = self._browser_pane.url if self._browser_pane is not None else None
-        if self._llm_config.config is not None:
-            model_status_label = model_label(self._llm_config.config.main.model)
-        elif self._llm_config.selection == LLM_OFF:
+        if self._app_config.llm_config is not None:
+            model_status_label = model_label(self._app_config.llm_config.main.model)
+        elif self._app_config.llm == LLM_OFF:
             model_status_label = "LLM off"
         else:
             model_status_label = "No model"
         model_status.update(Text(f"{model_status_label} · {_compact_project_dir(self._project_dir)}", style="dim"))
         url_status.update(Text(f"View in browser: {url}" if url else "", style="dim"))
 
-    def _start_llm_activation(self, selection: ResolvedLLMConfig) -> None:
+    def _start_llm_activation(self, selection: AppConfig) -> None:
         """Initialize the confirmed LLM option in the background."""
         self._llm_activation_in_progress = True
         self._llm_activation_error = None
@@ -820,17 +820,17 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             group="llm-activation",
         )
 
-    async def _activate_llm_option(self, selection: ResolvedLLMConfig) -> None:
+    async def _activate_llm_option(self, selection: AppConfig) -> None:
         """Activate a confirmed LLM configuration or LLM off."""
         try:
             await self._activate_llm_selection(selection)
         finally:
             self._llm_activation_in_progress = False
 
-    async def _activate_llm_selection(self, selection: ResolvedLLMConfig) -> None:
+    async def _activate_llm_selection(self, selection: AppConfig) -> None:
         import asyncio
 
-        self._llm_config = selection
+        self._app_config = selection
         config = selection.runtime_config
         if self._session is None:
             await self._show_initialization_spinner("Initializing session...")
@@ -842,7 +842,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         if config is None:
             session.activate_llm_config(None)
-            if selection.selection is None:
+            if selection.llm is None:
                 await self._remove_initialization_spinner()
                 self.run_worker(
                     self._connect_first_model(selection, report_skip=True), exclusive=True, group="first-model"
@@ -861,7 +861,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         await self._finish_llm_activation(selection, result=keys)
 
-    async def _connect_first_model(self, current: ResolvedLLMConfig, *, report_skip: bool = False) -> None:
+    async def _connect_first_model(self, current: AppConfig, *, report_skip: bool = False) -> None:
         from tabulaflow.app.tui.screens.config import connect_first_model
 
         selection = await connect_first_model(
@@ -907,11 +907,11 @@ class TabulaflowApp(App[None], inherit_bindings=False):
 
     async def _finish_llm_activation(
         self,
-        selection: ResolvedLLMConfig,
+        selection: AppConfig,
         *,
         result: tuple[str | None, str | None] | Exception,
     ) -> None:
-        config = selection.config
+        config = selection.llm_config
         if config is None:
             raise RuntimeError("Cannot finish activation without an LLM configuration.")
         if isinstance(result, Exception):
@@ -1053,7 +1053,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             if self._session is not None:
                 return self._session
             session = await AppSession.create(
-                llm_config=self._llm_config.runtime_config,
+                llm_config=self._app_config.runtime_config,
                 runtime_paths=self._runtime_paths,
                 project_dir=self._project_dir,
                 llm_service_tier=self._llm_service_tier,
@@ -1242,12 +1242,12 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         if result.action == "open_config":
             from tabulaflow.app.tui.screens.config import ConfigScreen
 
-            if self._llm_config.selection is None and self._llm_config.config is None:
-                self.run_worker(self._connect_first_model(self._llm_config), exclusive=True, group="first-model")
+            if self._app_config.llm is None:
+                self.run_worker(self._connect_first_model(self._app_config), exclusive=True, group="first-model")
                 return
             self.push_screen(
                 ConfigScreen(
-                    self._llm_config,
+                    self._app_config,
                     catalog_loader=self._model_catalog.get,
                     vllm_discovery=self._vllm_discovery,
                 ),
@@ -1330,7 +1330,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         input_bar.disabled = False
         input_bar.focus()
 
-    def _apply_llm_selection(self, selection: ResolvedLLMConfig | None) -> None:
+    def _apply_llm_selection(self, selection: AppConfig | None) -> None:
         self.call_after_refresh(self.query_one("#input-bar", HistoryInput).focus)
         if selection is None:
             return
@@ -1339,15 +1339,11 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         if session is None:
             raise RuntimeError("Config closed before the session was initialized.")
         activate_connections(selection.connection_preferences, selection.endpoint_connections)
-        if selection.config is not None:
-            session.apply_llm_request_rate(selection.config.requests_per_minute)
+        if selection.llm_config is not None:
+            session.apply_llm_request_rate(selection.llm_config.requests_per_minute)
         session.select_llm_config(selection.runtime_config)
-        self._llm_config = selection
-        update_app_config(
-            llm=selection.selection,
-            connection_preferences=selection.connection_preferences,
-            endpoint_connections=selection.endpoint_connections,
-        )
+        self._app_config = selection
+        save_app_config(selection)
         self._refresh_bottom_status()
         self._start_llm_activation(selection)
 
@@ -1397,7 +1393,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             # Build the detail as plain text (not interpolated into markup) so a
             # ``[...]`` in the exception message can't be parsed as a markup tag.
             error_text = Text.from_markup(f"[{ERROR}]Agent turn failed:[/] ")
-            config = self._llm_config.config
+            config = self._app_config.llm_config
             error_text.append(_format_agent_turn_failure(e, model=config.main.model if config is not None else None))
             msg = SystemMessage(error_text)
             await chat_log.mount(msg)
@@ -1454,7 +1450,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
 
 
 async def run_tui(
-    llm_config: ResolvedLLMConfig,
+    app_config: AppConfig,
     *,
     llm_service_tier: ServiceTier = "default",
     enable_schema_cache: bool = False,
@@ -1465,7 +1461,7 @@ async def run_tui(
 ) -> None:
     """Launch the Textual TUI app."""
     app = TabulaflowApp(
-        llm_config=llm_config,
+        app_config=app_config,
         runtime_paths=RuntimePaths.create(),
         project_dir=Path.cwd(),
         llm_service_tier=llm_service_tier,
