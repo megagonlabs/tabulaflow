@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
-from tabulaflow.app.config import ChatGPTPreference, ConnectionPreference
+from tabulaflow.app.config import (
+    ANTHROPIC_DEFAULT_LLM_CONFIG,
+    OPENAI_DEFAULT_LLM_CONFIG,
+    ChatGPTPreference,
+    ConnectionPreference,
+    EndpointConnection,
+    LLMConfig,
+    LLMRoleConfig,
+)
 
 CHATGPT_SUBSCRIPTION_LABEL = "ChatGPT subscription"
 
@@ -143,14 +152,20 @@ def provider_spec(provider_id: str) -> ProviderSpec:
     return _PROVIDER_BY_ID.get(provider_id, ProviderSpec(provider_id, provider_id))
 
 
+def api_key_detected(provider: ProviderSpec) -> bool:
+    """Whether the environment sets one of the provider's API keys."""
+    return any(os.getenv(variable, "").strip() for variable in provider.api_key_vars)
+
+
 def resolve_provider_connection(
     provider: ProviderSpec,
-    saved_url: str,
+    endpoint_connections: Mapping[str, EndpointConnection],
     *,
     use_default: bool = True,
 ) -> ProviderConnectionSpec | None:
     """Resolve the saved or environment connection, optionally using the runtime default."""
-    base_url = saved_url
+    saved = endpoint_connections.get(provider.id)
+    base_url = saved.base_url if saved is not None and saved.source == "saved" else ""
     if not base_url and (variable := provider.base_url_var) is not None:
         base_url = os.getenv(variable, "")
     base_url = base_url.strip().rstrip("/")
@@ -187,3 +202,17 @@ def connection_label(
     if isinstance(preference, ChatGPTPreference):
         return CHATGPT_SUBSCRIPTION_LABEL
     return connection.label if connection is not None else provider.name
+
+
+_DEFAULT_LLM_CONFIGS = {"openai": OPENAI_DEFAULT_LLM_CONFIG, "anthropic": ANTHROPIC_DEFAULT_LLM_CONFIG}
+
+
+def default_llm_config(provider: ProviderSpec, connection: ProviderConnectionSpec | None) -> LLMConfig | None:
+    """Return the models a new provider connection starts with, or None without recommendations."""
+    if (config := _DEFAULT_LLM_CONFIGS.get(provider.id)) is not None:
+        return config.model_copy(deep=True)
+    main = provider_recommendations(provider, connection, "main")
+    subagent = provider_recommendations(provider, connection, "subagent")
+    if not main or not subagent:
+        return None
+    return LLMConfig(main=LLMRoleConfig(model=main[0]), subagent=LLMRoleConfig(model=subagent[0]))

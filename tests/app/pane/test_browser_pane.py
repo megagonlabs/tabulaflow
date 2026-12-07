@@ -18,7 +18,7 @@ from typing import Any, cast
 import pandas as pd
 import pytest
 
-from tabulaflow.app.config import LLM_OFF, ResolvedLLMConfig
+from tabulaflow.app.config import LLM_OFF, AppConfig
 from tabulaflow.app.pane.cards import (
     ResultCardInput,
     render_result_data,
@@ -422,7 +422,7 @@ def test_manual_table_send_includes_data_view_meta(tmp_path: Path) -> None:
     df = pd.DataFrame({"sample_id": ["ex-0001", "ex-0002"], "answer": ["A", "B"]})
     runtime_paths = _runtime_paths(tmp_path)
     app = TabulaflowApp(
-        llm_config=ResolvedLLMConfig(LLM_OFF, None),
+        app_config=AppConfig(llm=LLM_OFF),
         runtime_paths=runtime_paths,
         project_dir=tmp_path,
     )
@@ -1015,7 +1015,7 @@ def test_view_card_in_browser_pane_marks_turn_as_manual(tmp_path: Path) -> None:
             pushed.append(turn)
 
     app = TabulaflowApp(
-        llm_config=ResolvedLLMConfig(LLM_OFF, None),
+        app_config=AppConfig(llm=LLM_OFF),
         runtime_paths=_runtime_paths(tmp_path),
         project_dir=tmp_path,
     )

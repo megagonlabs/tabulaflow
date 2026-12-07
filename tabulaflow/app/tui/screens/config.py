@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from rich.cells import cell_len, split_graphemes
 from rich.style import Style
 from rich.text import Text
 from textual import events
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import Screen
@@ -19,18 +19,16 @@ from textual.widgets import Static
 from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
 from tabulaflow.app.config import (
-    ANTHROPIC_DEFAULT_LLM_CONFIG,
     APP_CONFIG_PATH,
     LLM_OFF,
     LLM_REQUEST_RATE_OPTIONS,
     OPENAI_DEFAULT_LLM_CONFIG,
-    APIKeyPreference,
     ChatGPTPreference,
     ConnectionPreference,
     EndpointConnection,
+    LLMConfig,
     LLMRoleConfig,
-    ResolvedLLMConfig,
-    has_api_key,
+    AppConfig,
 )
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import (
@@ -45,19 +43,16 @@ from tabulaflow.app.providers import (
     ProviderConnectionSpec,
     ProviderSpec,
     connection_label,
+    default_llm_config,
     model_matches_connection,
     provider_recommendations,
     provider_spec,
     resolve_provider_connection,
 )
 from tabulaflow.app.tui.screens.providers import (
-    APIKeyScreen,
-    ChatGPTSelection,
-    ConnectionSelection,
-    ProviderConnectionScreen,
+    ProviderConnection,
     ProviderPickerScreen,
-    VLLMConnectionScreen,
-    VLLMConnectionSelection,
+    connect_provider,
 )
 from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
@@ -132,6 +127,7 @@ class ModelPickerScreen(Screen[str | None]):
         role: str,
         current: str,
         *,
+        provider: str | None = None,
         catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
         vllm_discovery: VLLMModelDiscovery | None = None,
         credential_store: APIKeyStore | None = None,
@@ -142,7 +138,7 @@ class ModelPickerScreen(Screen[str | None]):
     ) -> None:
         super().__init__()
         self._role = role
-        self._provider = current.partition(":")[0]
+        self._provider = provider or current.partition(":")[0]
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
@@ -259,10 +255,7 @@ class ModelPickerScreen(Screen[str | None]):
 
     def action_select(self) -> None:
         if self._cursor == 0:
-            self.app.push_screen(
-                ProviderPickerScreen(self._provider),
-                self._select_provider,
-            )
+            self.run_worker(self._change_connection(), group="connection", exclusive=True)
             return
         custom_model = self._custom_model
         model_index = self._cursor - 1
@@ -273,84 +266,28 @@ class ModelPickerScreen(Screen[str | None]):
         if 0 <= visible_index < len(self._visible):
             self.dismiss(self._visible[visible_index])
 
-    def _select_provider(self, provider: ProviderSpec | None) -> None:
-        if provider is None:
+    async def _change_connection(self) -> None:
+        provider = await self.app.push_screen_wait(ProviderPickerScreen(self._provider))
+        if not isinstance(provider, ProviderSpec):
             return
-        if provider.id == "vllm":
-            self.app.push_screen(
-                VLLMConnectionScreen(
-                    connection=self._endpoint_connections.get("vllm"),
-                    discovery=self._vllm_discovery,
-                    credential_store=self._credential_store,
-                ),
-                self._select_vllm_connection,
-            )
-            return
-        if not provider.api_key_vars:
-            self._change_provider(provider.id)
-            return
-        screen = (
-            ProviderConnectionScreen(
-                provider,
-                self._provider_connection(provider.id, use_default=False),
-                lambda connection: self._credential_screen(provider, connection),
-            )
-            if provider.connections
-            else self._credential_screen(provider, None)
-        )
-        self.app.push_screen(screen, lambda selected: self._select_connection(provider.id, selected))
-
-    def _credential_screen(
-        self, provider: ProviderSpec, connection: ProviderConnectionSpec | None,
-    ) -> APIKeyScreen:
-        return APIKeyScreen(
+        connected = await connect_provider(
+            self.app,
             provider,
+            self._connection_preferences,
+            self._endpoint_connections,
             credential_store=self._credential_store,
-            preferred_connection=self._connection_preferences.get(provider.id),
-            connection=connection,
+            vllm_discovery=self._vllm_discovery,
             chatgpt_oauth=self._chatgpt_oauth,
         )
-
-    def _select_connection(self, provider: str, selected: ConnectionSelection | None) -> None:
-        if selected is None:
+        if connected is None:
             return
         self._credentials_changed = True
-        if isinstance(selected, ChatGPTSelection):
-            self._connection_preferences["openai"] = ChatGPTPreference(source="chatgpt", credential_id=selected.account.id)
-            self._change_provider("openai")
+        self._connection_preferences = connected.connection_preferences
+        self._endpoint_connections = connected.endpoint_connections
+        if connected.models is not None and len(connected.models) == 1:
+            self.dismiss(connected.models[0])
             return
-        if selected.connection is not None:
-            self._endpoint_connections[provider] = EndpointConnection(
-                base_url=selected.connection.base_url,
-                source="saved",
-            )
-        if selected.source == "saved":
-            self._connection_preferences[provider] = APIKeyPreference(source="saved", variable=selected.variable)
-        else:
-            self._connection_preferences.pop(provider, None)
-        self._change_provider(provider)
-
-    def _select_vllm_connection(self, selected: VLLMConnectionSelection | None) -> None:
-        if selected is None:
-            return
-        self._credentials_changed = True
-        existing = self._endpoint_connections.get("vllm")
-        if selected.source == "saved":
-            self._endpoint_connections["vllm"] = EndpointConnection(base_url=selected.base_url, source="saved")
-            if selected.api_key:
-                self._connection_preferences["vllm"] = APIKeyPreference(source="saved", variable="VLLM_API_KEY")
-            else:
-                self._connection_preferences.pop("vllm", None)
-        else:
-            self._connection_preferences["vllm"] = APIKeyPreference(source="environment", variable="VLLM_API_KEY")
-            if existing is not None:
-                self._endpoint_connections["vllm"] = EndpointConnection(
-                    base_url=existing.base_url, source="environment"
-                )
-        if len(selected.models) == 1:
-            self.dismiss(selected.models[0])
-            return
-        self._change_provider("vllm")
+        self._change_provider(provider.id)
 
     def _change_provider(self, provider: str) -> None:
         self._provider = provider
@@ -424,7 +361,12 @@ class ModelPickerScreen(Screen[str | None]):
         if show_no_matches:
             options.append("  No matching models\n", style="dim")
             options.append("  Enter a custom model ID in provider:model format.\n", style="dim")
-        status_height = (3 if status is not None else 0) + (2 if show_no_matches else 0)
+        status_lines: list[Text] = (
+            list(Text(status, style="dim").wrap(self.app.console, max(1, options_widget.content_size.width - 2)))
+            if status is not None
+            else []
+        )
+        status_height = (2 + len(status_lines) if status_lines else 0) + (2 if show_no_matches else 0)
         if rows:
             start, end, show_above, show_below = self._model_window(
                 len(rows), options_widget.content_size.height - status_height
@@ -451,11 +393,14 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append("\n")
             if show_below:
                 options.append(f"  ↓ {len(rows) - end} more", style="dim")
-        if status is not None:
+        if status_lines:
             if options.plain and not options.plain.endswith("\n"):
                 options.append("\n")
-            options.append("\n\n")
-            options.append(f"  {status}", style="dim")
+            options.append("\n")
+            for line in status_lines:
+                line.rstrip()
+                options.append("\n  ")
+                options.append_text(line)
         options_widget.update(options)
 
         provider_selected = self._cursor == 0
@@ -473,16 +418,8 @@ class ModelPickerScreen(Screen[str | None]):
         )
         self.query_one("#model-picker-hint", Static).update(hint)
 
-    def _provider_connection(
-        self, provider: str | None = None, *, use_default: bool = True,
-    ) -> ProviderConnectionSpec | None:
-        provider_id = provider or self._provider
-        saved = self._endpoint_connections.get(provider_id)
-        return resolve_provider_connection(
-            provider_spec(provider_id),
-            saved.base_url if saved is not None and saved.source == "saved" else "",
-            use_default=use_default,
-        )
+    def _provider_connection(self, provider: str | None = None) -> ProviderConnectionSpec | None:
+        return resolve_provider_connection(provider_spec(provider or self._provider), self._endpoint_connections)
 
     def _provider_models(self, provider: str | None = None) -> tuple[str, ...]:
         if self._lists_provider_models(provider):
@@ -573,7 +510,7 @@ class ModelPickerScreen(Screen[str | None]):
         return start, end, show_above, show_below
 
 
-class ConfigScreen(Screen[ResolvedLLMConfig | None]):
+class ConfigScreen(Screen[AppConfig | None]):
     """Full-screen editor for main-agent and subagent model settings."""
 
     DEFAULT_CSS = """
@@ -594,7 +531,7 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
 
     def __init__(
         self,
-        current: ResolvedLLMConfig,
+        current: AppConfig,
         *,
         catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
         vllm_discovery: VLLMModelDiscovery | None = None,
@@ -610,15 +547,8 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
         self._credentials_changed = False
-        self._enabled = current.config is not None
-        default = (
-            ANTHROPIC_DEFAULT_LLM_CONFIG
-            if not has_api_key("openai", "OPENAI_API_KEY")
-            and has_api_key("anthropic", "ANTHROPIC_API_KEY")
-            and not isinstance(self._connection_preferences.get("openai"), ChatGPTPreference)
-            else OPENAI_DEFAULT_LLM_CONFIG
-        )
-        self._config = (current.config or default).model_copy(deep=True)
+        self._enabled = current.llm_config is not None
+        self._config = (current.llm_config or OPENAI_DEFAULT_LLM_CONFIG).model_copy(deep=True)
         self._initial_enabled = self._enabled
         self._initial_config = self._config.model_copy(deep=True)
         self._cursor = 0
@@ -734,11 +664,7 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         self._refresh()
 
     def _provider_connection(self, provider: str) -> ProviderConnectionSpec | None:
-        saved = self._endpoint_connections.get(provider)
-        return resolve_provider_connection(
-            provider_spec(provider),
-            saved.base_url if saved is not None and saved.source == "saved" else "",
-        )
+        return resolve_provider_connection(provider_spec(provider), self._endpoint_connections)
 
     def _connection_label(self, provider: str) -> str:
         return connection_label(
@@ -748,21 +674,10 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
     def action_close(self) -> None:
         if not self.dirty:
             self.dismiss(None)
-        elif not self._enabled:
-            self.dismiss(
-                ResolvedLLMConfig(
-                    LLM_OFF,
-                    None,
-                    connection_preferences=self._connection_preferences,
-                    endpoint_connections=self._endpoint_connections,
-                )
-            )
         else:
-            config = self._config.model_copy(deep=True)
             self.dismiss(
-                ResolvedLLMConfig(
-                    config,
-                    config,
+                AppConfig(
+                    llm=self._config.model_copy(deep=True) if self._enabled else LLM_OFF,
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
                 )
@@ -824,3 +739,74 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
             hint.append("Enter", style=KEY_HINT)
             hint.append(" Change", style="dim")
         self.query_one("#config-hint", Static).update(hint)
+
+
+async def connect_first_model(
+    app: App[Any],
+    current: AppConfig,
+    *,
+    catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
+    vllm_discovery: VLLMModelDiscovery | None = None,
+    credential_store: APIKeyStore | None = None,
+    chatgpt_oauth: ChatGPTOAuth | None = None,
+) -> AppConfig | None:
+    """Guide connecting a first model provider; must run in a worker.
+
+    Providers with recommended models start with them; others open the model
+    picker, and the chosen model serves both agent roles.
+
+    Returns:
+        The connected configuration, LLM off when the user chooses to explore
+        data without a model, or None when the user skips.
+    """
+    credential_store = credential_store or APIKeyStore()
+    vllm_discovery = vllm_discovery or VLLMModelDiscovery()
+    chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
+    preferences = dict(current.connection_preferences)
+    endpoints = dict(current.endpoint_connections)
+    while True:
+        provider = await app.push_screen_wait(ProviderPickerScreen("", offer_no_model=True))
+        if provider is None:
+            return None
+        if provider == LLM_OFF:
+            return AppConfig(llm=LLM_OFF, connection_preferences=preferences, endpoint_connections=endpoints)
+        connected = await connect_provider(
+            app,
+            provider,
+            preferences,
+            endpoints,
+            credential_store=credential_store,
+            vllm_discovery=vllm_discovery,
+            chatgpt_oauth=chatgpt_oauth,
+        )
+        if connected is None:
+            continue
+        preferences, endpoints = connected.connection_preferences, connected.endpoint_connections
+        config = _starting_config(provider, connected)
+        if config is None:
+            picker = ModelPickerScreen(
+                "main",
+                "",
+                provider=provider.id,
+                catalog_loader=catalog_loader,
+                vllm_discovery=vllm_discovery,
+                credential_store=credential_store,
+                connection_preferences=preferences,
+                endpoint_connections=endpoints,
+                chatgpt_oauth=chatgpt_oauth,
+            )
+            model = await app.push_screen_wait(picker)
+            preferences, endpoints = picker.connection_preferences, picker.endpoint_connections
+            if model is None:
+                continue
+            config = LLMConfig(main=LLMRoleConfig(model=model), subagent=LLMRoleConfig(model=model))
+        return AppConfig(llm=config, connection_preferences=preferences, endpoint_connections=endpoints)
+
+
+def _starting_config(provider: ProviderSpec, connected: ProviderConnection) -> LLMConfig | None:
+    if connected.models is None:
+        return default_llm_config(provider, resolve_provider_connection(provider, connected.endpoint_connections))
+    if len(connected.models) != 1:
+        return None
+    model = connected.models[0]
+    return LLMConfig(main=LLMRoleConfig(model=model), subagent=LLMRoleConfig(model=model))

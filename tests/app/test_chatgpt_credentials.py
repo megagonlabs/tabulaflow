@@ -8,13 +8,11 @@ from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
 
 from tabulaflow.app.config import (
     OPENAI_DEFAULT_LLM_CONFIG,
-    AppConfig,
     ChatGPTPreference,
     ConnectionPreference,
     InvalidAppConfigError,
-    ResolvedLLMConfig,
+    AppConfig,
     load_app_config,
-    resolve_llm_config,
     runtime_model,
     save_app_config,
 )
@@ -64,15 +62,6 @@ def test_legacy_credential_preferences_are_rejected(tmp_path: Path) -> None:
     assert path.read_text() == contents
 
 
-def test_chatgpt_preference_overrides_environment_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "environment-key")
-
-    resolved = resolve_llm_config(AppConfig(connection_preferences=_CHATGPT))
-
-    assert resolved.config == OPENAI_DEFAULT_LLM_CONFIG
-    assert resolved.automatic_env is None
-
-
 @pytest.mark.parametrize(
     ("model", "preferences", "expected"),
     [
@@ -89,14 +78,14 @@ def test_runtime_model_routes_openai_models_through_the_chatgpt_subscription(
 
 def test_runtime_config_routes_both_roles_and_keeps_the_saved_selection() -> None:
     config = OPENAI_DEFAULT_LLM_CONFIG.model_copy(deep=True)
-    resolved = ResolvedLLMConfig(config, config, connection_preferences=_CHATGPT)
+    resolved = AppConfig(llm=config, connection_preferences=_CHATGPT)
 
     runtime = resolved.runtime_config
 
     assert runtime is not None
     assert runtime.main.model == "openai-codex:gpt-5.6-sol"
     assert runtime.subagent.model == "openai-codex:gpt-5.6-luna"
-    assert resolved.config == OPENAI_DEFAULT_LLM_CONFIG
+    assert resolved.llm_config == OPENAI_DEFAULT_LLM_CONFIG
 
 
 def test_flat_credentials_are_rejected_without_migration(tmp_path: Path) -> None:

@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from tabulaflow.agents.runtime import ProviderCredentials, _reset_agent_runtime_for_tests, provider_credentials
-from tabulaflow.app.config import AppConfig, APIKeyPreference, EndpointConnection, ResolvedLLMConfig
+from tabulaflow.app.config import APIKeyPreference, EndpointConnection, AppConfig
 from tabulaflow.app.credentials import APIKeyStore
-from tabulaflow.app.main import _app_agent_runtime_config, _resolve_startup_llm_config
+from tabulaflow.app.main import _app_agent_runtime_config, _load_startup_config
 from tabulaflow.app.tui import app as tui
 
 
@@ -36,7 +36,7 @@ def test_resolve_startup_uses_app_config(monkeypatch: pytest.MonkeyPatch) -> Non
     import tabulaflow.app.config as app_config
 
     monkeypatch.setattr(app_config, "load_app_config", lambda: AppConfig(llm="off"))
-    assert _resolve_startup_llm_config() == ResolvedLLMConfig("off", None)
+    assert _load_startup_config() == AppConfig(llm="off")
 
 
 def test_resolve_startup_without_credentials_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,7 +45,7 @@ def test_resolve_startup_without_credentials_is_off(monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(app_config, "load_app_config", lambda: AppConfig())
-    assert _resolve_startup_llm_config() == ResolvedLLMConfig(None, None)
+    assert _load_startup_config() == AppConfig(llm=None)
 
 
 class _FakeStdout:
@@ -94,7 +94,7 @@ async def test_run_tui_restores_terminal_modes(
     monkeypatch.setattr(sys, "__stdout__", stdout)
     monkeypatch.setattr(tui, "TabulaflowApp", _FakeRunTuiApp)
 
-    config = ResolvedLLMConfig("off", None)
+    config = AppConfig(llm="off")
     if error is None:
         await tui.run_tui(config)
     else:
@@ -107,7 +107,7 @@ async def test_run_tui_restores_terminal_modes(
     assert stdout.flushed is True
 
 
-def test_startup_serves_saved_credentials_before_automatic_selection(
+def test_startup_serves_saved_credentials_without_modifying_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import tabulaflow.app.config as app_config
@@ -117,9 +117,8 @@ def test_startup_serves_saved_credentials_before_automatic_selection(
     monkeypatch.setattr(app_config, "load_app_config", lambda: AppConfig())
     APIKeyStore(tmp_path / "credentials.json").save("ANTHROPIC_API_KEY", "saved-key")
 
-    result = _resolve_startup_llm_config()
+    _load_startup_config()
 
-    assert result.automatic_env == "ANTHROPIC_API_KEY"
     assert provider_credentials() == {"anthropic": ProviderCredentials(api_key="saved-key")}
     assert "ANTHROPIC_API_KEY" not in os.environ
 
@@ -140,7 +139,7 @@ def test_startup_applies_saved_connections_without_modifying_environment(
     monkeypatch.setenv("VLLM_API_KEY", "environment-key")
     APIKeyStore(tmp_path / "credentials.json").save("VLLM_API_KEY", "saved-key")
 
-    result = _resolve_startup_llm_config()
+    result = _load_startup_config()
 
     assert result.connection_preferences == {"vllm": preference}
     assert result.endpoint_connections == {"vllm": connection}

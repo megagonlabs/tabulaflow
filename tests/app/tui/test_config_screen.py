@@ -12,11 +12,19 @@ from textual.style import Style
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from tabulaflow.app.config import EndpointConnection, APIKeyPreference, LLMConfig, LLMRoleConfig, ResolvedLLMConfig
+from tabulaflow.app.config import (
+    LLM_OFF,
+    OPENAI_DEFAULT_LLM_CONFIG,
+    APIKeyPreference,
+    EndpointConnection,
+    LLMConfig,
+    LLMRoleConfig,
+    AppConfig,
+)
 from tabulaflow.app.credentials import APIKeyStore
 from tabulaflow.app.model_catalog import VLLMDiscoveryResult, VLLMModelDiscovery
-from tabulaflow.app.providers import provider_spec
-from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen
+from tabulaflow.app.providers import PROVIDER_SPECS, provider_spec
+from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen, connect_first_model
 from tabulaflow.app.tui.screens.providers import (
     APIKeySelection,
     APIKeyScreen,
@@ -32,6 +40,13 @@ _TEST_MODEL_CATALOG = (
     "anthropic:claude-sonnet-5",
     *(f"openai:model-{index}" for index in range(40)),
 )
+
+
+@pytest.fixture(autouse=True)
+def _clear_provider_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for provider in PROVIDER_SPECS:
+        for variable in provider.api_key_vars:
+            monkeypatch.delenv(variable, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +91,7 @@ class _App(App[None]):
     def __init__(self, screen: ConfigScreen) -> None:
         super().__init__()
         self.screen_to_open = screen
-        self.results: list[ResolvedLLMConfig | None] = []
+        self.results: list[AppConfig | None] = []
 
     def on_mount(self) -> None:
         self.push_screen(self.screen_to_open, self.results.append)
@@ -97,7 +112,7 @@ def _active_screen(app: App[None]) -> Screen[object]:
 
 
 async def test_config_screen_shows_role_fields_and_exact_identifiers() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
         assert "‹ on ›" in _text(screen, "#field-enabled")
@@ -117,19 +132,19 @@ async def test_config_screen_shows_role_fields_and_exact_identifiers() -> None:
 
 
 async def test_request_rate_cycles_through_presets() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "down", "down", "down", "down", "right", "escape")
         await pilot.pause()
 
     result = app.results[0]
-    assert result is not None and result.config is not None
-    assert result.config.requests_per_minute == 600
+    assert result is not None and result.llm_config is not None
+    assert result.llm_config.requests_per_minute == 600
 
 
 async def test_config_title_and_spacing_match_the_plain_style() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
         title = screen.query_one("#config-title", Static).render()
@@ -141,7 +156,7 @@ async def test_config_title_and_spacing_match_the_plain_style() -> None:
 
 
 async def test_config_hint_omits_navigation_arrows() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
         hint = _text(screen, "#config-hint")
@@ -154,7 +169,7 @@ async def test_config_hint_omits_navigation_arrows() -> None:
 
 
 async def test_fields_are_edited_and_applied_atomically() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -170,22 +185,22 @@ async def test_fields_are_edited_and_applied_atomically() -> None:
         await pilot.press("escape")
         await pilot.pause()
         result = app.results[0]
-        assert result is not None and result.config is not None
-        assert result.config.main.model == "openai:gpt-6-astra"
-        assert result.config.subagent == _CONFIG.subagent
+        assert result is not None and result.llm_config is not None
+        assert result.llm_config.main.model == "openai:gpt-6-astra"
+        assert result.llm_config.subagent == _CONFIG.subagent
 
 
 async def test_disable_and_apply() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("enter", "escape")
         await pilot.pause()
-        assert app.results == [ResolvedLLMConfig("off", None)]
+        assert app.results == [AppConfig(llm="off")]
 
 
 async def test_disabled_llm_dims_and_skips_model_settings() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig("off", None))
+    screen = ConfigScreen(AppConfig(llm="off"))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "down")
@@ -201,7 +216,7 @@ async def test_disabled_llm_dims_and_skips_model_settings() -> None:
 
 
 async def test_escape_discards_clean_screen() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("escape")
@@ -210,7 +225,7 @@ async def test_escape_discards_clean_screen() -> None:
 
 
 async def test_reasoning_changes_inline_with_left_and_right() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "down", "right")
@@ -223,7 +238,7 @@ async def test_reasoning_changes_inline_with_left_and_right() -> None:
 
 
 async def test_non_model_options_rotate() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("right")
@@ -238,7 +253,7 @@ async def test_non_model_options_rotate() -> None:
 
 
 async def test_model_picker_filters_without_search_input() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter", *"astra")
@@ -349,7 +364,7 @@ async def test_model_picker_marks_the_current_model_independently_of_the_cursor(
 
 
 async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own_line() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
@@ -390,7 +405,7 @@ async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own
 
 
 async def test_filter_accepts_a_custom_model_identifier() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter", *"test:model")
@@ -523,11 +538,7 @@ async def test_changing_kimi_connection_repairs_other_incompatible_role() -> Non
     subscription = EndpointConnection(base_url="https://api.kimi.com/coding/v1", source="saved")
     metered = EndpointConnection(base_url="https://api.moonshot.cn/v1", source="saved")
     screen = ConfigScreen(
-        ResolvedLLMConfig(
-            config,
-            config,
-            endpoint_connections={"moonshotai": subscription},
-        )
+        AppConfig(llm=config, endpoint_connections={"moonshotai": subscription})
     )
     picker = ModelPickerScreen(
         "main",
@@ -577,11 +588,14 @@ async def test_model_picker_surfaces_vllm_discovery_failure() -> None:
 
     async with PickerApp().run_test() as pilot:
         await pilot.pause()
-        assert "vLLM · localhost:8000/v1: no valid vLLM models API found — check VLLM_BASE_URL" in _option_text(picker)
+        assert _option_text(picker).splitlines()[-2:] == [
+            "  vLLM · localhost:8000/v1: no valid vLLM models API found — check",
+            "  VLLM_BASE_URL",
+        ]
 
 
 async def test_openai_chat_models_are_custom_only() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         model = "openai-chat:gpt-5.4-mini"
@@ -601,7 +615,7 @@ async def test_openai_chat_models_are_custom_only() -> None:
 
 
 async def test_model_matches_are_selected_before_custom_identifier() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter", *"openai:gpt-5.6")
@@ -620,7 +634,7 @@ async def test_model_matches_are_selected_before_custom_identifier() -> None:
 
 
 async def test_no_matches_explains_custom_identifier_format() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter", *"not-a-model")
@@ -634,7 +648,7 @@ async def test_no_matches_explains_custom_identifier_format() -> None:
 
 
 async def test_role_specific_recommendations() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
@@ -659,7 +673,7 @@ async def test_role_specific_recommendations() -> None:
 
 
 async def test_model_list_resizes_with_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test(size=(80, 18)) as pilot:
         await pilot.press("down", "enter")
@@ -690,7 +704,7 @@ async def test_long_configured_model_fits_the_config_field_and_expands_on_resize
     model = "fireworks:accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b"
     config = _CONFIG.model_copy(deep=True)
     config.main.model = model
-    screen = ConfigScreen(ResolvedLLMConfig(config, config))
+    screen = ConfigScreen(AppConfig(llm=config))
 
     async with _App(screen).run_test(size=(60, 18)) as pilot:
         await pilot.pause()
@@ -747,6 +761,23 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         assert "OpenAI" not in _text(picker, "#provider-options")
 
 
+async def test_provider_picker_starts_on_first_detected_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-groq-test")
+    monkeypatch.setenv("MISTRAL_API_KEY", "mistral-test")
+    picker = ProviderPickerScreen("")
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test() as pilot:
+        await pilot.pause()
+        options = _text(picker, "#provider-options").splitlines()
+        assert "❯   Groq  key detected" in options
+        assert "    Mistral  key detected" in options
+        assert "    DeepSeek" in options
+
+
 async def test_provider_picker_lists_one_kimi_provider() -> None:
     picker = ProviderPickerScreen("moonshotai")
 
@@ -768,7 +799,7 @@ async def test_kimi_connection_and_key_are_separate_steps(
     monkeypatch.setenv("MOONSHOTAI_API_KEY", "sk-moonshot-test")
     monkeypatch.setenv("MOONSHOTAI_BASE_URL", "")
     screen = ConfigScreen(
-        ResolvedLLMConfig(_CONFIG, _CONFIG),
+        AppConfig(llm=_CONFIG),
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
     )
     app = _App(screen)
@@ -817,7 +848,7 @@ async def test_kimi_key_replacement_preselects_configured_connection(
     config.main.model = "moonshotai:k3-256k"
     endpoints = {"moonshotai": EndpointConnection(base_url=global_url, source="saved")} if saved else {}
     store = APIKeyStore(tmp_path / "credentials.json")
-    screen = ConfigScreen(ResolvedLLMConfig(config, config, endpoint_connections=endpoints), credential_store=store)
+    screen = ConfigScreen(AppConfig(llm=config, endpoint_connections=endpoints), credential_store=store)
     app = _App(screen)
 
     async with app.run_test() as pilot:
@@ -848,7 +879,7 @@ async def test_kimi_key_replacement_preselects_configured_connection(
 
     result = app.results[0]
     assert result is not None
-    assert result.config == config
+    assert result.llm_config == config
     assert result.endpoint_connections == {"moonshotai": EndpointConnection(base_url=global_url, source="saved")}
     assert store.load()["MOONSHOTAI_API_KEY"] == "sk-test-replacement"
 
@@ -980,7 +1011,7 @@ async def test_provider_switch_uses_detected_key_and_updates_only_selected_role(
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-anthropic-test")
     screen = ConfigScreen(
-        ResolvedLLMConfig(_CONFIG, _CONFIG),
+        AppConfig(llm=_CONFIG),
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
     )
     app = _App(screen)
@@ -1037,9 +1068,9 @@ async def test_provider_switch_uses_detected_key_and_updates_only_selected_role(
         await pilot.pause()
 
     result = app.results[0]
-    assert result is not None and result.config is not None
-    assert result.config.main.model == "anthropic:claude-sonnet-5"
-    assert result.config.subagent == _CONFIG.subagent
+    assert result is not None and result.llm_config is not None
+    assert result.llm_config.main.model == "anthropic:claude-sonnet-5"
+    assert result.llm_config.subagent == _CONFIG.subagent
 
 
 async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
@@ -1048,7 +1079,7 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
 ) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     store = APIKeyStore(tmp_path / "credentials.json")
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG), credential_store=store)
+    screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=store)
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
@@ -1088,7 +1119,7 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
         await pilot.pause()
 
     result = app.results[0]
-    assert result is not None and result.config == _CONFIG
+    assert result is not None and result.llm_config == _CONFIG
     assert result.connection_preferences == {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
 
 
@@ -1098,7 +1129,7 @@ async def test_cancelling_model_picker_after_key_change_still_applies_credential
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-original-secret")
     store = APIKeyStore(tmp_path / "credentials.json")
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG), credential_store=store)
+    screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=store)
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
@@ -1119,7 +1150,7 @@ async def test_cancelling_model_picker_after_key_change_still_applies_credential
         await pilot.pause()
 
     result = app.results[0]
-    assert result is not None and result.config == _CONFIG
+    assert result is not None and result.llm_config == _CONFIG
     assert result.connection_preferences == {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
 
 
@@ -1130,7 +1161,7 @@ async def test_saved_key_can_be_selected_explicitly(
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     store = APIKeyStore(tmp_path / "credentials.json")
     store.save("ANTHROPIC_API_KEY", "sk-saved-secret")
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG), credential_store=store)
+    screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=store)
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
@@ -1165,7 +1196,7 @@ async def test_environment_selection_restores_automatic_precedence(
     store.save("OPENAI_API_KEY", "sk-saved-secret")
     preference = APIKeyPreference(source="saved", variable="OPENAI_API_KEY")
     screen = ConfigScreen(
-        ResolvedLLMConfig(_CONFIG, _CONFIG, connection_preferences={"openai": preference}),
+        AppConfig(llm=_CONFIG, connection_preferences={"openai": preference}),
         credential_store=store,
     )
     app = _App(screen)
@@ -1188,7 +1219,7 @@ async def test_environment_selection_restores_automatic_precedence(
 
 async def test_cancelling_provider_or_key_selection_preserves_configuration(tmp_path: Path) -> None:
     screen = ConfigScreen(
-        ResolvedLLMConfig(_CONFIG, _CONFIG),
+        AppConfig(llm=_CONFIG),
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
     )
     app = _App(screen)
@@ -1456,7 +1487,7 @@ async def test_failed_vllm_discovery_does_not_change_connection(
 
 
 async def test_selected_model_row_keeps_the_connection_label_plain() -> None:
-    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG))
     async with _App(screen).run_test() as pilot:
         await pilot.press("down")
         row = screen.query_one("#field-main-model", Static).render()
@@ -1468,3 +1499,122 @@ async def test_selected_model_row_keeps_the_connection_label_plain() -> None:
     assert model_style.color.triplet == ACCENT_RGB
     assert label_style is not None and label_style.color is not None
     assert (label_style.color.is_default, label_style.bold, label_style.dim) == (True, False, True)
+
+
+class _FirstModelApp(App[None]):
+    def __init__(self, credential_store: APIKeyStore) -> None:
+        super().__init__()
+        self.credential_store = credential_store
+        self.done = asyncio.Event()
+        self.result: AppConfig | None = None
+
+    def on_mount(self) -> None:
+        self.run_worker(self._connect())
+
+    async def _connect(self) -> None:
+        self.result = await connect_first_model(
+            self,
+            AppConfig(llm=None),
+            vllm_discovery=_VLLMDiscovery(),
+            credential_store=self.credential_store,
+        )
+        self.done.set()
+
+
+async def test_first_model_picker_offers_exploring_without_a_model(tmp_path: Path) -> None:
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ProviderPickerScreen)
+        assert _text(picker, "#provider-picker-title") == "Connect a model"
+        assert _text(picker, "#no-model") == "    Explore data without a model · connect later in /config"
+        assert _text(picker, "#provider-options").splitlines()[0] == "❯   OpenAI"
+        assert "Esc Skip" in _text(picker, "#provider-picker-hint")
+
+        await pilot.press(*"open")
+        assert _text(picker, "#no-model") == ""
+        await pilot.press(*["backspace"] * 4, "up")
+        assert _text(picker, "#no-model").startswith("❯   Explore data without a model")
+
+        await pilot.press("enter")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    assert app.result == AppConfig(llm=LLM_OFF)
+
+
+async def test_skipping_first_model_picker_returns_nothing(tmp_path: Path) -> None:
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
+        await pilot.press("escape")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    assert app.result is None
+
+
+async def test_first_model_uses_recommended_models_after_connecting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        auth = app.screen
+        assert isinstance(auth, APIKeyScreen)
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
+
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "❯ ● Use environment OPENAI_API_KEY" in _text(app.screen, "#api-key-options")
+        await pilot.press("enter")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    assert app.result == AppConfig(llm=OPENAI_DEFAULT_LLM_CONFIG)
+
+
+async def test_first_model_without_recommendations_uses_picked_model_for_both_roles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-groq-test")
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press(*"groq", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, APIKeyScreen)
+        await pilot.press("enter")
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _text(picker, "#model-picker-title") == "Choose main model · Groq"
+
+        await pilot.press(*"groq:llama-5-70b", "enter")
+        await asyncio.wait_for(app.done.wait(), timeout=2)
+
+    model = LLMRoleConfig(model="groq:llama-5-70b")
+    config = LLMConfig(main=model, subagent=model)
+    assert app.result == AppConfig(llm=config)
+
+
+async def test_escape_from_api_key_input_returns_to_providers(tmp_path: Path) -> None:
+    app = _FirstModelApp(APIKeyStore(tmp_path / "credentials.json"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press(*"groq", "enter")
+        await pilot.pause()
+        auth = app.screen
+        assert isinstance(auth, APIKeyScreen)
+        assert auth.query_one("#api-key-input", Input).has_focus
+
+        await pilot.press(*"gsk-typed", "escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
