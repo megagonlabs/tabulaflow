@@ -471,7 +471,7 @@ tabulaflow
 ```
 
 On first launch, TabulaFlow asks you to connect a model: paste an API key, sign
-in with your ChatGPT subscription, or explore data without one. See
+in with ChatGPT (free or paid plan), or explore data without one. See
 [Models and providers](models.md) for all options.
 
 We also recommend installing Chromium to enable agent-driven web browsing:
