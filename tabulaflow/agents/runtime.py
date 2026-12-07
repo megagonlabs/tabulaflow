@@ -12,7 +12,7 @@ from aiolimiter import AsyncLimiter
 from tabulaflow.agents.config import AgentRuntimeConfig
 
 if TYPE_CHECKING:
-    from tabulaflow.agents.chatgpt import ChatGPTAuth
+    from pydantic_ai.providers.openai_codex import OpenAICodexCredentialSource
     from tabulaflow.agents.tools.browser.manager import WebBrowserManager
 
 _ModelT = TypeVar("_ModelT")
@@ -26,7 +26,7 @@ class _AgentRuntime:
         self._embedding_throttles: dict[asyncio.AbstractEventLoop, _ThrottlePair] = {}
         self._base_models: dict[asyncio.AbstractEventLoop, dict[str, Any]] = {}
         self._browser_manager: WebBrowserManager | None = None
-        self._chatgpt_auth: ChatGPTAuth | None = None
+        self._openai_codex_credentials: OpenAICodexCredentialSource | None = None
         self._resource_lock = threading.Lock()
 
     def llm_throttles(self) -> _ThrottlePair:
@@ -68,15 +68,15 @@ class _AgentRuntime:
         with self._resource_lock:
             self._base_models.clear()
 
-    def set_chatgpt_auth(self, auth: ChatGPTAuth | None) -> None:
-        """Select the ChatGPT account used by subsequently built OpenAI models."""
+    def set_openai_codex_credentials(self, source: OpenAICodexCredentialSource | None) -> None:
+        """Select the credentials used by subsequently built ``openai-codex:`` models."""
         with self._resource_lock:
-            self._chatgpt_auth = auth
+            self._openai_codex_credentials = source
             self._base_models.clear()
 
-    def chatgpt_auth(self) -> ChatGPTAuth | None:
-        """Return the active ChatGPT account, if any."""
-        return self._chatgpt_auth
+    def openai_codex_credentials(self) -> OpenAICodexCredentialSource | None:
+        """Return the selected ``openai-codex:`` credentials, if any."""
+        return self._openai_codex_credentials
 
     def get_browser_manager(self) -> WebBrowserManager:
         if self._browser_manager is None:
@@ -97,7 +97,7 @@ class _AgentRuntime:
         self._embedding_throttles.clear()
         self._base_models.clear()
         self._browser_manager = None
-        self._chatgpt_auth = None
+        self._openai_codex_credentials = None
 
     @staticmethod
     def _throttles(
@@ -148,14 +148,16 @@ def invalidate_model_cache() -> None:
     _get_agent_runtime().invalidate_base_models()
 
 
-def set_chatgpt_auth(auth: ChatGPTAuth | None) -> None:
-    """Select a ChatGPT account for OpenAI models, or restore API-key auth."""
-    _get_agent_runtime().set_chatgpt_auth(auth)
+def set_openai_codex_credentials(source: OpenAICodexCredentialSource | None) -> None:
+    """Select the credential source for ``openai-codex:`` models.
 
+    Without a source, ``openai-codex:`` models use Pydantic AI's default: the
+    Codex CLI's ``auth.json``.
 
-def get_chatgpt_auth() -> ChatGPTAuth | None:
-    """Return the active ChatGPT account authentication."""
-    return _get_agent_runtime().chatgpt_auth()
+    Args:
+        source: Application-owned credential storage, or ``None`` to restore the default.
+    """
+    _get_agent_runtime().set_openai_codex_credentials(source)
 
 
 def _get_agent_runtime() -> _AgentRuntime:
@@ -177,9 +179,8 @@ async def _reset_agent_runtime_for_tests() -> None:
 
 
 __all__ = [
-    "get_chatgpt_auth",
     "initialize_agent_runtime",
     "invalidate_model_cache",
-    "set_chatgpt_auth",
+    "set_openai_codex_credentials",
     "set_llm_requests_per_minute",
 ]

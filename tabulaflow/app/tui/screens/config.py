@@ -16,9 +16,7 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Static
 
-from tabulaflow.agents.chatgpt import ChatGPTError, ChatGPTModel, ChatGPTModelCatalog
 from tabulaflow.agents.llm import ReasoningLevel
-from tabulaflow.agents.runtime import get_chatgpt_auth
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
 from tabulaflow.app.config import (
     ANTHROPIC_DEFAULT_LLM_CONFIG,
@@ -33,15 +31,19 @@ from tabulaflow.app.config import (
     LLMRoleConfig,
     ResolvedLLMConfig,
 )
-from tabulaflow.app.credentials import APIKeyStore
+from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import (
+    ChatGPTDiscoveryResult,
+    ChatGPTModelDiscovery,
     VLLMModelDiscovery,
     llm_model_catalog,
     load_local_model_catalog,
 )
 from tabulaflow.app.providers import (
+    CHATGPT_SUBSCRIPTION_LABEL,
     ProviderConnectionSpec,
     ProviderSpec,
+    connection_label,
     model_matches_connection,
     provider_recommendations,
     provider_spec,
@@ -134,8 +136,7 @@ class ModelPickerScreen(Screen[str | None]):
         endpoint_connections: dict[str, EndpointConnection] | None = None,
         environment_variables: dict[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
-        chatgpt_host_id: str | None = None,
-        chatgpt_catalog: ChatGPTModelCatalog | None = None,
+        chatgpt_discovery: ChatGPTModelDiscovery | None = None,
     ) -> None:
         super().__init__()
         self._role = role
@@ -143,16 +144,14 @@ class ModelPickerScreen(Screen[str | None]):
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
-        self._chatgpt_catalog = chatgpt_catalog or ChatGPTModelCatalog(
-            self._credential_store.path.parent / "cache" / "chatgpt-models"
-        )
         self._connection_preferences = dict(connection_preferences or {})
         self._endpoint_connections = dict(endpoint_connections or {})
         self._environment_variables = dict(environment_variables or {})
         self._chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
-        self._chatgpt_host_id = chatgpt_host_id
-        self._chatgpt_models: tuple[ChatGPTModel, ...] = ()
-        self._catalog_error = ""
+        self._chatgpt_discovery = chatgpt_discovery or ChatGPTModelDiscovery(
+            ChatGPTAccountStore(self._credential_store.path)
+        )
+        self._chatgpt_result: ChatGPTDiscoveryResult | None = None
         self._credentials_changed = False
         self._current = current if model_matches_connection(current, self._provider_connection()) else ""
         self._models = llm_model_catalog(
@@ -182,10 +181,6 @@ class ModelPickerScreen(Screen[str | None]):
     def endpoint_connections(self) -> dict[str, EndpointConnection]:
         return self._endpoint_connections
 
-    @property
-    def chatgpt_host_id(self) -> str | None:
-        return self._chatgpt_host_id
-
     def compose(self) -> ComposeResult:
         with Vertical(id="model-picker"):
             yield Static(id="model-picker-title")
@@ -200,32 +195,23 @@ class ModelPickerScreen(Screen[str | None]):
         self.run_worker(self._load_catalog(), exclusive=True)
 
     async def _load_catalog(self) -> None:
+        preference = self._connection_preferences.get(self._provider)
+        if isinstance(preference, ChatGPTPreference):
+            await self._discover_chatgpt_models(preference.credential_id)
+            return
         available: tuple[str, ...] = ()
         pinned = self._provider_models()
-        try:
-            chatgpt_auth = get_chatgpt_auth() if self._provider == "openai" else None
-            if chatgpt_auth is not None:
-                cached = self._chatgpt_models or await self._chatgpt_catalog.cached(chatgpt_auth.credential.id)
-                self._chatgpt_models = cached
-                pinned = tuple(f"openai:{model.slug}" for model in cached)
-                if pinned:
-                    self._update_catalog(pinned, available)
-                models = await self._chatgpt_catalog.get(chatgpt_auth)
-                self._chatgpt_models = models
-                pinned = tuple(f"openai:{model.slug}" for model in models)
-            else:
-                self._chatgpt_models = ()
-                if self._uses_model_catalog():
-                    available = await self._catalog_loader()
-            result = await self._vllm_discovery.warm() if self._provider == "vllm" else None
-            pinned += result.models if result is not None else ()
-        except ChatGPTError as error:
-            self._catalog_error = (
-                f"showing cached models · {error}" if self._chatgpt_models else str(error)
-            )
-        else:
-            self._catalog_error = ""
+        if self._uses_model_catalog():
+            available = await self._catalog_loader()
+        result = await self._vllm_discovery.warm() if self._provider == "vllm" else None
+        pinned += result.models if result is not None else ()
         self._update_catalog(pinned, available)
+
+    async def _discover_chatgpt_models(self, account_id: str) -> None:
+        saved = await self._chatgpt_discovery.saved(account_id)
+        self._update_catalog(saved, ())
+        self._chatgpt_result = await self._chatgpt_discovery.discover(account_id)
+        self._update_catalog(self._chatgpt_result.models or saved, ())
 
     def _update_catalog(self, pinned: tuple[str, ...], available: tuple[str, ...]) -> None:
         connection = self._provider_connection()
@@ -321,8 +307,6 @@ class ModelPickerScreen(Screen[str | None]):
             connection=connection,
             environment_variables=self._environment_variables,
             chatgpt_oauth=self._chatgpt_oauth,
-            chatgpt_host_id=self._chatgpt_host_id,
-            chatgpt_catalog=self._chatgpt_catalog,
         )
 
     def _select_connection(self, provider: str, selected: ConnectionSelection | None) -> None:
@@ -330,15 +314,9 @@ class ModelPickerScreen(Screen[str | None]):
             return
         self._credentials_changed = True
         if isinstance(selected, ChatGPTSelection):
-            self._connection_preferences["openai"] = ChatGPTPreference(source="chatgpt", credential_id=selected.credential.id)
-            self._chatgpt_host_id = selected.credential.ext_agent_host_id
-            self._chatgpt_models = selected.models
-            if len(selected.models) == 1:
-                self.dismiss(f"openai:{selected.models[0].slug}")
-                return
+            self._connection_preferences["openai"] = ChatGPTPreference(source="chatgpt", credential_id=selected.account.id)
             self._change_provider("openai")
             return
-        self._chatgpt_models = ()
         if selected.connection is not None:
             self._endpoint_connections[provider] = EndpointConnection(
                 base_url=selected.connection.base_url,
@@ -374,11 +352,9 @@ class ModelPickerScreen(Screen[str | None]):
 
     def _change_provider(self, provider: str) -> None:
         self._provider = provider
+        self._chatgpt_result = None
         self._current = ""
         self._filter = ""
-        self._catalog_error = ""
-        if provider != "openai":
-            self._chatgpt_models = ()
         self._models = llm_model_catalog(
             current="",
             recommended=self._provider_recommendations(provider),
@@ -424,8 +400,9 @@ class ModelPickerScreen(Screen[str | None]):
     def _refresh(self) -> None:
         title_text = "Choose main model" if self._role == "main" else "Choose subagent model"
         provider = provider_spec(self._provider)
-        connection = self._provider_connection()
-        context = connection.label if connection is not None else provider.name
+        context = connection_label(
+            provider, self._provider_connection(), self._connection_preferences.get(self._provider)
+        )
         title = Text.assemble((title_text, "bold"), (f" · {context}", "dim"))
         self.query_one("#model-picker-title", Static).update(title)
 
@@ -509,6 +486,8 @@ class ModelPickerScreen(Screen[str | None]):
         )
 
     def _provider_models(self, provider: str | None = None) -> tuple[str, ...]:
+        if self._uses_chatgpt(provider):
+            return ()
         connection = self._provider_connection(provider)
         return connection.models if connection is not None else ()
 
@@ -518,13 +497,27 @@ class ModelPickerScreen(Screen[str | None]):
         return provider_recommendations(spec, self._provider_connection(provider_id), self._role)
 
     def _uses_model_catalog(self, provider: str | None = None) -> bool:
+        if self._uses_chatgpt(provider):
+            return False
         connection = self._provider_connection(provider)
         return connection is None or connection.uses_model_catalog
 
+    def _uses_chatgpt(self, provider: str | None = None) -> bool:
+        provider_id = provider or self._provider
+        return isinstance(self._connection_preferences.get(provider_id), ChatGPTPreference)
+
     def _status(self) -> str | None:
-        if self._provider == "openai" and self._catalog_error:
-            return f"ChatGPT · {self._catalog_error}"
+        if self._uses_chatgpt():
+            return self._chatgpt_status()
         return self._vllm_status() if self._show_vllm_status() else None
+
+    def _chatgpt_status(self) -> str | None:
+        if self._filter:
+            return None
+        if self._chatgpt_result is None:
+            return f"{CHATGPT_SUBSCRIPTION_LABEL} · discovering models…"
+        error = self._chatgpt_result.error
+        return f"{CHATGPT_SUBSCRIPTION_LABEL} · {error}" if error is not None else None
 
     def _show_vllm_status(self) -> bool:
         if self._provider != "vllm":
@@ -601,7 +594,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
         self._environment_variables = dict(current.environment_variables)
-        self._chatgpt_host_id = current.chatgpt_host_id
         self._credentials_changed = False
         self._enabled = current.config is not None
         default = (
@@ -695,7 +687,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                 endpoint_connections=self._endpoint_connections,
                 environment_variables=self._environment_variables,
                 chatgpt_oauth=self._chatgpt_oauth,
-                chatgpt_host_id=self._chatgpt_host_id,
             )
             self.app.push_screen(picker, lambda value: self._set_model(role_name, value, picker=picker))
         else:
@@ -706,23 +697,17 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
         self._connection_preferences = dict(picker.connection_preferences)
         previous_connections = self._endpoint_connections
         self._endpoint_connections = dict(picker.endpoint_connections)
-        self._chatgpt_host_id = picker.chatgpt_host_id
         if model is not None:
             getattr(self._config, role_name).model = model
         for dependent_role_name in ("main", "subagent"):
             dependent_role = cast(LLMRoleConfig, getattr(self._config, dependent_role_name))
             provider = dependent_role.model.partition(":")[0]
-            saved = self._endpoint_connections.get(provider)
-            if saved == previous_connections.get(provider) and (
+            if self._endpoint_connections.get(provider) == previous_connections.get(provider) and (
                 model is None or model.partition(":")[0] != provider
             ):
                 continue
             spec = provider_spec(provider)
-            connection = resolve_provider_connection(
-                spec,
-                saved.base_url if saved is not None and saved.source == "saved" else "",
-                self._environment_variables,
-            )
+            connection = self._provider_connection(provider)
             if model_matches_connection(dependent_role.model, connection):
                 continue
             recommendations = provider_recommendations(
@@ -733,6 +718,19 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
             if recommendations:
                 dependent_role.model = recommendations[0]
         self._refresh()
+
+    def _provider_connection(self, provider: str) -> ProviderConnectionSpec | None:
+        saved = self._endpoint_connections.get(provider)
+        return resolve_provider_connection(
+            provider_spec(provider),
+            saved.base_url if saved is not None and saved.source == "saved" else "",
+            self._environment_variables,
+        )
+
+    def _connection_label(self, provider: str) -> str:
+        return connection_label(
+            provider_spec(provider), self._provider_connection(provider), self._connection_preferences.get(provider)
+        )
 
     def action_close(self) -> None:
         if not self.dirty:
@@ -745,7 +743,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
                     environment_variables=self._environment_variables,
-                    chatgpt_host_id=self._chatgpt_host_id,
                 )
             )
         else:
@@ -757,7 +754,6 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
                     environment_variables=self._environment_variables,
-                    chatgpt_host_id=self._chatgpt_host_id,
                 )
             )
 
@@ -792,10 +788,16 @@ class ConfigScreen(Screen[ResolvedLLMConfig | None]):
             text.append(f"{labels[field]:<26}", style="bold" if cursor else ("" if enabled else "dim"))
             if field == "enabled" or field.endswith("-effort") or field == "requests-per-minute":
                 text.append("‹ ", style="dim")
-            value = values[field]
-            if field.endswith("-model") and widget.content_size.width > 28:
-                value = _fit_model_id(value, widget.content_size.width - 28)
-            text.append(value, style="bold" if cursor else ("" if enabled else "dim"))
+            value_style = "bold" if cursor else ("" if enabled else "dim")
+            if field.endswith("-model"):
+                provider, _, model_name = values[field].partition(":")
+                model_name = model_name or values[field]
+                context = f" · {self._connection_label(provider)}"
+                model_width = widget.content_size.width - 28 - cell_len(context)
+                text.append(_fit_model_id(model_name, model_width) if model_width > 0 else model_name, style=value_style)
+                text.append(context, style="dim")
+            else:
+                text.append(values[field], style=value_style)
             if field == "enabled" or field.endswith("-effort") or field == "requests-per-minute":
                 text.append(" ›", style="dim")
             widget.update(text)

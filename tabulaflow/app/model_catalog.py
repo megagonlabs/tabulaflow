@@ -12,10 +12,17 @@ from functools import cache
 from pathlib import Path
 
 import httpx
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_ai.providers import infer_provider_class
+from pydantic_ai.providers.openai_codex import (
+    CredentialsRefreshError,
+    OpenAICodexCredentialSource,
+    OpenAICodexProvider,
+)
 
 from tabulaflow import __version__
+from tabulaflow.app.credentials import ChatGPTAccountMissingError, ChatGPTAccountStore, SavedChatGPTAccount
 from tabulaflow.app.providers import PROVIDER_SPECS
 from tabulaflow.core._cache import DEFAULT_CACHE_DIR, cache_lock, read_cached_model, write_cached_model
 
@@ -29,6 +36,11 @@ _CACHE_SCHEMA_VERSION = 5
 VLLM_DISCOVERY_TIMEOUT_SECONDS = 5
 DEFAULT_VLLM_BASE_URL = "http://127.0.0.1:8000/v1"
 _INVALID_VLLM_API_ERROR = "no vLLM models API found — check that the URL ends in /v1"
+CHATGPT_MODELS_CACHE_DIR = DEFAULT_CACHE_DIR / "model_catalog" / "chatgpt"
+CHATGPT_DISCOVERY_TIMEOUT_SECONDS = 20
+# The Codex model list hides models that need a newer Codex client than the one reported here.
+CODEX_CLIENT_VERSION = "0.170.0"
+_CHATGPT_SIGN_IN_AGAIN = "sign-in expired — sign in again"
 
 _MODELS_DEV_PROVIDER_MAP: Mapping[str, str] = {
     catalog_id: provider.id for provider in PROVIDER_SPECS for catalog_id in provider.catalog_ids
@@ -142,6 +154,91 @@ async def discover_vllm_models(base_url: str, api_key: str) -> VLLMDiscoveryResu
         return VLLMDiscoveryResult(error=f"endpoint returned HTTP {error.response.status_code}")
     except (httpx.InvalidURL, httpx.RequestError):
         return VLLMDiscoveryResult(error="could not connect to endpoint")
+
+
+class _CodexModel(BaseModel):
+    slug: str
+    visibility: str | None = None
+
+
+class _CodexModelList(BaseModel):
+    models: tuple[_CodexModel, ...]
+
+
+class _ChatGPTModelsCache(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    models: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ChatGPTDiscoveryResult:
+    """Models available to a ChatGPT subscription, or its discovery error."""
+
+    models: tuple[str, ...] = ()
+    error: str | None = None
+
+
+class ChatGPTModelDiscovery:
+    """Live model discovery for saved ChatGPT accounts that remembers each account's last list."""
+
+    def __init__(self, store: ChatGPTAccountStore | None = None, *, cache_dir: Path = CHATGPT_MODELS_CACHE_DIR) -> None:
+        self._store = store or ChatGPTAccountStore()
+        self._cache_dir = cache_dir
+
+    async def saved(self, account_id: str) -> tuple[str, ...]:
+        """Return the account's last discovered models without accessing the network."""
+        try:
+            return (await read_cached_model(self._cache_path(account_id), _ChatGPTModelsCache)).models
+        except (OSError, ValidationError):
+            return ()
+
+    async def discover(self, account_id: str) -> ChatGPTDiscoveryResult:
+        """Fetch the account's current models and remember them."""
+        result = await discover_chatgpt_models(SavedChatGPTAccount(self._store, account_id))
+        if result.error is None:
+            await write_cached_model(self._cache_path(account_id), _ChatGPTModelsCache(models=result.models))
+        return result
+
+    def _cache_path(self, account_id: str) -> Path:
+        return self._cache_dir / f"{account_id}.json"
+
+
+async def discover_chatgpt_models(credentials: OpenAICodexCredentialSource) -> ChatGPTDiscoveryResult:
+    """Discover the models a ChatGPT subscription can use through the Codex backend.
+
+    Args:
+        credentials: The subscription's credential source, which receives refreshed tokens.
+
+    Returns:
+        Visible models as ``openai:<model>`` IDs in the backend's order, or the discovery error.
+    """
+    try:
+        async with OpenAICodexProvider(credential_source=credentials) as provider:
+            client = provider.client.with_options(max_retries=0, timeout=CHATGPT_DISCOVERY_TIMEOUT_SECONDS)
+            body = await client.get(
+                "/models", cast_to=bytes, options={"params": {"client_version": CODEX_CLIENT_VERSION}}
+            )
+    except ChatGPTAccountMissingError:
+        return ChatGPTDiscoveryResult(error="account is no longer saved — sign in again")
+    except CredentialsRefreshError:
+        return ChatGPTDiscoveryResult(error=_CHATGPT_SIGN_IN_AGAIN)
+    except APITimeoutError:
+        return ChatGPTDiscoveryResult(error="connection timed out")
+    except APIConnectionError:
+        return ChatGPTDiscoveryResult(error="could not connect to ChatGPT")
+    except APIStatusError as error:
+        if error.status_code == 401:
+            return ChatGPTDiscoveryResult(error=_CHATGPT_SIGN_IN_AGAIN)
+        return ChatGPTDiscoveryResult(error=f"ChatGPT returned HTTP {error.status_code}")
+    try:
+        listing = _CodexModelList.model_validate_json(body)
+    except ValidationError:
+        return ChatGPTDiscoveryResult(error="unexpected model list from ChatGPT")
+    models = tuple(
+        dict.fromkeys(f"openai:{model.slug}" for model in listing.models if model.slug and model.visibility != "hide")
+    )
+    return ChatGPTDiscoveryResult(models) if models else ChatGPTDiscoveryResult(error="no models available")
 
 
 def _endpoint_label(base_url: str) -> str:

@@ -7,7 +7,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
+from tabulaflow.app.config import ChatGPTPreference, ConnectionPreference
 
+CHATGPT_SUBSCRIPTION_LABEL = "ChatGPT subscription"
 
 KIMI_SUBSCRIPTION_MODELS = (
     "moonshotai:k3.1-pro",
@@ -176,3 +178,14 @@ def provider_recommendations(
     if role == "main":
         return (connection.recommended_main_models if connection else ()) or provider.recommended_main_models
     return (connection.recommended_subagent_models if connection else ()) or provider.recommended_subagent_models
+
+
+def connection_label(
+    provider: ProviderSpec,
+    connection: ProviderConnectionSpec | None,
+    preference: ConnectionPreference | None,
+) -> str:
+    """Name the route serving a provider's models, such as its subscription or region."""
+    if isinstance(preference, ChatGPTPreference):
+        return CHATGPT_SUBSCRIPTION_LABEL
+    return connection.label if connection is not None else provider.name

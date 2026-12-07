@@ -12,7 +12,7 @@ from tabulaflow.app.config import ConnectionPreference, ResolvedLLMConfig
 
 if TYPE_CHECKING:
     from tabulaflow.agents import AgentRuntimeConfig
-    from tabulaflow.app.credentials import ChatGPTCredentialStore
+    from tabulaflow.app.credentials import ChatGPTAccountStore
 
 
 class AppLLMServiceTier(StrEnum):
@@ -66,23 +66,20 @@ def _resolve_startup_llm_config() -> ResolvedLLMConfig:
     return replace(resolve_llm_config(config), environment_variables=overridden)
 
 
-def _restore_chatgpt_auth(
+def _restore_chatgpt_account(
     preferences: Mapping[str, ConnectionPreference],
-    store: ChatGPTCredentialStore | None = None,
+    store: ChatGPTAccountStore | None = None,
 ) -> None:
-    """Restore the explicitly selected ChatGPT account into the agent runtime."""
-    from tabulaflow.agents.chatgpt import ChatGPTAuth
-    from tabulaflow.agents.runtime import set_chatgpt_auth
+    """Serve the selected ChatGPT account to subscription models."""
+    from tabulaflow.agents.runtime import set_openai_codex_credentials
     from tabulaflow.app.config import ChatGPTPreference
-    from tabulaflow.app.credentials import ChatGPTCredentialStore
+    from tabulaflow.app.credentials import ChatGPTAccountStore, SavedChatGPTAccount
 
     preference = preferences.get("openai")
-    if not isinstance(preference, ChatGPTPreference):
-        set_chatgpt_auth(None)
-        return
-    credentials = store or ChatGPTCredentialStore()
-    credential = credentials.get(preference.credential_id)
-    set_chatgpt_auth(ChatGPTAuth(credential, credentials) if credential is not None else None)
+    if isinstance(preference, ChatGPTPreference):
+        set_openai_codex_credentials(SavedChatGPTAccount(store or ChatGPTAccountStore(), preference.credential_id))
+    else:
+        set_openai_codex_credentials(None)
 
 
 def run_chat(
@@ -106,7 +103,7 @@ def run_chat(
     from tabulaflow.app.tui import run_tui
 
     initialize_agent_runtime(_app_agent_runtime_config(startup_llm.requests_per_minute))
-    _restore_chatgpt_auth(startup_llm.connection_preferences)
+    _restore_chatgpt_account(startup_llm.connection_preferences)
     asyncio.run(
         run_tui(
             llm_config=startup_llm,
