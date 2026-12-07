@@ -742,7 +742,7 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         rendered = picker.query_one("#provider-options", Static).render()
         assert isinstance(rendered, Content)
         options = str(rendered)
-        assert options.splitlines()[:2] == ["❯ ● OpenAI", "    Anthropic"]
+        assert options.splitlines()[:2] == ["❯ ● OpenAI  ChatGPT sign-in or API key", "    Anthropic"]
         assert " · " not in options
         assert all(rendered.get_style_at_offset(index) == Style.parse(ACCENT_BOLD) for index in (0, 2, 4))
 
@@ -750,7 +750,7 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         rendered = picker.query_one("#provider-options", Static).render()
         assert isinstance(rendered, Content)
         options = str(rendered)
-        assert options.splitlines()[:2] == ["  ● OpenAI", "❯   Anthropic"]
+        assert options.splitlines()[:2] == ["  ● OpenAI  ChatGPT sign-in or API key", "❯   Anthropic"]
         assert rendered.get_style_at_offset(options.index("Anthropic")) == Style.parse("bold")
 
         assert _text(picker, "#provider-picker-filter") == "Type to filter"
@@ -759,6 +759,9 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         assert _text(picker, "#provider-picker-filter") == "Filter: anth"
         assert "Anthropic" in _text(picker, "#provider-options")
         assert "OpenAI" not in _text(picker, "#provider-options")
+
+        await pilot.press(*["backspace"] * 4, *"chatgpt")
+        assert _text(picker, "#provider-options").splitlines() == ["❯ ● OpenAI  ChatGPT sign-in or API key"]
 
 
 async def test_provider_picker_starts_on_first_detected_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -788,7 +791,7 @@ async def test_provider_picker_lists_one_kimi_provider() -> None:
     async with PickerApp().run_test() as pilot:
         await pilot.pause()
         options = str(picker.query_one("#provider-options", Static).render())
-        assert options.splitlines()[0] == "❯ ● Kimi (Moonshot AI)"
+        assert options.splitlines()[0] == "❯ ● Kimi (Moonshot AI)  subscription or API key"
         assert options.count("Kimi (Moonshot AI)") == 1
 
 
@@ -1529,7 +1532,7 @@ async def test_first_model_picker_offers_exploring_without_a_model(tmp_path: Pat
         assert isinstance(picker, ProviderPickerScreen)
         assert _text(picker, "#provider-picker-title") == "Connect a model"
         assert _text(picker, "#no-model") == "    Explore data without a model · connect later in /config"
-        assert _text(picker, "#provider-options").splitlines()[0] == "❯   OpenAI"
+        assert _text(picker, "#provider-options").splitlines()[0] == "❯   OpenAI  ChatGPT sign-in or API key"
         assert "Esc Skip" in _text(picker, "#provider-picker-hint")
 
         await pilot.press(*"open")
