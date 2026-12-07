@@ -51,6 +51,8 @@ _DEFAULT_USAGE_LIMITS = UsageLimits(request_limit=None)
 
 _ANTHROPIC_ANSWER_TOKEN_HEADROOM = 8192
 
+_OPENAI_RESPONSES_PROVIDERS = frozenset({"openai", "openai-responses", "openai-codex"})
+
 
 def model_label(model: str) -> str:
     """Remove provider namespaces and a trailing release date from a model identifier.
@@ -74,7 +76,7 @@ def uses_openai_responses(model: str) -> bool:
         from tabulaflow.agents.kimi import is_kimi_code_endpoint
 
         return is_kimi_code_endpoint()
-    return provider in {"openai", "openai-responses"}
+    return provider in _OPENAI_RESPONSES_PROVIDERS
 
 
 def make_model_settings(
@@ -121,7 +123,7 @@ def _reasoning_model_settings(reasoning: ReasoningLevel | None, *, model: str) -
     if reasoning is None:
         return ModelSettings()
     settings = ModelSettings(thinking=reasoning)
-    if reasoning is not False and model.partition(":")[0] in {"openai", "openai-responses"}:
+    if reasoning is not False and model.partition(":")[0] in _OPENAI_RESPONSES_PROVIDERS:
         settings = cast(ModelSettings, {**settings, "openai_reasoning_summary": "detailed"})
     return settings
 
@@ -222,12 +224,13 @@ def _build_base(llm: str) -> Model:
 
         if is_kimi_code_endpoint():
             return cast(Model, build_kimi_code_model(model_name))
-    if provider in {"openai", "openai-responses"}:
-        chatgpt_auth = _get_agent_runtime().chatgpt_auth()
-        if chatgpt_auth is not None:
-            from tabulaflow.agents.chatgpt import build_chatgpt_model
+    if provider == "openai-codex":
+        credentials = _get_agent_runtime().openai_codex_credentials()
+        if credentials is not None:
+            from pydantic_ai.models.openai_codex import OpenAICodexModel
+            from pydantic_ai.providers.openai_codex import OpenAICodexProvider
 
-            return cast(Model, build_chatgpt_model(model_name, chatgpt_auth))
+            return OpenAICodexModel(model_name, provider=OpenAICodexProvider(credential_source=credentials))
     if llm.startswith("google-cloud:claude"):
         import os
 

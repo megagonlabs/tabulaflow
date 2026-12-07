@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from filelock import FileLock
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexCredentialSource
 
 from tabulaflow._paths import DEFAULT_HOME_DIR
-from tabulaflow.agents.chatgpt import ChatGPTCredential
 from tabulaflow.agents.runtime import invalidate_model_cache
 from tabulaflow.app.config import APIKeyPreference, ConnectionPreference
 
@@ -31,12 +33,42 @@ class InvalidCredentialStoreError(ValueError):
     """The credential store could not be parsed or validated."""
 
 
+class ChatGPTAccountMissingError(RuntimeError):
+    """The selected ChatGPT account is no longer saved."""
+
+
+class ChatGPTAccount(BaseModel):
+    """One signed-in ChatGPT account and its rotating subscription credentials."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    account_id: str = Field(min_length=1)
+    email: str | None = None
+    access_token: str = Field(min_length=1, repr=False)
+    refresh_token: str = Field(min_length=1, repr=False)
+
+    @property
+    def display_label(self) -> str:
+        """Return a non-secret account label."""
+        return self.email or f"account {self.account_id[:8]}"
+
+    @property
+    def credentials(self) -> OpenAICodexCredentials:
+        """Return the credentials in Pydantic AI's Codex form."""
+        return OpenAICodexCredentials(
+            access_token=self.access_token,
+            refresh_token=self.refresh_token,
+            account_id=self.account_id,
+        )
+
+
 class _CredentialDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[2] = 2
     api_keys: dict[str, str] = Field(default_factory=dict)
-    chatgpt_accounts: dict[str, ChatGPTCredential] = Field(default_factory=dict)
+    chatgpt_accounts: dict[str, ChatGPTAccount] = Field(default_factory=dict)
 
     @field_validator("api_keys")
     @classmethod
@@ -115,60 +147,86 @@ class APIKeyStore:
                 self._file.save(document)
 
 
-def _chatgpt_connection_key(credential: ChatGPTCredential) -> tuple[str, str]:
-    if credential.email and credential.email.strip():
-        return credential.issuer, credential.email.strip().casefold()
-    return credential.issuer, credential.subject
+def _chatgpt_identity(account: ChatGPTAccount) -> str:
+    return account.email.strip().casefold() if account.email and account.email.strip() else account.account_id
 
 
-class ChatGPTCredentialStore:
-    """Persist one ChatGPT connection per normalized email or subject."""
+class ChatGPTAccountStore:
+    """Persist one ChatGPT connection per normalized email or account."""
 
     def __init__(self, path: Path = CREDENTIALS_PATH) -> None:
         self.path = path
         self._file = _CredentialFile(path)
 
-    def lock(self) -> FileLock:
-        """Return the cross-process lock shared with token refresh."""
-        return FileLock(f"{self.path}.chatgpt-refresh.lock")
-
-    def list(self) -> tuple[ChatGPTCredential, ...]:
+    def list(self) -> tuple[ChatGPTAccount, ...]:
         """Return saved accounts in stable display order."""
         accounts = self._file.load().chatgpt_accounts.values()
         return tuple(sorted(accounts, key=lambda account: (account.display_label.casefold(), account.id)))
 
-    def get(self, credential_id: str) -> ChatGPTCredential | None:
-        """Return one account registration."""
-        return self._file.load().chatgpt_accounts.get(credential_id)
+    def get(self, account_id: str) -> ChatGPTAccount | None:
+        """Return one saved account."""
+        return self._file.load().chatgpt_accounts.get(account_id)
 
-    def save(self, credential: ChatGPTCredential) -> ChatGPTCredential:
-        """Save one connection, replacing duplicates with the latest validated credentials."""
+    def save(self, account: ChatGPTAccount) -> ChatGPTAccount:
+        """Save a signed-in account, replacing an earlier sign-in to the same account."""
         with self._file.lock():
             document = self._file.load()
-            duplicates = [
-                account
-                for account in document.chatgpt_accounts.values()
-                if _chatgpt_connection_key(account) == _chatgpt_connection_key(credential)
-            ]
-            existing = next((account for account in duplicates if account.id == credential.id), None)
-            if existing is None and duplicates:
-                existing = duplicates[0]
+            existing = next(
+                (
+                    saved
+                    for saved in document.chatgpt_accounts.values()
+                    if _chatgpt_identity(saved) == _chatgpt_identity(account)
+                ),
+                None,
+            )
             if existing is not None:
-                credential = credential.model_copy(update={"id": existing.id})
-            for account in duplicates:
-                if account.id != credential.id:
-                    del document.chatgpt_accounts[account.id]
-            document.chatgpt_accounts[credential.id] = credential
+                del document.chatgpt_accounts[existing.id]
+                account = account.model_copy(update={"id": existing.id})
+            document.chatgpt_accounts[account.id] = account
             self._file.save(document)
-            return credential
+            return account
 
-    def delete(self, credential_id: str) -> None:
-        """Remove one account registration."""
+    def update_credentials(self, account_id: str, credentials: OpenAICodexCredentials) -> None:
+        """Replace one account's rotated tokens."""
         with self._file.lock():
             document = self._file.load()
-            if credential_id in document.chatgpt_accounts:
-                del document.chatgpt_accounts[credential_id]
+            account = document.chatgpt_accounts.get(account_id)
+            if account is None:
+                raise ChatGPTAccountMissingError(_MISSING_ACCOUNT_MESSAGE)
+            document.chatgpt_accounts[account_id] = account.model_copy(
+                update={"access_token": credentials.access_token, "refresh_token": credentials.refresh_token}
+            )
+            self._file.save(document)
+
+    def delete(self, account_id: str) -> None:
+        """Remove one saved account."""
+        with self._file.lock():
+            document = self._file.load()
+            if account_id in document.chatgpt_accounts:
+                del document.chatgpt_accounts[account_id]
                 self._file.save(document)
+
+
+_MISSING_ACCOUNT_MESSAGE = "The selected ChatGPT account is no longer saved. Sign in again in /config."
+
+
+class SavedChatGPTAccount(OpenAICodexCredentialSource):
+    """Serve one saved ChatGPT account to ``openai-codex:`` models and persist its refreshed tokens."""
+
+    def __init__(self, store: ChatGPTAccountStore, account_id: str) -> None:
+        self._store = store
+        self._account_id = account_id
+
+    async def load(self) -> OpenAICodexCredentials:
+        """Return the account's stored credentials."""
+        account = await asyncio.to_thread(self._store.get, self._account_id)
+        if account is None:
+            raise ChatGPTAccountMissingError(_MISSING_ACCOUNT_MESSAGE)
+        return account.credentials
+
+    async def save(self, credentials: OpenAICodexCredentials) -> None:
+        """Persist a refreshed credential set."""
+        await asyncio.to_thread(self._store.update_credentials, self._account_id, credentials)
 
 
 def load_saved_api_keys(

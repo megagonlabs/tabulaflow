@@ -6,7 +6,6 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
-from uuid import uuid4
 
 from rich.text import Text
 from textual import events
@@ -16,16 +15,8 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
-from tabulaflow.agents.chatgpt import (
-    ChatGPTAuth,
-    ChatGPTAuthenticationError,
-    ChatGPTCredential,
-    ChatGPTError,
-    ChatGPTModel,
-    ChatGPTModelCatalog,
-)
-from tabulaflow.agents.runtime import set_chatgpt_auth
-from tabulaflow.app.chatgpt_oauth import ChatGPTLoginSession, ChatGPTOAuth
+from tabulaflow.agents.runtime import set_openai_codex_credentials
+from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import (
     APIKeyPreference,
     ChatGPTPreference,
@@ -35,8 +26,10 @@ from tabulaflow.app.config import (
 )
 from tabulaflow.app.credentials import (
     APIKeyStore,
-    ChatGPTCredentialStore,
+    ChatGPTAccount,
+    ChatGPTAccountStore,
     InvalidCredentialStoreError,
+    SavedChatGPTAccount,
     activate_api_key,
     activate_vllm_connection,
     mask_api_key,
@@ -48,6 +41,7 @@ from tabulaflow.app.model_catalog import (
     discover_vllm_models,
 )
 from tabulaflow.app.providers import (
+    CHATGPT_SUBSCRIPTION_LABEL,
     PROVIDER_SPECS,
     ProviderConnectionSpec,
     ProviderSpec,
@@ -193,10 +187,9 @@ class APIKeySelection:
 
 @dataclass(frozen=True)
 class ChatGPTSelection:
-    """A validated ChatGPT account and its available models."""
+    """A saved ChatGPT account selected for OpenAI models."""
 
-    credential: ChatGPTCredential
-    models: tuple[ChatGPTModel, ...]
+    account: ChatGPTAccount
 
 
 ConnectionSelection = APIKeySelection | ChatGPTSelection
@@ -208,7 +201,7 @@ class _ConnectionOption:
     source: Literal["environment", "saved", "chatgpt"]
     variable: str = ""
     key: str = ""
-    credential: ChatGPTCredential | None = None
+    account: ChatGPTAccount | None = None
 
 
 class APIKeyScreen(Screen[ConnectionSelection | None]):
@@ -248,23 +241,16 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         connection: ProviderConnectionSpec | None = None,
         environment_variables: Mapping[str, str] | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
-        chatgpt_host_id: str | None = None,
-        chatgpt_catalog: ChatGPTModelCatalog | None = None,
     ) -> None:
         super().__init__()
         self._provider = provider
         self._connection = connection
         self._store = credential_store or APIKeyStore()
-        self._chatgpt_store = ChatGPTCredentialStore(self._store.path)
-        self._chatgpt_catalog = chatgpt_catalog or ChatGPTModelCatalog(
-            self._store.path.parent / "cache" / "chatgpt-models"
-        )
+        self._chatgpt_store = ChatGPTAccountStore(self._store.path)
         self._oauth = chatgpt_oauth or ChatGPTOAuth()
-        self._host_id = chatgpt_host_id
         self._preferred_connection = preferred_connection
         environment_variables = environment_variables or {}
         self._editing_key = False
-        self._connecting = False
         self._error = ""
         self._options: list[_ConnectionOption] = []
         for name in provider.api_key_vars:
@@ -295,9 +281,9 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             for account in accounts:
                 self._options.append(
                     _ConnectionOption(
-                        label=f"ChatGPT subscription · {account.display_label}",
+                        label=f"{CHATGPT_SUBSCRIPTION_LABEL} · {account.display_label}",
                         source="chatgpt",
-                        credential=account,
+                        account=account,
                     )
                 )
         active_index = self._active_option_index()
@@ -318,7 +304,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
                 (
                     index
                     for index, option in enumerate(self._options)
-                    if option.credential is not None and option.credential.id == preference.credential_id
+                    if option.account is not None and option.account.id == preference.credential_id
                 ),
                 None,
             )
@@ -357,8 +343,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._sync_focus()
 
     def action_move(self, delta: int) -> None:
-        if self._connecting:
-            return
         cursor = max(0, min(self._paste_index, self._cursor + delta))
         if cursor != self._cursor:
             self._cursor = cursor
@@ -366,14 +350,8 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self._sync_focus()
 
     def action_select(self) -> None:
-        if self._connecting:
-            return
         if self._cursor == self._login_index:
-            host_id = self._host_id or f"urn:uuid:{uuid4()}"
-            self.app.push_screen(
-                ChatGPTLoginScreen(host_id=host_id, oauth=self._oauth),
-                self._chatgpt_login_completed,
-            )
+            self.app.push_screen(ChatGPTLoginScreen(oauth=self._oauth), self._chatgpt_login_completed)
             return
         if self._cursor == self._paste_index:
             if self._editing_key:
@@ -382,50 +360,30 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
                 self._sync_focus()
             return
         option = self._options[self._cursor]
-        if option.credential is not None:
-            self._start_chatgpt(option.credential)
+        if option.account is not None:
+            self._select_chatgpt(option.account)
             return
         if self._provider.id == "openai":
-            set_chatgpt_auth(None)
+            set_openai_codex_credentials(None)
         self._activate_connection()
         activate_api_key(option.variable, option.key, store=self._store)
         assert option.source != "chatgpt"
         self.dismiss(APIKeySelection(option.variable, option.source, self._connection))
 
-    def _chatgpt_login_completed(self, credential: ChatGPTCredential | None) -> None:
-        if credential is not None:
-            self._start_chatgpt(credential)
-
-    def _start_chatgpt(self, credential: ChatGPTCredential) -> None:
-        self.run_worker(self._connect_chatgpt(credential), exclusive=True)
-
-    async def _connect_chatgpt(self, credential: ChatGPTCredential) -> None:
-        self._connecting = True
-        self._error = "Discovering ChatGPT models…"
-        self._refresh()
-        try:
-            auth = ChatGPTAuth(credential, self._chatgpt_store)
-            models = await self._chatgpt_catalog.get(auth, force=True)
-            saved = self._chatgpt_store.save(auth.credential)
-        except ChatGPTAuthenticationError as error:
-            self._connecting = False
-            self._error = str(error)
-            self.app.push_screen(
-                ChatGPTLoginScreen(
-                    host_id=credential.ext_agent_host_id,
-                    oauth=self._oauth,
-                    existing=credential,
-                ),
-                self._chatgpt_login_completed,
-            )
+    def _chatgpt_login_completed(self, account: ChatGPTAccount | None) -> None:
+        if account is None:
             return
-        except (ChatGPTError, InvalidCredentialStoreError, OSError) as error:
-            self._connecting = False
-            self._error = str(error) if isinstance(error, ChatGPTError) else "Could not save the ChatGPT account."
+        try:
+            account = self._chatgpt_store.save(account)
+        except (InvalidCredentialStoreError, OSError):
+            self._error = "Could not save the ChatGPT account."
             self._sync_focus()
             return
-        set_chatgpt_auth(ChatGPTAuth(saved, self._chatgpt_store))
-        self.dismiss(ChatGPTSelection(saved, models))
+        self._select_chatgpt(account)
+
+    def _select_chatgpt(self, account: ChatGPTAccount) -> None:
+        set_openai_codex_credentials(SavedChatGPTAccount(self._chatgpt_store, account.id))
+        self.dismiss(ChatGPTSelection(account))
 
     def _sync_focus(self) -> None:
         self._editing_key = self._cursor == self._paste_index
@@ -436,8 +394,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             self.focus()
 
     def action_cancel(self) -> None:
-        if self._connecting:
-            return
         if self._editing_key and self._connection is None:
             self._editing_key = False
             self._error = ""
@@ -463,7 +419,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             return
         self._activate_connection()
         if self._provider.id == "openai":
-            set_chatgpt_auth(None)
+            set_openai_codex_credentials(None)
         self.dismiss(APIKeySelection(name, "saved", self._connection))
 
     def _activate_connection(self) -> None:
@@ -490,7 +446,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         login_selected = self._cursor == self._login_index
         login_label = Text()
         login_label.append("❯   " if login_selected else "    ", style=ACCENT_BOLD if login_selected else "")
-        has_chatgpt_accounts = any(option.credential is not None for option in self._options)
+        has_chatgpt_accounts = any(option.account is not None for option in self._options)
         action_label = "Add another ChatGPT account" if has_chatgpt_accounts else "Continue with ChatGPT subscription"
         login_label.append(action_label, style="bold" if login_selected else "")
         login_widget.update(login_label)
@@ -507,7 +463,6 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         paste_label.append("❯   " if paste_selected else "    ", style=ACCENT_BOLD if paste_selected else "")
         paste_label.append("Paste API key", style="bold" if paste_selected else "")
         self.query_one("#api-key-paste-label", Static).update(paste_label)
-        self.query_one("#api-key-input", Input).disabled = self._connecting
         self.query_one("#api-key-status", Static).update(Text(self._error, style="dim"))
         action = "Save" if self._editing_key else "Select"
         self.query_one("#api-key-hint", Static).update(
@@ -594,7 +549,7 @@ class ProviderConnectionScreen(Screen[ConnectionSelection | None]):
         self.query_one("#connection-picker-options", Static).update(options)
 
 
-class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
+class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
     """Wait for one browser-based ChatGPT authorization transaction."""
 
     can_focus = True
@@ -619,26 +574,17 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
         Binding("enter", "submit", "Submit", show=False, priority=True),
     ]
 
-    def __init__(
-        self,
-        *,
-        host_id: str,
-        oauth: ChatGPTOAuth,
-        existing: ChatGPTCredential | None = None,
-    ) -> None:
+    def __init__(self, *, oauth: ChatGPTOAuth) -> None:
         super().__init__()
-        self._host_id = host_id
         self._oauth = oauth
-        self._existing = existing
         self._session: ChatGPTLoginSession | None = None
         self._authorization_url = ""
         self._error = ""
         self._waiting = True
 
     def compose(self) -> ComposeResult:
-        title = "Sign in to ChatGPT again" if self._existing is not None else "Continue with ChatGPT subscription"
         with Vertical(id="oauth-body"):
-            yield Static(Text(title, style="bold"), id="oauth-title")
+            yield Static(Text("Continue with ChatGPT subscription", style="bold"), id="oauth-title")
             yield Static(id="oauth-status")
             yield Static(id="oauth-url")
             yield Static(id="oauth-copy-hint")
@@ -664,19 +610,15 @@ class ChatGPTLoginScreen(Screen[ChatGPTCredential | None]):
     async def _login(self) -> None:
         session: ChatGPTLoginSession | None = None
         try:
-            session = await self._oauth.start(
-                host_id=self._host_id,
-                existing=self._existing,
-                on_authorization_url=self._set_authorization_url,
-            )
+            session = await self._oauth.start(on_authorization_url=self._set_authorization_url)
             self._session = session
-            credential = await session.wait()
+            account = await session.wait()
         except ChatGPTError as error:
             self._waiting = False
             self._error = str(error)
             self._refresh()
         else:
-            self.dismiss(credential)
+            self.dismiss(account)
         finally:
             if session is not None:
                 await session.close()

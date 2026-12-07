@@ -29,7 +29,6 @@ dependencies = [
     "arize-phoenix-otel>=0.10.1",
     "asyncmy>=0.2.11",
     "asyncpg>=0.30.0",
-    "cryptography>=50.0.0,<51",
     "datasets>=4.4.2",
     "huggingface-hub>=0.36.0",
     "genai-prices>=0.1.4,<0.3",

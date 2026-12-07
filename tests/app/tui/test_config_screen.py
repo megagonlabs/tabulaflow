@@ -25,7 +25,7 @@ from tabulaflow.app.tui.screens.providers import (
     VLLMConnectionScreen,
     VLLMConnectionSelection,
 )
-from tabulaflow.app.tui.theme import ACCENT_BOLD
+from tabulaflow.app.tui.theme import ACCENT_BOLD, ACCENT_RGB
 
 _TEST_MODEL_CATALOG = (
     "openai:gpt-6-astra",
@@ -101,10 +101,8 @@ async def test_config_screen_shows_role_fields_and_exact_identifiers() -> None:
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
         assert "‹ on ›" in _text(screen, "#field-enabled")
-        assert "openai:gpt-5.6-sol" in _text(screen, "#field-main-model")
-        assert "openai:gpt-5.4-mini" in _text(screen, "#field-subagent-model")
-        assert _text(screen, "#field-main-model").endswith("openai:gpt-5.6-sol")
-        assert _text(screen, "#field-subagent-model").endswith("openai:gpt-5.4-mini")
+        assert _text(screen, "#field-main-model").endswith(" gpt-5.6-sol · OpenAI")
+        assert _text(screen, "#field-subagent-model").endswith(" gpt-5.4-mini · OpenAI")
         assert "medium" in _text(screen, "#field-main-effort")
         assert "Subagent model" in _text(screen, "#field-subagent-model")
         assert "Effort" in _text(screen, "#field-main-effort")
@@ -407,7 +405,7 @@ async def test_filter_accepts_a_custom_model_identifier() -> None:
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen
-        assert "test:model" in _text(screen, "#field-main-model")
+        assert _text(screen, "#field-main-model").endswith(" model · test")
 
 
 async def test_model_picker_shows_when_vllm_is_not_connected() -> None:
@@ -545,6 +543,26 @@ async def test_changing_kimi_connection_repairs_other_incompatible_role() -> Non
         assert screen._endpoint_connections == {"moonshotai": metered}
 
 
+async def test_model_picker_marks_a_model_the_vllm_server_no_longer_serves() -> None:
+    discovery = _VLLMDiscovery(
+        base_url="http://localhost:8000/v1",
+        result=VLLMDiscoveryResult(models=("vllm:Qwen/Qwen3-8B",)),
+        endpoint_label="localhost:8000/v1",
+    )
+    picker = ModelPickerScreen("main", "vllm:old-model", vllm_discovery=discovery)
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test():
+        await picker.workers.wait_for_complete()
+        options = _option_text(picker)
+
+    assert "old-model  (not available)" in options
+    assert "Qwen/Qwen3-8B" in options
+
+
 async def test_model_picker_surfaces_vllm_discovery_failure() -> None:
     discovery = _VLLMDiscovery(
         base_url="http://localhost:8000/v1",
@@ -579,7 +597,7 @@ async def test_openai_chat_models_are_custom_only() -> None:
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen
-        assert model in _text(screen, "#field-main-model")
+        assert _text(screen, "#field-main-model").endswith(f" {model.partition(':')[2]} · openai-chat")
 
 
 async def test_model_matches_are_selected_before_custom_identifier() -> None:
@@ -598,7 +616,7 @@ async def test_model_matches_are_selected_before_custom_identifier() -> None:
         await pilot.press("up", "enter")
         await pilot.pause()
         assert app.screen is screen
-        assert "openai:gpt-5.6" in _text(screen, "#field-main-model")
+        assert _text(screen, "#field-main-model").endswith(" gpt-5.6 · OpenAI")
 
 
 async def test_no_matches_explains_custom_identifier_format() -> None:
@@ -677,9 +695,10 @@ async def test_long_configured_model_fits_the_config_field_and_expands_on_resize
     async with _App(screen).run_test(size=(60, 18)) as pilot:
         await pilot.pause()
         compact = _text(screen, "#field-main-model")
-        assert model not in compact
-        assert "fireworks:…" in compact
-        assert compact.endswith("3p5-30b-a3b")
+        model_name = model.partition(":")[2]
+        assert model_name not in compact
+        assert "…" in compact
+        assert compact.endswith("-30b-a3b · Fireworks AI")
         assert len(compact.splitlines()) == 1
         resize_rendered = asyncio.Event()
         original_refresh = screen._refresh
@@ -694,7 +713,7 @@ async def test_long_configured_model_fits_the_config_field_and_expands_on_resize
         await pilot.resize_terminal(120, 18)
         await asyncio.wait_for(resize_rendered.wait(), timeout=2)
 
-        assert model in _text(screen, "#field-main-model")
+        assert _text(screen, "#field-main-model").endswith(f" {model_name} · Fireworks AI")
 
 
 async def test_provider_picker_lists_only_provider_names() -> None:
@@ -1482,3 +1501,18 @@ async def test_failed_vllm_discovery_does_not_change_connection(
 
     assert os.environ["VLLM_BASE_URL"] == "http://original:8000/v1"
     assert os.environ["VLLM_API_KEY"] == "original-key"
+
+
+async def test_selected_model_row_keeps_the_connection_label_plain() -> None:
+    screen = ConfigScreen(ResolvedLLMConfig(_CONFIG, _CONFIG))
+    async with _App(screen).run_test() as pilot:
+        await pilot.press("down")
+        row = screen.query_one("#field-main-model", Static).render()
+        assert isinstance(row, Content)
+        styles = {segment.text: segment.style for segment in row.render_segments()}
+
+    model_style, label_style = styles["gpt-5.6-sol"], styles[" · OpenAI"]
+    assert model_style is not None and model_style.color is not None
+    assert model_style.color.triplet == ACCENT_RGB
+    assert label_style is not None and label_style.color is not None
+    assert (label_style.color.is_default, label_style.bold, label_style.dim) == (True, False, True)

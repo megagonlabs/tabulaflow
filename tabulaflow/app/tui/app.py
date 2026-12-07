@@ -833,7 +833,7 @@ class TabulaflowApp(App[None]):
 
         selection, vllm_status = await self._resolve_automatic_vllm(selection)
         self._llm_config = selection
-        config = selection.config
+        config = selection.runtime_config
         if self._session is None:
             await self._show_initialization_spinner("Initializing session...")
         try:
@@ -884,7 +884,6 @@ class TabulaflowApp(App[None]):
                 connection_preferences=selection.connection_preferences,
                 endpoint_connections=selection.endpoint_connections,
                 environment_variables=selection.environment_variables,
-                chatgpt_host_id=selection.chatgpt_host_id,
             ), None
         return selection, self._vllm_discovery_status(result)
 
@@ -1076,7 +1075,7 @@ class TabulaflowApp(App[None]):
             if self._session is not None:
                 return self._session
             session = await AppSession.create(
-                llm_config=self._llm_config.config,
+                llm_config=self._llm_config.runtime_config,
                 runtime_paths=self._runtime_paths,
                 project_dir=self._project_dir,
                 llm_service_tier=self._llm_service_tier,
@@ -1360,21 +1359,13 @@ class TabulaflowApp(App[None]):
             raise RuntimeError("Config closed before the session was initialized.")
         if selection.config is not None:
             session.apply_llm_request_rate(selection.config.requests_per_minute)
-        session.select_llm_config(selection.config)
+        session.select_llm_config(selection.runtime_config)
         self._llm_config = selection
-        if selection.chatgpt_host_id is None:
-            update_app_config(
-                llm=selection.selection,
-                connection_preferences=selection.connection_preferences,
-                endpoint_connections=selection.endpoint_connections,
-            )
-        else:
-            update_app_config(
-                llm=selection.selection,
-                connection_preferences=selection.connection_preferences,
-                endpoint_connections=selection.endpoint_connections,
-                chatgpt_host_id=selection.chatgpt_host_id,
-            )
+        update_app_config(
+            llm=selection.selection,
+            connection_preferences=selection.connection_preferences,
+            endpoint_connections=selection.endpoint_connections,
+        )
         self._refresh_bottom_status()
         self._start_llm_activation(selection)
 

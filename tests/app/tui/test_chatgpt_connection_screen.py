@@ -1,26 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from textual.app import App
 from textual.widgets import Input, Static
 
-from tabulaflow.agents.chatgpt import (
-    ChatGPTAuth,
-    ChatGPTAuthenticationError,
-    ChatGPTCredential,
-    ChatGPTError,
-    ChatGPTModel,
-    ChatGPTModelCatalog,
-)
-from tabulaflow.agents.runtime import _reset_agent_runtime_for_tests, get_chatgpt_auth
-from tabulaflow.app.chatgpt_oauth import ChatGPTLoginSession, ChatGPTOAuth
+from tabulaflow.agents.runtime import _get_agent_runtime, _reset_agent_runtime_for_tests
+from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import ChatGPTPreference
-from tabulaflow.app.credentials import APIKeyStore, ChatGPTCredentialStore
+from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccount, ChatGPTAccountStore, SavedChatGPTAccount
+from tabulaflow.app.model_catalog import ChatGPTDiscoveryResult, ChatGPTModelDiscovery
 from tabulaflow.app.providers import provider_spec
 from tabulaflow.app.tui.screens.config import ModelPickerScreen
 from tabulaflow.app.tui.screens.providers import (
@@ -38,33 +31,25 @@ async def reset_runtime() -> AsyncIterator[None]:
     await _reset_agent_runtime_for_tests()
 
 
-def _credential(credential_id: str = "credential-1", *, subject: str = "subject-1") -> ChatGPTCredential:
-    return ChatGPTCredential(
-        id=credential_id,
-        issuer="https://auth.openai.com",
-        subject=subject,
-        client_id=f"client-{credential_id}",
-        ext_agent_host_id="urn:uuid:host-1",
-        email="user@example.com",
-        id_token="id-token",
-        access_token="access-token",
-        refresh_token="refresh-token",
-        expires_at=5000,
-        scopes=("offline_access", "resource.invoke", "chatgpt.tokens.use.direct"),
-        saved_at=1000,
+def _account(account_id: str = "account-1", *, email: str | None = "user@example.com") -> ChatGPTAccount:
+    return ChatGPTAccount(
+        account_id=account_id,
+        email=email,
+        access_token=f"access-{account_id}",
+        refresh_token=f"refresh-{account_id}",
     )
 
 
 class _LoginSession(ChatGPTLoginSession):
-    def __init__(self, credential: ChatGPTCredential) -> None:
-        self._credential = credential
+    def __init__(self, account: ChatGPTAccount) -> None:
+        self._account = account
         self.submitted: list[str] = []
         self.release = asyncio.Event()
         self.release.set()
 
-    async def wait(self) -> ChatGPTCredential:
+    async def wait(self) -> ChatGPTAccount:
         await self.release.wait()
-        return self._credential
+        return self._account
 
     def submit(self, url: str) -> None:
         self.submitted.append(url)
@@ -74,41 +59,20 @@ class _LoginSession(ChatGPTLoginSession):
 
 
 class _OAuth(ChatGPTOAuth):
-    def __init__(self, credential: ChatGPTCredential) -> None:
-        self._credential = credential
-        self.existing: ChatGPTCredential | None = None
+    def __init__(self, session: ChatGPTLoginSession | None = None, *, error: ChatGPTError | None = None) -> None:
+        self._session = session
+        self._error = error
 
-    async def start(
-        self,
-        *,
-        host_id: str,
-        existing: ChatGPTCredential | None = None,
-        on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTLoginSession:
-        self.existing = existing
+    async def start(self, *, on_authorization_url: Callable[[str], None] | None = None) -> ChatGPTLoginSession:
+        if self._error is not None:
+            raise self._error
+        assert self._session is not None
         if on_authorization_url is not None:
             on_authorization_url("https://example.test/authorize")
-        return _LoginSession(self._credential.model_copy(update={"ext_agent_host_id": host_id}))
+        return self._session
 
 
-async def test_continue_with_chatgpt_subscription_saves_and_activates_validated_account(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    credential = _credential()
-    models = (ChatGPTModel("gpt-main"), ChatGPTModel("gpt-fast"))
-
-    async def discover(self: ChatGPTAuth) -> tuple[ChatGPTModel, ...]:
-        return models
-
-    monkeypatch.setattr(ChatGPTAuth, "models", discover)
-    store = APIKeyStore(tmp_path / "credentials.json")
-    screen = APIKeyScreen(
-        provider_spec("openai"),
-        credential_store=store,
-        environment_variables={"OPENAI_API_KEY": ""},
-        chatgpt_host_id="urn:uuid:host-1",
-        chatgpt_oauth=_OAuth(credential),
-    )
+async def _select(screen: APIKeyScreen) -> ConnectionSelection | None:
     selected: list[ConnectionSelection | None] = []
     selection_made = asyncio.Event()
 
@@ -121,69 +85,56 @@ async def test_continue_with_chatgpt_subscription_saves_and_activates_validated_
             self.push_screen(screen, record)
 
     async with TestApp().run_test() as pilot:
-        await pilot.pause()
-        label = str(screen.query_one("#chatgpt-login-label", Static).render())
-        assert "Continue with ChatGPT subscription" in label
-
         await pilot.press("enter")
         await asyncio.wait_for(selection_made.wait(), timeout=2)
-
-    assert selected == [ChatGPTSelection(credential, models)]
-    assert ChatGPTCredentialStore(store.path).get(credential.id) == credential
-    active = get_chatgpt_auth()
-    assert active is not None and active.credential == credential
+    return selected[0]
 
 
-async def test_failed_chatgpt_model_discovery_does_not_save_or_activate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def fail(self: ChatGPTAuth) -> tuple[ChatGPTModel, ...]:
-        raise ChatGPTError("discovery failed")
-
-    monkeypatch.setattr(ChatGPTAuth, "models", fail)
+async def test_continue_with_chatgpt_subscription_saves_and_activates_account(tmp_path: Path) -> None:
     store = APIKeyStore(tmp_path / "credentials.json")
     screen = APIKeyScreen(
         provider_spec("openai"),
         credential_store=store,
         environment_variables={"OPENAI_API_KEY": ""},
-        chatgpt_host_id="urn:uuid:host-1",
-        chatgpt_oauth=_OAuth(_credential()),
+        chatgpt_oauth=_OAuth(_LoginSession(_account())),
     )
-    failed = asyncio.Event()
-    original_sync = screen._sync_focus
 
-    def track_sync() -> None:
-        original_sync()
-        if screen._error == "discovery failed":
-            failed.set()
+    selected = await _select(screen)
 
-    monkeypatch.setattr(screen, "_sync_focus", track_sync)
+    assert isinstance(selected, ChatGPTSelection)
+    assert ChatGPTAccountStore(store.path).list() == (selected.account,)
+    source = _get_agent_runtime().openai_codex_credentials()
+    assert isinstance(source, SavedChatGPTAccount)
+    credentials = await source.load()
+    assert (credentials.access_token, credentials.account_id) == ("access-account-1", "account-1")
 
-    class TestApp(App[None]):
-        def on_mount(self) -> None:
-            self.push_screen(screen)
 
-    async with TestApp().run_test() as pilot:
-        await pilot.press("enter")
-        await asyncio.wait_for(failed.wait(), timeout=2)
+async def test_selecting_an_api_key_clears_chatgpt_credentials(tmp_path: Path) -> None:
+    accounts = ChatGPTAccountStore(tmp_path / "credentials.json")
+    account = accounts.save(_account())
+    _get_agent_runtime().set_openai_codex_credentials(SavedChatGPTAccount(accounts, account.id))
+    screen = APIKeyScreen(
+        provider_spec("openai"),
+        credential_store=APIKeyStore(accounts.path),
+        environment_variables={"OPENAI_API_KEY": "sk-environment-key"},
+    )
 
-        assert pilot.app.screen is screen
-        assert "discovery failed" in str(screen.query_one("#api-key-status", Static).render())
+    selected = await _select(screen)
 
-    assert ChatGPTCredentialStore(store.path).list() == ()
-    assert get_chatgpt_auth() is None
+    assert selected is not None and not isinstance(selected, ChatGPTSelection)
+    assert _get_agent_runtime().openai_codex_credentials() is None
 
 
 async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path) -> None:
     path = tmp_path / "credentials.json"
-    store = ChatGPTCredentialStore(path)
-    store.save(_credential("credential-1", subject="subject-1"))
-    store.save(_credential("credential-2", subject="subject-2"))
+    store = ChatGPTAccountStore(path)
+    first = store.save(_account("account-1"))
+    store.save(_account("account-2"))
     screen = APIKeyScreen(
         provider_spec("openai"),
         credential_store=APIKeyStore(path),
         environment_variables={"OPENAI_API_KEY": ""},
-        preferred_connection=ChatGPTPreference(source="chatgpt", credential_id="credential-1"),
+        preferred_connection=ChatGPTPreference(source="chatgpt", credential_id=first.id),
     )
 
     class TestApp(App[None]):
@@ -196,330 +147,172 @@ async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path) -> None:
         assert "Add another ChatGPT account" in str(screen.query_one("#chatgpt-login-label", Static).render())
 
     assert options == "❯ ● ChatGPT subscription · user@example.com"
-    assert "(al-" not in options
     assert screen._cursor == 0
 
 
-async def test_chatgpt_single_model_is_selected_and_preference_is_returned(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    credential = _credential()
+class _Discovery(ChatGPTModelDiscovery):
+    def __init__(self, saved: tuple[str, ...] | None, result: ChatGPTDiscoveryResult) -> None:
+        self._saved = saved
+        self._result = result
+        self.release = asyncio.Event()
+        self.accounts: list[str] = []
 
-    async def discover(self: ChatGPTAuth) -> tuple[ChatGPTModel, ...]:
-        return (ChatGPTModel("gpt-only"),)
+    async def saved(self, account_id: str) -> tuple[str, ...] | None:
+        return self._saved
 
-    async def catalog() -> tuple[str, ...]:
-        return ("openai:gpt-default",)
+    async def discover(self, account_id: str) -> ChatGPTDiscoveryResult:
+        self.accounts.append(account_id)
+        await self.release.wait()
+        return self._result
 
-    monkeypatch.setattr(ChatGPTAuth, "models", discover)
+
+@asynccontextmanager
+async def _chatgpt_picker(
+    discovery: _Discovery, tmp_path: Path, *, role: str = "main", current: str = "openai:gpt-5.6-sol"
+) -> AsyncIterator[tuple[ModelPickerScreen, Callable[[], str]]]:
+    async def unexpected_catalog() -> tuple[str, ...]:
+        raise AssertionError("models.dev must not be used for ChatGPT subscriptions")
+
     picker = ModelPickerScreen(
-        "main",
-        "openai:gpt-default",
-        catalog_loader=catalog,
+        role,
+        current,
+        catalog_loader=unexpected_catalog,
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
-        environment_variables={"OPENAI_API_KEY": ""},
-        chatgpt_oauth=_OAuth(credential),
+        connection_preferences={"openai": ChatGPTPreference(source="chatgpt", credential_id="account-1")},
+        chatgpt_discovery=discovery,
     )
-    selected: list[str | None] = []
-    selection_made = asyncio.Event()
 
     class TestApp(App[None]):
         def on_mount(self) -> None:
-            def record(value: str | None) -> None:
-                selected.append(value)
-                selection_made.set()
+            self.push_screen(picker)
 
-            self.push_screen(picker, record)
+    def options() -> str:
+        return str(picker.query_one("#model-options", Static).render())
 
     async with TestApp().run_test() as pilot:
         await pilot.pause()
-        picker._cursor = 0
-        await pilot.press("enter", "enter", "enter")
-        await asyncio.wait_for(selection_made.wait(), timeout=2)
-
-    assert selected == ["openai:gpt-only"]
-    preference = picker.connection_preferences["openai"]
-    assert isinstance(preference, ChatGPTPreference)
-    assert preference.credential_id == credential.id
-    assert picker.chatgpt_host_id is not None and picker.chatgpt_host_id.startswith("urn:uuid:")
+        yield picker, options
 
 
-async def test_chatgpt_model_picker_uses_canonical_slugs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tabulaflow.agents.runtime import set_chatgpt_auth
-
-    models = (ChatGPTModel("gpt-main"), ChatGPTModel("gpt-fast"))
-
-    async def discover(self: ChatGPTAuth) -> tuple[ChatGPTModel, ...]:
-        return models
-
-    async def unexpected_catalog() -> tuple[str, ...]:
-        raise AssertionError("models.dev must not be used for ChatGPT accounts")
-
-    monkeypatch.setattr(ChatGPTAuth, "models", discover)
-    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
-    credential = _credential()
-    store.save(credential)
-    set_chatgpt_auth(ChatGPTAuth(credential, store))
-    picker = ModelPickerScreen(
-        "main",
-        "openai:gpt-main",
-        catalog_loader=unexpected_catalog,
-        chatgpt_catalog=ChatGPTModelCatalog(tmp_path / "cache"),
-        connection_preferences={
-            "openai": ChatGPTPreference(source="chatgpt", credential_id=credential.id)
-        },
+async def test_chatgpt_model_picker_shows_saved_models_then_discovered_models(tmp_path: Path) -> None:
+    discovery = _Discovery(
+        ("openai:gpt-saved", "openai:gpt-5.6-sol"),
+        ChatGPTDiscoveryResult(("openai:gpt-6-luna", "openai:gpt-5.6-sol")),
     )
-    rendered = asyncio.Event()
-    original_refresh = picker._refresh
 
-    def track_refresh() -> None:
-        original_refresh()
-        if len(picker._chatgpt_models) == 2 and "openai:gpt-fast" in picker._models:
-            rendered.set()
+    async with _chatgpt_picker(discovery, tmp_path) as (picker, options):
+        title = str(picker.query_one("#model-picker-title", Static).render())
+        assert title == "Choose main model · ChatGPT subscription"
+        assert picker._models == ("openai:gpt-5.6-sol", "openai:gpt-saved")
+        assert "ChatGPT subscription · discovering models…" in options()
 
-    monkeypatch.setattr(picker, "_refresh", track_refresh)
+        discovery.release.set()
+        await picker.workers.wait_for_complete()
 
-    class TestApp(App[None]):
-        def on_mount(self) -> None:
-            self.push_screen(picker)
-
-    async with TestApp().run_test() as pilot:
-        await asyncio.wait_for(rendered.wait(), timeout=2)
-        options = str(picker.query_one("#model-options", Static).render())
-        assert "gpt-main" in options and "gpt-fast" in options
-        assert "GPT Main" not in options and "GPT Fast" not in options
-
-        await pilot.press(*"fast")
-        options = str(picker.query_one("#model-options", Static).render())
-        assert "gpt-fast" in options
-        assert "gpt-main" not in options
+        assert discovery.accounts == ["account-1"]
+        assert picker._models == ("openai:gpt-5.6-sol", "openai:gpt-6-luna")
+        assert "gpt-5.6-sol  (recommended)" in options()
+        assert "discovering" not in options()
 
 
-async def test_stale_chatgpt_catalog_renders_before_refresh_and_survives_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tabulaflow.agents.runtime import set_chatgpt_auth
+async def test_chatgpt_model_picker_offers_only_the_accounts_models(tmp_path: Path) -> None:
+    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-mini", "openai:gpt-5.6-luna")))
+    discovery.release.set()
 
-    now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
-    store = ChatGPTCredentialStore(tmp_path / "credentials.json")
-    credential = _credential()
-    auth = ChatGPTAuth(credential, store)
-    catalog = ChatGPTModelCatalog(tmp_path / "cache", clock=lambda: now[0])
+    async with _chatgpt_picker(discovery, tmp_path, role="subagent", current="openai:gpt-6-retired") as (
+        picker,
+        options,
+    ):
+        await picker.workers.wait_for_complete()
 
-    async def cached_models() -> tuple[ChatGPTModel, ...]:
-        return (ChatGPTModel("gpt-cached"),)
-
-    monkeypatch.setattr(auth, "models", cached_models)
-    assert await catalog.get(auth) == (ChatGPTModel("gpt-cached"),)
-    now[0] += timedelta(minutes=16)
-    refresh_started = asyncio.Event()
-    finish_refresh = asyncio.Event()
-
-    async def blocked_refresh() -> tuple[ChatGPTModel, ...]:
-        refresh_started.set()
-        await finish_refresh.wait()
-        raise ChatGPTError("offline")
-
-    monkeypatch.setattr(auth, "models", blocked_refresh)
-    set_chatgpt_auth(auth)
-    picker = ModelPickerScreen(
-        "main",
-        "openai:gpt-cached",
-        chatgpt_catalog=catalog,
-    )
-    cached_rendered = asyncio.Event()
-    failure_rendered = asyncio.Event()
-    original_refresh = picker._refresh
-
-    def track_refresh() -> None:
-        original_refresh()
-        if picker._chatgpt_models == (ChatGPTModel("gpt-cached"),) and not refresh_started.is_set():
-            cached_rendered.set()
-        if picker._catalog_error.startswith("showing cached models"):
-            failure_rendered.set()
-
-    monkeypatch.setattr(picker, "_refresh", track_refresh)
-
-    class TestApp(App[None]):
-        def on_mount(self) -> None:
-            self.push_screen(picker)
-
-    async with TestApp().run_test():
-        await asyncio.wait_for(cached_rendered.wait(), timeout=2)
-        options = str(picker.query_one("#model-options", Static).render())
-        assert "gpt-cached" in options
-        await asyncio.wait_for(refresh_started.wait(), timeout=2)
-
-        finish_refresh.set()
-        await asyncio.wait_for(failure_rendered.wait(), timeout=2)
-        options = str(picker.query_one("#model-options", Static).render())
-        assert "gpt-cached" in options
-        assert "showing cached models · offline" in options
+        assert picker._models == ("openai:gpt-6-retired", "openai:gpt-5.6-luna", "openai:gpt-6-mini")
+        assert "gpt-6-retired  (not available)" in options()
+        assert "gpt-5.6-luna  (recommended)" in options()
+        assert "gpt-6-sol" not in options()
 
 
-async def test_auth_failure_reauthorizes_existing_registration_without_duplicate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    original = _credential()
-    renewed = original.model_copy(update={"access_token": "renewed-access"})
-    oauth = _OAuth(renewed)
-    path = tmp_path / "credentials.json"
-    ChatGPTCredentialStore(path).save(original)
-    screen = APIKeyScreen(
-        provider_spec("openai"),
-        credential_store=APIKeyStore(path),
-        environment_variables={"OPENAI_API_KEY": ""},
-        preferred_connection=ChatGPTPreference(source="chatgpt", credential_id=original.id),
-        chatgpt_oauth=oauth,
-        chatgpt_host_id=original.ext_agent_host_id,
-    )
-    selected: list[ConnectionSelection | None] = []
-    selection_made = asyncio.Event()
-    models = (ChatGPTModel("gpt-main"),)
-    calls = 0
+async def test_chatgpt_model_picker_lists_only_the_current_model_until_models_are_known(tmp_path: Path) -> None:
+    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-luna",)))
 
-    async def discover(self: ChatGPTAuth) -> tuple[ChatGPTModel, ...]:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise ChatGPTAuthenticationError("expired")
-        return models
-
-    monkeypatch.setattr(ChatGPTAuth, "models", discover)
-    login_started = asyncio.Event()
-    finish_login = asyncio.Event()
-    original_start = oauth.start
-
-    async def controlled_start(
-        *,
-        host_id: str,
-        existing: ChatGPTCredential | None = None,
-        on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTLoginSession:
-        login_started.set()
-        await finish_login.wait()
-        return await original_start(
-            host_id=host_id,
-            existing=existing,
-            on_authorization_url=on_authorization_url,
-        )
-
-    monkeypatch.setattr(oauth, "start", controlled_start)
-
-    class TestApp(App[None]):
-        def on_mount(self) -> None:
-            def record(value: ConnectionSelection | None) -> None:
-                selected.append(value)
-                selection_made.set()
-
-            self.push_screen(screen, record)
-
-    async with TestApp().run_test() as pilot:
-        await pilot.press("enter")
-        await asyncio.wait_for(login_started.wait(), timeout=2)
-        login_screen = pilot.app.screen
-        assert isinstance(login_screen, ChatGPTLoginScreen)
-        assert login_screen._existing == original
-        assert "Sign in to ChatGPT again" in str(login_screen.query_one("#oauth-title", Static).render())
-
-        finish_login.set()
-        await asyncio.wait_for(selection_made.wait(), timeout=2)
-        assert oauth.existing == original
-
-    assert selected == [ChatGPTSelection(renewed, models)]
-    accounts = ChatGPTCredentialStore(path).list()
-    assert len(accounts) == 1
-    assert accounts[0].id == original.id
-    assert accounts[0].access_token == "renewed-access"
+    async with _chatgpt_picker(discovery, tmp_path) as (picker, options):
+        assert picker._models == ("openai:gpt-5.6-sol",)
+        assert "(recommended)" not in options()
+        assert "(not available)" not in options()
+        assert "No matching models" not in options()
+        assert "ChatGPT subscription · discovering models…" in options()
+        discovery.release.set()
 
 
-async def test_login_screen_accepts_full_redirect_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    credential = _credential()
-    session = _LoginSession(credential)
-    oauth = _OAuth(credential)
+async def test_chatgpt_model_picker_keeps_saved_models_when_discovery_fails(tmp_path: Path) -> None:
+    discovery = _Discovery(("openai:gpt-saved",), ChatGPTDiscoveryResult(error="sign-in expired — sign in again"))
+    discovery.release.set()
 
-    async def start(
-        *,
-        host_id: str,
-        existing: ChatGPTCredential | None = None,
-        on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTLoginSession:
-        if on_authorization_url is not None:
-            on_authorization_url("https://example.test/authorize")
-        return session
+    async with _chatgpt_picker(discovery, tmp_path) as (picker, options):
+        await picker.workers.wait_for_complete()
 
-    monkeypatch.setattr(oauth, "start", start)
-    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
-    selected: list[ChatGPTCredential | None] = []
-    selection_made = asyncio.Event()
-    manual_ready = asyncio.Event()
+        assert "openai:gpt-saved" in picker._models
+        assert "ChatGPT subscription · sign-in expired — sign in again" in options()
+
+
+def _login_screen(session: _LoginSession, monkeypatch: pytest.MonkeyPatch) -> tuple[ChatGPTLoginScreen, asyncio.Event]:
+    screen = ChatGPTLoginScreen(oauth=_OAuth(session))
+    url_ready = asyncio.Event()
     original_set_url = screen._set_authorization_url
 
     def track_url(url: str) -> None:
         original_set_url(url)
-        manual_ready.set()
+        url_ready.set()
 
     monkeypatch.setattr(screen, "_set_authorization_url", track_url)
+    return screen, url_ready
+
+
+async def _wait_for_layout(screen: ChatGPTLoginScreen) -> None:
+    layout_refreshed = asyncio.Event()
+    screen.call_after_refresh(layout_refreshed.set)
+    await asyncio.wait_for(layout_refreshed.wait(), timeout=2)
+
+
+async def test_login_screen_accepts_full_redirect_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    account = _account()
+    session = _LoginSession(account)
+    session.release.clear()
+    screen, url_ready = _login_screen(session, monkeypatch)
+    selected: list[ChatGPTAccount | None] = []
+    selection_made = asyncio.Event()
 
     class TestApp(App[None]):
         def on_mount(self) -> None:
-            def record(value: ChatGPTCredential | None) -> None:
+            def record(value: ChatGPTAccount | None) -> None:
                 selected.append(value)
                 selection_made.set()
 
             self.push_screen(screen, record)
 
-    url = "http://127.0.0.1:1455/auth/callback?code=authorization-code&state=test-state"
-    session.release.clear()
+    url = "http://localhost:1455/auth/callback?code=authorization-code&state=test-state"
     async with TestApp().run_test() as pilot:
-        await asyncio.wait_for(manual_ready.wait(), timeout=2)
-        layout_refreshed = asyncio.Event()
-        screen.call_after_refresh(layout_refreshed.set)
-        await asyncio.wait_for(layout_refreshed.wait(), timeout=2)
+        await asyncio.wait_for(url_ready.wait(), timeout=2)
+        await _wait_for_layout(screen)
         screen.query_one("#oauth-manual-input", Input).value = url
         await pilot.press("enter")
         session.release.set()
         await asyncio.wait_for(selection_made.wait(), timeout=2)
 
     assert session.submitted == [url]
-    assert selected == [credential]
+    assert selected == [account]
 
 
 async def test_login_screen_authorization_url_supports_native_copy(monkeypatch: pytest.MonkeyPatch) -> None:
-    credential = _credential()
-    session = _LoginSession(credential)
+    session = _LoginSession(_account())
     session.release.clear()
-    oauth = _OAuth(credential)
-
-    async def start(
-        *,
-        host_id: str,
-        existing: ChatGPTCredential | None = None,
-        on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTLoginSession:
-        if on_authorization_url is not None:
-            on_authorization_url("https://example.test/authorize")
-        return session
-
-    monkeypatch.setattr(oauth, "start", start)
-    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
-    url_rendered = asyncio.Event()
-    original_set_url = screen._set_authorization_url
-
-    def track_url(url: str) -> None:
-        original_set_url(url)
-        url_rendered.set()
-
-    monkeypatch.setattr(screen, "_set_authorization_url", track_url)
+    screen, url_ready = _login_screen(session, monkeypatch)
 
     class TestApp(App[None]):
         def on_mount(self) -> None:
             self.push_screen(screen)
 
     async with TestApp().run_test():
-        await asyncio.wait_for(url_rendered.wait(), timeout=2)
+        await asyncio.wait_for(url_ready.wait(), timeout=2)
         url_widget = screen.query_one("#oauth-url", Static)
         assert str(url_widget.render()) == "   https://example.test/authorize"
         assert url_widget.styles.padding.left == 0
@@ -543,26 +336,11 @@ async def test_login_screen_authorization_url_supports_native_copy(monkeypatch: 
 
 
 async def test_login_screen_rejects_invalid_redirect_without_closing(monkeypatch: pytest.MonkeyPatch) -> None:
-    credential = _credential()
-    session = _LoginSession(credential)
-    oauth = _OAuth(credential)
-
-    async def start(
-        *,
-        host_id: str,
-        existing: ChatGPTCredential | None = None,
-        on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTLoginSession:
-        if on_authorization_url is not None:
-            on_authorization_url("https://example.test/authorize")
-        return session
-
-    monkeypatch.setattr(oauth, "start", start)
-    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
+    session = _LoginSession(_account())
+    session.release.clear()
+    screen, url_ready = _login_screen(session, monkeypatch)
     error_rendered = asyncio.Event()
-    manual_ready = asyncio.Event()
     original_refresh = screen._refresh
-    original_set_url = screen._set_authorization_url
 
     def fail_submit(url: str) -> None:
         raise ChatGPTError("invalid redirect")
@@ -576,23 +354,14 @@ async def test_login_screen_rejects_invalid_redirect_without_closing(monkeypatch
 
     monkeypatch.setattr(screen, "_refresh", track_refresh)
 
-    def track_url(url: str) -> None:
-        original_set_url(url)
-        manual_ready.set()
-
-    monkeypatch.setattr(screen, "_set_authorization_url", track_url)
-
     class TestApp(App[None]):
         def on_mount(self) -> None:
             self.push_screen(screen)
 
-    session.release.clear()
     async with TestApp().run_test() as pilot:
-        await asyncio.wait_for(manual_ready.wait(), timeout=2)
-        layout_refreshed = asyncio.Event()
-        screen.call_after_refresh(layout_refreshed.set)
-        await asyncio.wait_for(layout_refreshed.wait(), timeout=2)
-        screen.query_one("#oauth-manual-input", Input).value = "http://127.0.0.1:1455/auth/callback?code=bad&state=wrong"
+        await asyncio.wait_for(url_ready.wait(), timeout=2)
+        await _wait_for_layout(screen)
+        screen.query_one("#oauth-manual-input", Input).value = "http://localhost:1455/auth/callback?code=bad&state=wrong"
         await pilot.press("enter")
         await asyncio.wait_for(error_rendered.wait(), timeout=2)
 
@@ -602,18 +371,7 @@ async def test_login_screen_rejects_invalid_redirect_without_closing(monkeypatch
 
 
 async def test_login_screen_shows_oauth_start_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    oauth = _OAuth(_credential())
-
-    async def fail_start(
-        *,
-        host_id: str,
-        existing: ChatGPTCredential | None = None,
-        on_authorization_url: Callable[[str], None] | None = None,
-    ) -> ChatGPTLoginSession:
-        raise ChatGPTError("start failed")
-
-    monkeypatch.setattr(oauth, "start", fail_start)
-    screen = ChatGPTLoginScreen(host_id="urn:uuid:host-1", oauth=oauth)
+    screen = ChatGPTLoginScreen(oauth=_OAuth(error=ChatGPTError("start failed")))
     error_rendered = asyncio.Event()
     original_refresh = screen._refresh
 

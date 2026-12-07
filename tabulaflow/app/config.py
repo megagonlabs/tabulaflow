@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, TypeAlias
 from urllib.parse import urlsplit
@@ -49,7 +50,7 @@ def normalize_endpoint_url(value: str) -> str:
 def model_supports_apply_patch(model: str) -> bool:
     """Whether the app should expose the GPT-trained patch tool."""
     provider, _, model_name = model.partition(":")
-    if provider not in {"openai", "openai-responses"} or not uses_openai_responses(model):
+    if provider == "moonshotai" or not uses_openai_responses(model):
         return False
     version_match = re.match(r"^gpt-(\d+)(?:[.-]|$)", model_name)
     return version_match is not None and int(version_match.group(1)) >= 5
@@ -121,6 +122,19 @@ class ChatGPTPreference(BaseModel):
 ConnectionPreference = Annotated[APIKeyPreference | ChatGPTPreference, Field(discriminator="source")]
 
 
+def runtime_model(model: str, preferences: Mapping[str, ConnectionPreference]) -> str:
+    """Return the Pydantic AI model identifier that serves an app model through its connection.
+
+    Example:
+        ``openai:gpt-5.6-sol`` with a ChatGPT subscription selected becomes
+        ``openai-codex:gpt-5.6-sol``.
+    """
+    provider, _, name = model.partition(":")
+    if provider == "openai" and isinstance(preferences.get("openai"), ChatGPTPreference):
+        return f"openai-codex:{name}"
+    return model
+
+
 class EndpointConnection(BaseModel):
     """A saved endpoint and the source selected for runtime use."""
 
@@ -148,7 +162,6 @@ class AppConfig(BaseModel):
     llm: LLMConfig | Literal["off"] | None = None
     connection_preferences: dict[str, ConnectionPreference] = Field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = Field(default_factory=dict)
-    chatgpt_host_id: str | None = Field(default=None, min_length=1)
 
 
 @dataclass(frozen=True)
@@ -161,12 +174,21 @@ class ResolvedLLMConfig:
     connection_preferences: dict[str, ConnectionPreference] = field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = field(default_factory=dict)
     environment_variables: dict[str, str] = field(default_factory=dict)
-    chatgpt_host_id: str | None = None
 
     @property
     def requests_per_minute(self) -> LLMRequestsPerMinute:
         """Return the active request rate, including the app default."""
         return self.config.requests_per_minute if self.config is not None else 300
+
+    @property
+    def runtime_config(self) -> LLMConfig | None:
+        """Return the effective configuration with models routed through their connections."""
+        if self.config is None:
+            return None
+        config = self.config.model_copy(deep=True)
+        for role in (config.main, config.subagent):
+            role.model = runtime_model(role.model, self.connection_preferences)
+        return config
 
     def __post_init__(self) -> None:
         if self.selection is not None and self.selection != LLM_OFF and not isinstance(self.selection, LLMConfig):
@@ -194,7 +216,6 @@ def resolve_llm_config(config: AppConfig) -> ResolvedLLMConfig:
             automatic_env,
             connection_preferences=preferences,
             endpoint_connections=config.endpoint_connections,
-            chatgpt_host_id=config.chatgpt_host_id,
         )
 
     if config.llm == LLM_OFF:

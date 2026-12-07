@@ -1,303 +1,153 @@
 from __future__ import annotations
 
+import asyncio
 import base64
-import hashlib
 import json
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import httpx
 import pytest
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from pydantic_ai.providers.openai_codex import (
+    CredentialsRefreshError,
+    OpenAICodexCredentials,
+    OpenAICodexOAuthFlow,
+)
 
-from tabulaflow.agents.chatgpt import CHATGPT_TOKEN_URL, ChatGPTCredential, ChatGPTError
-from tabulaflow.app.chatgpt_oauth import CHATGPT_JWKS_URL, CHATGPT_SCOPES, ChatGPTOAuth
-
-_PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-_OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-_KID = "test-key"
+from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
 
 
-def _b64(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+def _access_token(claims: dict[str, Any]) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    return f"header.{payload}.signature"
 
 
-def _b64_int(value: int) -> str:
-    return _b64(value.to_bytes((value.bit_length() + 7) // 8, "big"))
+class _Flow(OpenAICodexOAuthFlow):
+    def __init__(self, *, access_token: str = "", error: Exception | None = None) -> None:
+        super().__init__()
+        self.access_token = access_token or _access_token(
+            {"https://api.openai.com/profile": {"email": "user@example.com"}}
+        )
+        self.error = error
+        self.codes: list[str] = []
+
+    async def exchange_code(self, code: str) -> OpenAICodexCredentials:
+        self.codes.append(code)
+        if self.error is not None:
+            raise self.error
+        return OpenAICodexCredentials(access_token=self.access_token, refresh_token="refresh", account_id="account-1")
 
 
-def _jwt(claims: dict[str, Any], *, wrong_key: bool = False) -> str:
-    header = _b64(json.dumps({"alg": "RS256", "kid": _KID, "typ": "JWT"}).encode())
-    payload = _b64(json.dumps(claims).encode())
-    signing_input = f"{header}.{payload}".encode()
-    key = _OTHER_KEY if wrong_key else _PRIVATE_KEY
-    signature = key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-    return f"{header}.{payload}.{_b64(signature)}"
-
-
-def _existing() -> ChatGPTCredential:
-    return ChatGPTCredential(
-        id="saved-registration",
-        issuer="https://auth.openai.com",
-        subject="subject-1",
-        client_id="oaiapp_saved",
-        ext_agent_host_id="urn:uuid:host-1",
-        email="user@example.com",
-        id_token="retained-id-token",
-        access_token="old-access",
-        refresh_token="old-refresh",
-        expires_at=2000,
-        scopes=CHATGPT_SCOPES,
-        saved_at=900,
-    )
-
-
-@pytest.mark.parametrize("reauthorize", [False, True], ids=["new-registration", "returning-account"])
-async def test_oauth_login_uses_loopback_pkce_and_validates_signed_id_token(reauthorize: bool) -> None:
-    existing = _existing() if reauthorize else None
-    client_id = existing.client_id if existing is not None else "oaiapp_issued"
+async def _start(flow: _Flow) -> tuple[ChatGPTLoginSession, dict[str, list[str]]]:
     authorization: dict[str, list[str]] = {}
-    exchanges: list[dict[str, list[str]]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url == CHATGPT_JWKS_URL:
-            numbers = _PRIVATE_KEY.public_key().public_numbers()
-            return httpx.Response(
-                200,
-                json={"keys": [{"kty": "RSA", "kid": _KID, "n": _b64_int(numbers.n), "e": _b64_int(numbers.e)}]},
-            )
-        assert request.url == CHATGPT_TOKEN_URL
-        form = parse_qs(request.content.decode())
-        exchanges.append(form)
-        nonce = authorization["nonce"][0]
-        id_token = _jwt(
-            {
-                "iss": "https://auth.openai.com",
-                "sub": "subject-1",
-                "aud": client_id,
-                "nonce": nonce,
-                "iat": 900,
-                "exp": 5000,
-                "email": "user@example.com",
-            }
-        )
-        return httpx.Response(
-            200,
-            json={
-                "id_token": id_token,
-                "access_token": "access-token",
-                "refresh_token": "refresh-token",
-                "expires_in": 3600,
-                "scope": " ".join(CHATGPT_SCOPES),
-            },
-        )
-
-    async def opener(url: str) -> None:
-        authorization.update(parse_qs(urlsplit(url).query))
-        redirect_uri = authorization["redirect_uri"][0]
-        callback = {
-            "code": "authorization-code",
-            "state": authorization["state"][0],
-        }
-        if not reauthorize:
-            callback["client_id"] = client_id
-        async with httpx.AsyncClient(trust_env=False) as client:
-            response = await client.get(f"{redirect_uri}?{urlencode(callback)}")
-        assert response.status_code == 200
-
-    oauth = ChatGPTOAuth(
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        opener=opener,
-        clock=lambda: 1000,
-    )
-
-    credential = await oauth.login(host_id="urn:uuid:host-1", existing=existing)
-
-    assert credential.id == (existing.id if existing is not None else credential.id)
-    assert credential.subject == "subject-1"
-    assert credential.client_id == client_id
-    assert credential.ext_agent_host_id == "urn:uuid:host-1"
-    assert credential.access_token == "access-token"
-    assert credential.refresh_token == "refresh-token"
-    assert credential.expires_at == 4600
-    assert credential.scopes == CHATGPT_SCOPES
-    assert authorization["client_id"] == [client_id if reauthorize else "dynamic_agent_client"]
-    assert authorization["code_challenge_method"] == ["S256"]
-    verifier = exchanges[0]["code_verifier"][0]
-    assert authorization["code_challenge"] == [_b64(hashlib.sha256(verifier.encode()).digest())]
-    assert exchanges[0]["redirect_uri"] == authorization["redirect_uri"]
-    assert exchanges[0]["resource"] == ["https://api.openai.com/v1"]
-    if reauthorize:
-        assert "agent_name_hint" not in authorization
-        assert authorization["id_token_hint"] == ["retained-id-token"]
-        assert authorization["login_hint"] == ["user@example.com"]
-    else:
-        assert authorization["agent_name_hint"] == ["TabulaFlow"]
-        assert "id_token_hint" not in authorization
-
-
-async def test_oauth_rejects_invalid_id_token_signature() -> None:
-    authorization: dict[str, list[str]] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url == CHATGPT_JWKS_URL:
-            numbers = _PRIVATE_KEY.public_key().public_numbers()
-            return httpx.Response(
-                200,
-                json={"keys": [{"kty": "RSA", "kid": _KID, "n": _b64_int(numbers.n), "e": _b64_int(numbers.e)}]},
-            )
-        return httpx.Response(
-            200,
-            json={
-                "id_token": _jwt(
-                    {
-                        "iss": "https://auth.openai.com",
-                        "sub": "subject-1",
-                        "aud": "oaiapp_issued",
-                        "nonce": authorization["nonce"][0],
-                        "iat": 900,
-                        "exp": 5000,
-                    },
-                    wrong_key=True,
-                ),
-                "access_token": "access-token",
-                "refresh_token": "refresh-token",
-                "expires_in": 3600,
-                "scope": " ".join(CHATGPT_SCOPES),
-            },
-        )
-
-    async def opener(url: str) -> None:
-        authorization.update(parse_qs(urlsplit(url).query))
-        callback = urlencode(
-            {
-                "code": "authorization-code",
-                "state": authorization["state"][0],
-                "client_id": "oaiapp_issued",
-            }
-        )
-        async with httpx.AsyncClient(trust_env=False) as client:
-            await client.get(f"{authorization['redirect_uri'][0]}?{callback}")
-
-    oauth = ChatGPTOAuth(
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        opener=opener,
-        clock=lambda: 1000,
-    )
-
-    with pytest.raises(ChatGPTError, match="signature validation failed"):
-        await oauth.login(host_id="urn:uuid:host-1")
-
-
-async def test_oauth_rejects_state_mismatch_before_token_exchange() -> None:
-    exchanged = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal exchanged
-        exchanged = True
-        return httpx.Response(500)
-
-    async def opener(url: str) -> None:
-        parameters = parse_qs(urlsplit(url).query)
-        callback = urlencode({"code": "authorization-code", "state": "wrong-state"})
-        async with httpx.AsyncClient(trust_env=False) as client:
-            await client.get(f"{parameters['redirect_uri'][0]}?{callback}")
-
-    oauth = ChatGPTOAuth(
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        opener=opener,
-        clock=lambda: 1000,
-    )
-
-    with pytest.raises(ChatGPTError, match="could not be verified"):
-        await oauth.login(host_id="urn:uuid:host-1")
-    assert not exchanged
-
-
-async def test_oauth_manual_callback_completes_pkce_exchange() -> None:
-    authorization: dict[str, list[str]] = {}
-    exchanges: list[dict[str, list[str]]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url == CHATGPT_JWKS_URL:
-            numbers = _PRIVATE_KEY.public_key().public_numbers()
-            return httpx.Response(
-                200,
-                json={"keys": [{"kty": "RSA", "kid": _KID, "n": _b64_int(numbers.n), "e": _b64_int(numbers.e)}]},
-            )
-        form = parse_qs(request.content.decode())
-        exchanges.append(form)
-        id_token = _jwt(
-            {
-                "iss": "https://auth.openai.com",
-                "sub": "subject-1",
-                "aud": "oaiapp_issued",
-                "nonce": authorization["nonce"][0],
-                "iat": 900,
-                "exp": 5000,
-                "email": "user@example.com",
-            }
-        )
-        return httpx.Response(
-            200,
-            json={
-                "id_token": id_token,
-                "access_token": "access-token",
-                "refresh_token": "refresh-token",
-                "expires_in": 3600,
-                "scope": " ".join(CHATGPT_SCOPES),
-            },
-        )
 
     async def opener(url: str) -> None:
         authorization.update(parse_qs(urlsplit(url).query))
 
-    oauth = ChatGPTOAuth(
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        opener=opener,
-        clock=lambda: 1000,
-    )
-    session = await oauth.start(host_id="urn:uuid:host-1")
-    callback = urlencode(
-        {
-            "code": "authorization-code",
-            "state": authorization["state"][0],
-            "client_id": "oaiapp_issued",
-        }
-    )
-
-    session.submit(f"{session.redirect_uri}?{callback}")
-    credential = await session.wait()
-    await session.close()
-
-    assert credential.client_id == "oaiapp_issued"
-    assert credential.access_token == "access-token"
-    assert len(exchanges) == 1
-    verifier = exchanges[0]["code_verifier"][0]
-    assert authorization["code_challenge"] == [_b64(hashlib.sha256(verifier.encode()).digest())]
+    session = await ChatGPTOAuth(flow_factory=lambda: flow, opener=opener).start()
+    return session, authorization
 
 
-async def test_oauth_manual_callback_rejects_state_mismatch_without_exchange() -> None:
-    exchanged = False
+def _callback(**parameters: str) -> str:
+    return f"http://localhost:1455/auth/callback?{urlencode(parameters)}"
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal exchanged
-        exchanged = True
-        return httpx.Response(500)
 
-    async def opener(url: str) -> None:
-        pass
+async def test_manual_callback_exchanges_code_for_the_signed_in_account() -> None:
+    flow = _Flow()
+    session, authorization = await _start(flow)
+    try:
+        assert authorization["redirect_uri"] == ["http://localhost:1455/auth/callback"]
+        session.submit(_callback(code="authorization-code", state=authorization["state"][0]))
+        account = await session.wait()
+    finally:
+        await session.close()
 
-    oauth = ChatGPTOAuth(
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        opener=opener,
-        clock=lambda: 1000,
-    )
-    session = await oauth.start(host_id="urn:uuid:host-1")
+    assert flow.codes == ["authorization-code"]
+    assert (account.account_id, account.email, account.refresh_token) == ("account-1", "user@example.com", "refresh")
+    assert account.access_token == flow.access_token
 
-    with pytest.raises(ChatGPTError, match="does not match the current sign-in"):
-        session.submit(f"{session.redirect_uri}?code=authorization-code&state=wrong-state")
-    await session.close()
 
-    assert not exchanged
+async def test_loopback_callback_completes_sign_in() -> None:
+    flow = _Flow()
+    session, authorization = await _start(flow)
+    try:
+        try:
+            reader, writer = await asyncio.open_connection("localhost", 1455)
+        except OSError:
+            pytest.skip("the sign-in callback port is in use")
+        query = urlencode({"code": "authorization-code", "state": authorization["state"][0]})
+        writer.write(f"GET /auth/callback?{query} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+        await writer.drain()
+        response = await reader.read()
+        writer.close()
+        account = await session.wait()
+    finally:
+        await session.close()
+
+    assert b"Authorization received" in response
+    assert account.account_id == "account-1"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:1456/auth/callback?code=c&state=s",
+        "http://example.com:1455/auth/callback?code=c&state=s",
+        "https://localhost:1455/auth/callback?code=c&state=s",
+        "http://localhost:1455/other?code=c&state=s",
+        "not a url",
+    ],
+)
+async def test_manual_callback_rejects_other_urls(url: str) -> None:
+    session, _ = await _start(_Flow())
+    try:
+        with pytest.raises(ChatGPTError, match="full redirect URL"):
+            session.submit(url)
+    finally:
+        await session.close()
+
+
+async def test_manual_callback_rejects_state_mismatch_without_exchange() -> None:
+    flow = _Flow()
+    session, _ = await _start(flow)
+    try:
+        with pytest.raises(ChatGPTError, match="does not match the current sign-in"):
+            session.submit(_callback(code="authorization-code", state="wrong-state"))
+    finally:
+        await session.close()
+
+    assert flow.codes == []
+
+
+async def test_denied_sign_in_is_reported_without_exchange() -> None:
+    flow = _Flow()
+    session, authorization = await _start(flow)
+    try:
+        session.submit(_callback(error="access_denied", state=authorization["state"][0]))
+        with pytest.raises(ChatGPTError, match="cancelled or denied"):
+            await session.wait()
+    finally:
+        await session.close()
+
+    assert flow.codes == []
+
+
+async def test_failed_token_exchange_is_reported() -> None:
+    session, authorization = await _start(_Flow(error=CredentialsRefreshError("rejected")))
+    try:
+        session.submit(_callback(code="authorization-code", state=authorization["state"][0]))
+        with pytest.raises(ChatGPTError, match="token exchange"):
+            await session.wait()
+    finally:
+        await session.close()
+
+
+async def test_account_without_email_is_labeled_by_account_id() -> None:
+    session, authorization = await _start(_Flow(access_token="opaque-token"))
+    try:
+        session.submit(_callback(code="authorization-code", state=authorization["state"][0]))
+        account = await session.wait()
+    finally:
+        await session.close()
+
+    assert account.email is None
+    assert account.display_label == "account account-"
