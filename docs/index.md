@@ -463,16 +463,16 @@ Its core harness is **shell-independent**, making it particularly suitable for b
 
 ## Get started
 
-Install TabulaFlow with [`uv`](https://docs.astral.sh/uv/), set a model provider
-key, and launch it:
+Install TabulaFlow with [`uv`](https://docs.astral.sh/uv/) and launch it:
 
 ```bash
 uv tool install tabulaflow
-export OPENAI_API_KEY="your-api-key"
 tabulaflow
 ```
 
-See [Models and providers](models.md) for Anthropic, vLLM, and other providers.
+On first launch, TabulaFlow asks you to connect a model: paste an API key, sign
+in with your ChatGPT subscription, or explore data without one. See
+[Models and providers](models.md) for all options.
 
 We also recommend installing Chromium to enable agent-driven web browsing:
 
