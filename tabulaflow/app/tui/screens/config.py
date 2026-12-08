@@ -43,6 +43,7 @@ from tabulaflow.app.providers import (
     ProviderConnectionSpec,
     ProviderSpec,
     connection_label,
+    connection_lists_models,
     default_llm_config,
     model_matches_connection,
     provider_recommendations,
@@ -159,11 +160,7 @@ class ModelPickerScreen(Screen[str | None]):
             pinned=self._provider_models(),
         )
         self._visible = self._models
-        self._cursor = (
-            self._visible.index(self._current) + 1
-            if self._current in self._visible
-            else 1 if self._visible else 0
-        )
+        self._cursor = self._visible.index(self._current) + 1 if self._current in self._visible else 1
         self._filter = ""
 
     @property
@@ -232,7 +229,7 @@ class ModelPickerScreen(Screen[str | None]):
             elif selected in self._visible:
                 self._cursor = self._visible.index(selected) + 1
             else:
-                self._cursor = 1 if self._visible else 0
+                self._cursor = 1
             self._refresh()
 
     def on_resize(self) -> None:
@@ -431,8 +428,7 @@ class ModelPickerScreen(Screen[str | None]):
         return tuple(model for model in recommendations if model in (self._discovered_models or ()))
 
     def _lists_provider_models(self, provider: str | None = None) -> bool:
-        """Whether the connection's own model list decides which models the picker offers."""
-        return (provider or self._provider) == "vllm" or self._uses_chatgpt(provider)
+        return connection_lists_models(provider or self._provider, self._connection_preferences)
 
     def _annotation(self, model: str, *, is_custom: bool, recommended: frozenset[str]) -> str:
         if is_custom:
@@ -447,9 +443,8 @@ class ModelPickerScreen(Screen[str | None]):
         connection = self._provider_connection(provider)
         return connection is None or connection.uses_model_catalog
 
-    def _uses_chatgpt(self, provider: str | None = None) -> bool:
-        provider_id = provider or self._provider
-        return isinstance(self._connection_preferences.get(provider_id), ChatGPTPreference)
+    def _uses_chatgpt(self) -> bool:
+        return isinstance(self._connection_preferences.get(self._provider), ChatGPTPreference)
 
     def _status(self) -> str | None:
         if self._uses_chatgpt():
@@ -744,8 +739,10 @@ async def connect_first_model(
 ) -> AppConfig | None:
     """Guide connecting a first model provider; must run in a worker.
 
-    Providers with recommended models start with them; others open the model
-    picker, and the chosen model serves both agent roles.
+    Connections start with the provider's recommended models. When the
+    connection's own model list decides what is offered, as for vLLM and
+    ChatGPT, a single served model is used directly; otherwise the model picker
+    opens, and the chosen model serves both agent roles.
 
     Returns:
         The connected configuration, LLM off when the user chooses to explore
@@ -796,9 +793,9 @@ async def connect_first_model(
 
 
 def _starting_config(provider: ProviderSpec, connected: ProviderConnection) -> LLMConfig | None:
-    if connected.models is None:
-        return default_llm_config(provider, resolve_provider_connection(provider, connected.endpoint_connections))
-    if len(connected.models) != 1:
+    if connected.models is not None and len(connected.models) == 1:
+        model = connected.models[0]
+        return LLMConfig(main=LLMRoleConfig(model=model), subagent=LLMRoleConfig(model=model))
+    if connection_lists_models(provider.id, connected.connection_preferences):
         return None
-    model = connected.models[0]
-    return LLMConfig(main=LLMRoleConfig(model=model), subagent=LLMRoleConfig(model=model))
+    return default_llm_config(provider, resolve_provider_connection(provider, connected.endpoint_connections))
