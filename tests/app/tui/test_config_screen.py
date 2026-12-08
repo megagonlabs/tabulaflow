@@ -404,23 +404,34 @@ async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own
         assert str(app.screen.query_one("#model-picker-title", Static).render()).startswith("Choose subagent model")
 
 
-async def test_filter_accepts_a_custom_model_identifier() -> None:
+async def test_filter_offers_a_custom_model_for_the_current_provider() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter", *"test:model")
+        await pilot.press("down", "enter", *"gpt-9-preview")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        options = _option_text(picker)
-        assert "Use test:model  (custom)" in options
-        assert _text(picker, "#model-picker-filter") == "Filter: test:model"
-        assert "Tab" not in str(picker.query_one("#model-picker-hint", Static).render())
+        assert _option_text(picker).splitlines() == [
+            "    Change provider",
+            "❯   Use gpt-9-preview  (custom)",
+        ]
+        assert _text(picker, "#model-picker-filter") == "Filter: gpt-9-preview"
 
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen
-        assert _text(screen, "#field-main-model").endswith(" model · test")
+        assert screen._config.main.model == "openai:gpt-9-preview"
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"), [("openai:gpt-9", "openai:gpt-9"), ("ft:gpt-9:org", "openai:ft:gpt-9:org")]
+)
+def test_custom_model_accepts_the_current_provider_prefix(typed: str, expected: str) -> None:
+    picker = ModelPickerScreen("main", "openai:gpt-5.6-sol")
+    picker._filter = typed
+
+    assert picker._custom_model == expected
 
 
 async def test_model_picker_shows_when_vllm_is_not_connected() -> None:
@@ -527,7 +538,7 @@ async def test_moonshot_api_connection_uses_metered_model_catalog(
         assert "(custom)" not in _option_text(picker)
 
         await pilot.press(*(["backspace"] * len("moonshotai:k3.1-pro")), *"moonshotai:future-model")
-        assert "Use moonshotai:future-model  (custom)" in _option_text(picker)
+        assert "Use future-model  (custom)" in _option_text(picker)
 
 
 async def test_changing_kimi_connection_repairs_other_incompatible_role() -> None:
@@ -594,57 +605,44 @@ async def test_model_picker_surfaces_vllm_discovery_failure() -> None:
         ]
 
 
-async def test_openai_chat_models_are_custom_only() -> None:
+async def test_model_matches_are_listed_before_the_custom_model() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        model = "openai-chat:gpt-5.4-mini"
-        await pilot.press("down", "enter", *model)
+        await pilot.press("down", "enter", *"gpt-5.6")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        assert _option_text(picker).splitlines() == [
-            "    Change provider",
-            f"❯   Use {model}  (custom)",
-        ]
+        options = _option_text(picker).splitlines()
+        assert options[1] == "❯ ● gpt-5.6-sol  (recommended)"
+        assert options[-1] == "    Use gpt-5.6  (custom)"
 
-        await pilot.press("enter")
-        await pilot.pause()
-        assert app.screen is screen
-        assert _text(screen, "#field-main-model").endswith(f" {model.partition(':')[2]} · openai-chat")
-
-
-async def test_model_matches_are_selected_before_custom_identifier() -> None:
-    screen = ConfigScreen(AppConfig(llm=_CONFIG))
-    app = _App(screen)
-    async with app.run_test() as pilot:
-        await pilot.press("down", "enter", *"openai:gpt-5.6")
-        await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        options = _option_text(picker)
-        assert "Use openai:gpt-5.6  (custom)" in options
-        assert "gpt-5.6-sol  (recommended)" in options
-        assert "❯ ● gpt-5.6-sol  (recommended)" in options
-
-        await pilot.press("up", "enter")
+        await pilot.press(*["down"] * len(picker._visible), "enter")
         await pilot.pause()
         assert app.screen is screen
         assert _text(screen, "#field-main-model").endswith(" gpt-5.6 · OpenAI")
 
 
-async def test_no_matches_explains_custom_identifier_format() -> None:
-    screen = ConfigScreen(AppConfig(llm=_CONFIG))
-    app = _App(screen)
-    async with app.run_test() as pilot:
-        await pilot.press("down", "enter", *"not-a-model")
-        await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
+async def test_provider_listed_models_offer_no_custom_model() -> None:
+    discovery = _VLLMDiscovery(
+        base_url="http://localhost:8000/v1",
+        result=VLLMDiscoveryResult(models=("vllm:Qwen/Qwen3-8B",)),
+        endpoint_label="localhost:8000/v1",
+    )
+    picker = ModelPickerScreen("main", "vllm:Qwen/Qwen3-8B", vllm_discovery=discovery)
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test() as pilot:
+        await picker.workers.wait_for_complete()
+        await pilot.press(*"other-model")
         options = _option_text(picker)
-        assert "No matching models" in options
-        assert "custom model ID in provider:model format" in options
-        assert "Change provider" in options
+
+    assert "No matching models" in options
+    assert "(custom)" not in options
+    assert picker._cursor == 0
 
 
 async def test_role_specific_recommendations() -> None:
