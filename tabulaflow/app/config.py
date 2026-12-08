@@ -57,9 +57,12 @@ def model_supports_apply_patch(model: str) -> bool:
 
 SUBAGENT_AUTO: Literal["auto"] = "auto"
 _SUBAGENT_PARTNERS = {
-    "openai:gpt-5.6-sol": "openai:gpt-5.6-luna",
+    "openai:gpt-6.2-astra": "openai:gpt-6-luna",
+    "openai:gpt-6.2-sol": "openai:gpt-6-luna",
     "openai:gpt-6-sol": "openai:gpt-6-luna",
-    "anthropic:claude-opus-5-5": "anthropic:claude-sonnet-5",
+    "openai:gpt-5.6-sol": "openai:gpt-5.6-luna",
+    "anthropic:claude-fable-5-2": "anthropic:claude-sonnet-5-5",
+    "anthropic:claude-opus-5-5": "anthropic:claude-sonnet-5-5",
 }
 
 

@@ -17,11 +17,13 @@ from tabulaflow.app.config import (
     LLMRoleConfig,
     SubagentConfig,
     AppConfig,
+    _SUBAGENT_PARTNERS,
     fanout_concurrency_for_rpm,
     load_app_config,
     model_supports_apply_patch,
     save_app_config,
 )
+from tabulaflow.app.model_catalog import MODEL_CATALOG_BUNDLED_PATH, _BundledCatalog
 
 
 def _config() -> LLMConfig:
@@ -44,14 +46,23 @@ def test_openai_defaults_use_gpt_5_6_sol_with_an_automatic_subagent() -> None:
 @pytest.mark.parametrize(
     ("main", "subagent"),
     [
-        ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5"),
-        ("openai:gpt-6-sol", "openai:gpt-6-luna"),
+        ("anthropic:claude-fable-5-2", "anthropic:claude-sonnet-5-5"),
+        ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5"),
+        ("openai:gpt-6.2-astra", "openai:gpt-6-luna"),
+        ("openai:gpt-6.2-sol", "openai:gpt-6-luna"),
         ("openai:gpt-6-luna", "openai:gpt-6-luna"),
         ("vllm:Qwen/Qwen3-8B", "vllm:Qwen/Qwen3-8B"),
     ],
 )
 def test_automatic_subagent_uses_the_main_models_partner_or_the_main_model(main: str, subagent: str) -> None:
     assert LLMConfig(main=LLMRoleConfig(model=main)).subagent_model == subagent
+
+
+def test_automatic_subagent_partners_are_catalog_models_of_the_same_provider() -> None:
+    catalog = {model.id for model in _BundledCatalog.model_validate_json(MODEL_CATALOG_BUNDLED_PATH.read_text()).models}
+    for main, partner in _SUBAGENT_PARTNERS.items():
+        assert {main, partner} <= catalog
+        assert main.partition(":")[0] == partner.partition(":")[0]
 
 
 def test_chosen_subagent_model_is_kept() -> None:
