@@ -32,7 +32,6 @@ from tabulaflow.app.tui.commands import (
     redact_command_credentials,
 )
 from tabulaflow.app.config import (
-    LLM_OFF,
     LLMConfig,
     AppConfig,
     save_app_config,
@@ -804,7 +803,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         url = self._browser_pane.url if self._browser_pane is not None else None
         if self._app_config.llm_config is not None:
             model_status_label = model_label(self._app_config.llm_config.main.model)
-        elif self._app_config.llm == LLM_OFF:
+        elif not self._app_config.llm_enabled:
             model_status_label = "LLM off"
         else:
             model_status_label = "No model"
@@ -843,7 +842,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         if config is None:
             session.activate_llm_config(None)
-            if selection.llm is None:
+            if selection.llm is None and selection.llm_enabled:
                 await self._remove_initialization_spinner()
                 self.run_worker(
                     self._connect_first_model(selection, report_skip=True), exclusive=True, group="first-model"

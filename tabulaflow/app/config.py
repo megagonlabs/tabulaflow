@@ -6,15 +6,14 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from tabulaflow._paths import DEFAULT_HOME_DIR
 from tabulaflow.agents.llm import ReasoningLevel, uses_openai_responses
 
 APP_CONFIG_PATH = str(DEFAULT_HOME_DIR / "app_config.json")
-LLM_OFF: Literal["off"] = "off"
 LLMRequestsPerMinute: TypeAlias = Literal[300, 600, 1500, 3000, 6000]
 LLM_REQUEST_RATE_OPTIONS: tuple[LLMRequestsPerMinute, ...] = (300, 600, 1500, 3000, 6000)
 APP_MAX_LLM_CONCURRENCY = 1200
@@ -130,8 +129,6 @@ def fanout_concurrency_for_rpm(requests_per_minute: int) -> int:
     return min(APP_MAX_FANOUT_CONCURRENCY, (requests_per_minute + 5) // 6)
 
 
-OPENAI_DEFAULT_LLM_CONFIG = LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol"))
-
 class APIKeyPreference(BaseModel):
     """An API-key source explicitly selected in the app."""
 
@@ -184,20 +181,30 @@ class EndpointConnection(BaseModel):
 class AppConfig(BaseModel):
     """Durable interactive-app preferences.
 
-    ``llm`` is ``None`` until the user connects a model or chooses ``"off"``
-    to use the app without one.
+    ``llm`` holds the model settings, ``None`` until the user connects a model.
+    ``llm_enabled`` switches the model off without forgetting its settings; a
+    user who explores data without ever connecting a model has neither.
     """
 
     model_config = ConfigDict(frozen=True, protected_namespaces=(), extra="forbid")
 
-    llm: LLMConfig | Literal["off"] | None = None
+    llm: LLMConfig | None = None
+    llm_enabled: bool = True
     connection_preferences: dict[str, ConnectionPreference] = Field(default_factory=dict)
     endpoint_connections: dict[str, EndpointConnection] = Field(default_factory=dict)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read_llm_off(cls, data: Any) -> Any:
+        """Read ``"llm": "off"``, saved before switching the model off kept its settings."""
+        if isinstance(data, dict) and data.get("llm") == "off":
+            return {**data, "llm": None, "llm_enabled": False}
+        return data
+
     @property
     def llm_config(self) -> LLMConfig | None:
-        """Return the configured models, or None without a connected model."""
-        return self.llm if isinstance(self.llm, LLMConfig) else None
+        """Return the models in use, or None when the model is off or not connected."""
+        return self.llm if self.llm_enabled else None
 
     @property
     def requests_per_minute(self) -> LLMRequestsPerMinute:
@@ -227,10 +234,8 @@ def load_app_config(path: str = APP_CONFIG_PATH) -> AppConfig:
         detail = f"Invalid JSON at line {error.lineno}, column {error.colno}."
         raise InvalidAppConfigError(_invalid_app_config_message(path, detail)) from error
     except ValidationError as error:
-        errors = error.errors(include_url=False, include_context=False, include_input=False)
-        relevant = [item for item in errors if "literal['off']" not in item["loc"]]
-        item = (relevant or errors)[0]
-        location = ".".join(str(part) for part in item["loc"] if part != "LLMConfig")
+        item = error.errors(include_url=False, include_context=False, include_input=False)[0]
+        location = ".".join(str(part) for part in item["loc"])
         detail = f"{location}: {item['msg']}."
         raise InvalidAppConfigError(_invalid_app_config_message(path, detail)) from error
 

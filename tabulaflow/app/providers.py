@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
 from tabulaflow.app.config import (
-    OPENAI_DEFAULT_LLM_CONFIG,
     ChatGPTPreference,
     ConnectionPreference,
     EndpointConnection,
@@ -65,7 +64,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         "OpenAI",
         ("openai",),
         ("OPENAI_API_KEY",),
-        recommended_main_models=(OPENAI_DEFAULT_LLM_CONFIG.main.model,),
+        recommended_main_models=("openai:gpt-5.6-sol",),
         credential_help="Create an API key at https://platform.openai.com/api-keys and paste it below.",
         connect_hint="ChatGPT sign-in or API key",
     ),

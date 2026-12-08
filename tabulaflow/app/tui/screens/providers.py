@@ -17,7 +17,6 @@ from textual.widgets import Input, Static
 
 from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
 from tabulaflow.app.config import (
-    LLM_OFF,
     APIKeyPreference,
     ChatGPTPreference,
     ConnectionPreference,
@@ -62,13 +61,16 @@ def _selection_window(cursor: int, row_count: int, height: int) -> tuple[int, in
     return start, end, start > 0 and available > 1, end < row_count and available > 2
 
 
-class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
+NO_MODEL: Literal["no-model"] = "no-model"
+
+
+class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
     """Full-screen type-to-filter provider picker.
 
     Rows note a detected API key, else other ways to connect, which the filter
     also matches. The cursor starts on the current provider, else on the first
-    provider whose API key the environment sets. With ``offer_no_model``, a row above the providers dismisses with ``"off"``
-    to use the app without a model.
+    provider whose API key the environment sets. With ``offer_no_model``, a row
+    above the providers dismisses with ``NO_MODEL`` to use the app without a model.
     """
 
     can_focus = True
@@ -140,7 +142,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["off"] | None]):
 
     def action_select(self) -> None:
         if self._cursor < 0:
-            self.dismiss(LLM_OFF)
+            self.dismiss(NO_MODEL)
         elif self._visible:
             self.dismiss(self._visible[self._cursor])
 

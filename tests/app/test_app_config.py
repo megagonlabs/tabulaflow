@@ -6,8 +6,6 @@ from pathlib import Path
 import pytest
 
 from tabulaflow.app.config import (
-    LLM_OFF,
-    OPENAI_DEFAULT_LLM_CONFIG,
     SUBAGENT_AUTO,
     APIKeyPreference,
     ChatGPTPreference,
@@ -37,12 +35,6 @@ def test_default_config_is_unset() -> None:
     assert AppConfig().llm is None
 
 
-def test_openai_defaults_use_gpt_5_6_sol_with_an_automatic_subagent() -> None:
-    assert OPENAI_DEFAULT_LLM_CONFIG.main.model == "openai:gpt-5.6-sol"
-    assert OPENAI_DEFAULT_LLM_CONFIG.subagent.model == SUBAGENT_AUTO
-    assert OPENAI_DEFAULT_LLM_CONFIG.subagent_model == "openai:gpt-5.6-luna"
-
-
 @pytest.mark.parametrize(
     ("main", "subagent"),
     [
@@ -50,6 +42,7 @@ def test_openai_defaults_use_gpt_5_6_sol_with_an_automatic_subagent() -> None:
         ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5"),
         ("openai:gpt-6.2-astra", "openai:gpt-6-luna"),
         ("openai:gpt-6.2-sol", "openai:gpt-6-luna"),
+        ("openai:gpt-5.6-sol", "openai:gpt-5.6-luna"),
         ("openai:gpt-6-luna", "openai:gpt-6-luna"),
         ("vllm:Qwen/Qwen3-8B", "vllm:Qwen/Qwen3-8B"),
     ],
@@ -154,10 +147,18 @@ def test_old_reasoning_field_is_rejected() -> None:
         )
 
 
-def test_off_round_trip(tmp_path: Path) -> None:
+def test_switching_the_model_off_keeps_its_settings(tmp_path: Path) -> None:
     path = str(tmp_path / "app_config.json")
-    save_app_config(AppConfig(llm=LLM_OFF), path)
-    assert load_app_config(path).llm == LLM_OFF
+    save_app_config(AppConfig(llm=_config(), llm_enabled=False), path)
+    loaded = load_app_config(path)
+    assert loaded == AppConfig(llm=_config(), llm_enabled=False)
+    assert loaded.llm_config is None
+
+
+def test_earlier_llm_off_loads_as_off_without_model_settings(tmp_path: Path) -> None:
+    path = tmp_path / "app_config.json"
+    path.write_text(json.dumps({"llm": "off"}))
+    assert load_app_config(str(path)) == AppConfig(llm_enabled=False)
 
 
 def test_missing_file_returns_defaults(tmp_path: Path) -> None:
@@ -196,7 +197,7 @@ def test_invalid_config_gets_a_concise_validation_error(tmp_path: Path) -> None:
 def test_llm_config_is_set_only_for_connected_models() -> None:
     config = _config()
     assert AppConfig(llm=config).llm_config == config
-    assert AppConfig(llm=LLM_OFF).llm_config is None
+    assert AppConfig(llm=config, llm_enabled=False).llm_config is None
     assert AppConfig().llm_config is None
     assert AppConfig().requests_per_minute == 300
 

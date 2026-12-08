@@ -22,7 +22,7 @@ from tabulaflow.app.tui.commands import (
     CommandResult,
     HuggingFaceSubsetSelection,
 )
-from tabulaflow.app.config import LLM_OFF, AppConfig, LLMConfig, LLMRoleConfig, SubagentConfig
+from tabulaflow.app.config import AppConfig, LLMConfig, LLMRoleConfig, SubagentConfig
 from tabulaflow.app.credentials import mask_api_key
 from tabulaflow.app.runtime_paths import RuntimePaths
 from tabulaflow.app.session import AppSession
@@ -83,7 +83,7 @@ def _selection(
 ) -> AppConfig:
     if unset:
         return AppConfig(llm=None)
-    return AppConfig(llm=config if config is not None else LLM_OFF)
+    return AppConfig(llm=config, llm_enabled=config is not None)
 
 
 def _app_for_selection(
@@ -990,7 +990,7 @@ async def test_unconfigured_startup_can_choose_no_model(
         return app._session
 
     async def choose_no_model(_app: object, _current: AppConfig, **_kwargs: object) -> AppConfig:
-        return AppConfig(llm=LLM_OFF)
+        return AppConfig(llm_enabled=False)
 
     _stub_app_startup(app, monkeypatch)
     monkeypatch.setattr(app, "_ensure_session", fake_ensure_session)
@@ -1002,20 +1002,27 @@ async def test_unconfigured_startup_can_choose_no_model(
         await app.workers.wait_for_complete()
         await pilot.pause()
 
-        assert updates == [AppConfig(llm=LLM_OFF)]
+        assert updates == [AppConfig(llm_enabled=False)]
         messages = [str(message.render()) for message in app.query(SystemMessage)]
         assert messages == ["LLM off · /connect and the data explorer remain available."]
 
 
-@pytest.mark.parametrize(("unset", "opens_connection"), [(True, True), (False, False)])
-async def test_config_command_connects_a_model_until_one_is_chosen(
+@pytest.mark.parametrize(
+    ("selection", "opens_connection"),
+    [
+        (AppConfig(), True),
+        (AppConfig(llm_enabled=False), True),
+        (AppConfig(llm=_llm_config(), llm_enabled=False), False),
+    ],
+)
+async def test_config_command_connects_a_model_until_one_is_saved(
     monkeypatch: pytest.MonkeyPatch,
-    unset: bool,
+    selection: AppConfig,
     opens_connection: bool,
 ) -> None:
     from tabulaflow.app.tui.screens.config import ConfigScreen
 
-    app = _app_for_selection(_selection(None, unset=unset))
+    app = _app_for_selection(selection)
     prompted: list[AppConfig] = []
 
     async def fake_ensure_session() -> object:
@@ -1428,7 +1435,7 @@ async def test_ctrl_c_backs_out_of_screens_and_quit_stays_on_chat(monkeypatch: p
 
         input_bar = app.query_one("#input-bar", HistoryInput)
         input_bar.value = "draft"
-        await app.push_screen(ConfigScreen(app._app_config))
+        await app.push_screen(ConfigScreen(AppConfig(llm=_llm_config())))
         await pilot.press("ctrl+d", "ctrl+d", "ctrl+q")
 
         assert isinstance(app.screen, ConfigScreen)
