@@ -179,7 +179,7 @@ class _ChatGPTModelsCache(BaseModel):
 
 @dataclass(frozen=True)
 class ChatGPTDiscoveryResult:
-    """Models available to a ChatGPT subscription, or its discovery error."""
+    """Models available to a ChatGPT account, or its discovery error."""
 
     models: tuple[str, ...] = ()
     error: str | None = None
@@ -211,10 +211,10 @@ class ChatGPTModelDiscovery:
 
 
 async def discover_chatgpt_models(credentials: OpenAICodexCredentialSource) -> ChatGPTDiscoveryResult:
-    """Discover the models a ChatGPT subscription can use through the Codex backend.
+    """Discover the models a ChatGPT account can use through the Codex backend.
 
     Args:
-        credentials: The subscription's credential source, which receives refreshed tokens.
+        credentials: The account's credential source, which receives refreshed tokens.
 
     Returns:
         Visible models as ``openai:<model>`` IDs in the backend's order, or the discovery error.

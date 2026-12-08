@@ -125,7 +125,7 @@ def runtime_model(model: str, preferences: Mapping[str, ConnectionPreference]) -
     """Return the Pydantic AI model identifier that serves an app model through its connection.
 
     Example:
-        ``openai:gpt-5.6-sol`` with a ChatGPT subscription selected becomes
+        ``openai:gpt-5.6-sol`` with a ChatGPT account selected becomes
         ``openai-codex:gpt-5.6-sol``.
     """
     provider, _, name = model.partition(":")

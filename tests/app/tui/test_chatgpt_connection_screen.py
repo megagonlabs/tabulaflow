@@ -127,7 +127,7 @@ async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path, monkeypa
         options = str(screen.query_one("#api-key-options", Static).render())
         login_label = str(screen.query_one("#chatgpt-login-label", Static).render())
 
-    assert options == "❯ ● ChatGPT subscription · user@example.com"
+    assert options == "❯ ● ChatGPT account · user@example.com"
     assert login_label == "    Sign in with another ChatGPT account"
     assert screen._cursor == 0
 
@@ -153,7 +153,7 @@ async def _chatgpt_picker(
     discovery: _Discovery, tmp_path: Path, *, role: str = "main", current: str = "openai:gpt-5.6-sol"
 ) -> AsyncIterator[tuple[ModelPickerScreen, Callable[[], str]]]:
     async def unexpected_catalog() -> tuple[str, ...]:
-        raise AssertionError("models.dev must not be used for ChatGPT subscriptions")
+        raise AssertionError("models.dev must not be used for ChatGPT accounts")
 
     picker = ModelPickerScreen(
         role,
@@ -184,9 +184,9 @@ async def test_chatgpt_model_picker_shows_saved_models_then_discovered_models(tm
 
     async with _chatgpt_picker(discovery, tmp_path) as (picker, options):
         title = str(picker.query_one("#model-picker-title", Static).render())
-        assert title == "Choose main model · ChatGPT subscription"
+        assert title == "Choose main model · ChatGPT account"
         assert picker._models == ("openai:gpt-5.6-sol", "openai:gpt-saved")
-        assert "ChatGPT subscription · discovering models…" in options()
+        assert "ChatGPT account · discovering models…" in options()
 
         discovery.release.set()
         await picker.workers.wait_for_complete()
@@ -221,7 +221,7 @@ async def test_chatgpt_model_picker_lists_only_the_current_model_until_models_ar
         assert "(recommended)" not in options()
         assert "(not available)" not in options()
         assert "No matching models" not in options()
-        assert "ChatGPT subscription · discovering models…" in options()
+        assert "ChatGPT account · discovering models…" in options()
         discovery.release.set()
 
 
@@ -233,7 +233,7 @@ async def test_chatgpt_model_picker_keeps_saved_models_when_discovery_fails(tmp_
         await picker.workers.wait_for_complete()
 
         assert "openai:gpt-saved" in picker._models
-        assert "ChatGPT subscription · sign-in expired — sign in again" in options()
+        assert "ChatGPT account · sign-in expired — sign in again" in options()
 
 
 def _login_screen(

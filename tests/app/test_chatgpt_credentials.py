@@ -70,7 +70,7 @@ def test_legacy_credential_preferences_are_rejected(tmp_path: Path) -> None:
         ("anthropic:claude-sonnet-5", _CHATGPT, "anthropic:claude-sonnet-5"),
     ],
 )
-def test_runtime_model_routes_openai_models_through_the_chatgpt_subscription(
+def test_runtime_model_routes_openai_models_through_the_chatgpt_account(
     model: str, preferences: dict[str, ConnectionPreference], expected: str
 ) -> None:
     assert runtime_model(model, preferences) == expected
@@ -148,7 +148,7 @@ async def test_removed_account_asks_to_sign_in_again(tmp_path: Path) -> None:
         await source.load()
 
 
-async def test_startup_serves_the_selected_account_to_subscription_models(tmp_path: Path) -> None:
+async def test_startup_serves_the_selected_account_to_chatgpt_models(tmp_path: Path) -> None:
     from tabulaflow.agents.runtime import _get_agent_runtime, _reset_agent_runtime_for_tests
     from tabulaflow.app.credentials import APIKeyStore, activate_connections
 

@@ -17,7 +17,7 @@ from tabulaflow.app.config import (
     LLMRoleConfig,
 )
 
-CHATGPT_SUBSCRIPTION_LABEL = "ChatGPT subscription"
+CHATGPT_ACCOUNT_LABEL = "ChatGPT account"
 
 KIMI_SUBSCRIPTION_MODELS = (
     "moonshotai:k3.1-pro",
@@ -204,7 +204,7 @@ def connection_label(
 ) -> str:
     """Name the route serving a provider's models, such as its subscription or region."""
     if isinstance(preference, ChatGPTPreference):
-        return CHATGPT_SUBSCRIPTION_LABEL
+        return CHATGPT_ACCOUNT_LABEL
     return connection.label if connection is not None else provider.name
 
 
