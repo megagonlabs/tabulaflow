@@ -38,7 +38,7 @@ from tabulaflow.app.model_catalog import (
     discover_vllm_models,
 )
 from tabulaflow.app.providers import (
-    CHATGPT_SUBSCRIPTION_LABEL,
+    CHATGPT_ACCOUNT_LABEL,
     PROVIDER_SPECS,
     ProviderConnectionSpec,
     ProviderSpec,
@@ -301,7 +301,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             for account in accounts:
                 self._options.append(
                     _ConnectionOption(
-                        label=f"{CHATGPT_SUBSCRIPTION_LABEL} · {account.display_label}",
+                        label=f"{CHATGPT_ACCOUNT_LABEL} · {account.display_label}",
                         source="chatgpt",
                         account=account,
                     )

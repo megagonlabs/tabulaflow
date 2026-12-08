@@ -39,7 +39,7 @@ from tabulaflow.app.model_catalog import (
     load_local_model_catalog,
 )
 from tabulaflow.app.providers import (
-    CHATGPT_SUBSCRIPTION_LABEL,
+    CHATGPT_ACCOUNT_LABEL,
     ProviderConnectionSpec,
     ProviderSpec,
     connection_label,
@@ -460,9 +460,9 @@ class ModelPickerScreen(Screen[str | None]):
         if self._filter:
             return None
         if self._chatgpt_result is None:
-            return f"{CHATGPT_SUBSCRIPTION_LABEL} · discovering models…"
+            return f"{CHATGPT_ACCOUNT_LABEL} · discovering models…"
         error = self._chatgpt_result.error
-        return f"{CHATGPT_SUBSCRIPTION_LABEL} · {error}" if error is not None else None
+        return f"{CHATGPT_ACCOUNT_LABEL} · {error}" if error is not None else None
 
     def _show_vllm_status(self) -> bool:
         if self._provider != "vllm":

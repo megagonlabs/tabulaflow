@@ -1,4 +1,4 @@
-"""Browser sign-in for ChatGPT subscription connections."""
+"""Browser sign-in for ChatGPT account connections."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class ChatGPTError(RuntimeError):
 
 
 class ChatGPTOAuth:
-    """Start cancellable browser sign-ins to a ChatGPT subscription."""
+    """Start cancellable browser sign-ins to a ChatGPT account."""
 
     def __init__(
         self,

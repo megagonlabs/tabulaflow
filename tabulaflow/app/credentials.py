@@ -39,7 +39,7 @@ class ChatGPTAccountMissingError(RuntimeError):
 
 
 class ChatGPTAccount(BaseModel):
-    """One signed-in ChatGPT account and its rotating subscription credentials."""
+    """One signed-in ChatGPT account and its rotating credentials."""
 
     model_config = ConfigDict(extra="forbid")
 
