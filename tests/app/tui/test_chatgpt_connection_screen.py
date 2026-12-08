@@ -11,11 +11,11 @@ from textual.widgets import Input, Static
 
 from tabulaflow.agents.runtime import _reset_agent_runtime_for_tests
 from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
-from tabulaflow.app.config import ChatGPTPreference
+from tabulaflow.app.config import AppConfig, ChatGPTPreference, LLMConfig, LLMRoleConfig
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccount, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import ChatGPTDiscoveryResult, ChatGPTModelDiscovery
 from tabulaflow.app.providers import provider_spec
-from tabulaflow.app.tui.screens.config import ModelPickerScreen
+from tabulaflow.app.tui.screens.config import ModelPickerScreen, connect_first_model
 from tabulaflow.app.tui.screens.providers import (
     APIKeyScreen,
     ChatGPTLoginScreen,
@@ -137,6 +137,7 @@ class _Discovery(ChatGPTModelDiscovery):
         self._saved = saved
         self._result = result
         self.release = asyncio.Event()
+        self.discovered = asyncio.Event()
         self.accounts: list[str] = []
 
     async def saved(self, account_id: str) -> tuple[str, ...] | None:
@@ -145,6 +146,7 @@ class _Discovery(ChatGPTModelDiscovery):
     async def discover(self, account_id: str) -> ChatGPTDiscoveryResult:
         self.accounts.append(account_id)
         await self.release.wait()
+        self.discovered.set()
         return self._result
 
 
@@ -234,6 +236,64 @@ async def test_chatgpt_model_picker_keeps_saved_models_when_discovery_fails(tmp_
 
         assert "openai:gpt-saved" in picker._models
         assert "ChatGPT account · sign-in expired — sign in again" in options()
+
+
+async def test_first_model_through_chatgpt_offers_only_the_accounts_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-luna",)))
+    discovery.release.set()
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.ChatGPTModelDiscovery", lambda *args, **kwargs: discovery)
+    store = APIKeyStore(tmp_path / "credentials.json")
+    result: list[AppConfig | None] = []
+    done = asyncio.Event()
+    credentials_shown = asyncio.Event()
+    original_mount = APIKeyScreen.on_mount
+
+    def mount_credentials(screen: APIKeyScreen) -> None:
+        original_mount(screen)
+        credentials_shown.set()
+
+    monkeypatch.setattr(APIKeyScreen, "on_mount", mount_credentials)
+
+    class FirstModelApp(App[None]):
+        def on_mount(self) -> None:
+            self.run_worker(self._connect())
+
+        async def _connect(self) -> None:
+            result.append(
+                await connect_first_model(
+                    self,
+                    AppConfig(),
+                    credential_store=store,
+                    chatgpt_oauth=_OAuth(_LoginSession(_account())),
+                )
+            )
+            done.set()
+
+    async with FirstModelApp().run_test() as pilot:
+        await pilot.press(*"openai", "enter")
+        await asyncio.wait_for(credentials_shown.wait(), timeout=2)
+        await pilot.press("enter")
+        await asyncio.wait_for(discovery.discovered.wait(), timeout=2)
+        picker = pilot.app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        for worker in [worker for worker in pilot.app.workers if worker.node is picker]:
+            await asyncio.wait_for(worker.wait(), timeout=2)
+        assert picker._models == ("openai:gpt-6-luna",)
+        await pilot.press("enter")
+        await asyncio.wait_for(done.wait(), timeout=2)
+
+    (account,) = ChatGPTAccountStore(store.path).list()
+    assert result == [
+        AppConfig(
+            llm=LLMConfig(
+                main=LLMRoleConfig(model="openai:gpt-6-luna"), subagent=LLMRoleConfig(model="openai:gpt-6-luna")
+            ),
+            connection_preferences={"openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)},
+        )
+    ]
 
 
 def _login_screen(

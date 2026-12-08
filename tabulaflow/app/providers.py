@@ -197,6 +197,11 @@ def provider_recommendations(
     return (connection.recommended_subagent_models if connection else ()) or provider.recommended_subagent_models
 
 
+def connection_lists_models(provider_id: str, preferences: Mapping[str, ConnectionPreference]) -> bool:
+    """Whether the connection's own model list decides which models are offered, as for vLLM and ChatGPT."""
+    return provider_id == "vllm" or isinstance(preferences.get(provider_id), ChatGPTPreference)
+
+
 def connection_label(
     provider: ProviderSpec,
     connection: ProviderConnectionSpec | None,
