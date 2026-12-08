@@ -55,6 +55,32 @@ def model_supports_apply_patch(model: str) -> bool:
     return version_match is not None and int(version_match.group(1)) >= 5
 
 
+SUBAGENT_AUTO: Literal["auto"] = "auto"
+_SUBAGENT_PARTNERS = {
+    "openai:gpt-6.2-astra": "openai:gpt-6-luna",
+    "openai:gpt-6.2-sol": "openai:gpt-6-luna",
+    "openai:gpt-6-sol": "openai:gpt-6-luna",
+    "openai:gpt-5.6-sol": "openai:gpt-5.6-luna",
+    "anthropic:claude-fable-5-2": "anthropic:claude-sonnet-5-5",
+    "anthropic:claude-opus-5-5": "anthropic:claude-sonnet-5-5",
+}
+
+
+def auto_subagent_model(main_model: str) -> str:
+    """Return the lighter partner of a main model for subagent work, or the main model itself."""
+    return _SUBAGENT_PARTNERS.get(main_model, main_model)
+
+
+def _qualified_model(model: str) -> str:
+    model = model.strip()
+    if model == "test":
+        return model
+    provider, separator, name = model.partition(":")
+    if not separator or not provider or not name:
+        raise ValueError("Model must use the provider:model format")
+    return model
+
+
 class LLMRoleConfig(BaseModel):
     """Model settings for one agent role."""
 
@@ -67,13 +93,19 @@ class LLMRoleConfig(BaseModel):
     @classmethod
     def model_is_qualified(cls, model: str) -> str:
         """Require a provider-qualified model identifier."""
-        model = model.strip()
-        if model == "test":
-            return model
-        provider, separator, name = model.partition(":")
-        if not separator or not provider or not name:
-            raise ValueError("Model must use the provider:model format")
-        return model
+        return _qualified_model(model)
+
+
+class SubagentConfig(LLMRoleConfig):
+    """Subagent model settings, where model ``"auto"`` follows the main model."""
+
+    model: str = SUBAGENT_AUTO
+
+    @field_validator("model")
+    @classmethod
+    def model_is_qualified(cls, model: str) -> str:
+        """Require ``"auto"`` or a provider-qualified model identifier."""
+        return SUBAGENT_AUTO if model.strip() == SUBAGENT_AUTO else _qualified_model(model)
 
 
 class LLMConfig(BaseModel):
@@ -82,8 +114,15 @@ class LLMConfig(BaseModel):
     model_config = ConfigDict(validate_assignment=True, protected_namespaces=(), extra="forbid")
 
     main: LLMRoleConfig
-    subagent: LLMRoleConfig
+    subagent: SubagentConfig = Field(default_factory=SubagentConfig)
     requests_per_minute: LLMRequestsPerMinute = 300
+
+    @property
+    def subagent_model(self) -> str:
+        """Return the subagent model, resolving ``"auto"`` from the main model."""
+        if self.subagent.model == SUBAGENT_AUTO:
+            return auto_subagent_model(self.main.model)
+        return self.subagent.model
 
 
 def fanout_concurrency_for_rpm(requests_per_minute: int) -> int:
@@ -91,14 +130,7 @@ def fanout_concurrency_for_rpm(requests_per_minute: int) -> int:
     return min(APP_MAX_FANOUT_CONCURRENCY, (requests_per_minute + 5) // 6)
 
 
-OPENAI_DEFAULT_LLM_CONFIG = LLMConfig(
-    main=LLMRoleConfig(model="openai:gpt-5.6-sol", effort="medium"),
-    subagent=LLMRoleConfig(model="openai:gpt-5.6-luna", effort="medium"),
-)
-ANTHROPIC_DEFAULT_LLM_CONFIG = LLMConfig(
-    main=LLMRoleConfig(model="anthropic:claude-opus-5-5", effort="high"),
-    subagent=LLMRoleConfig(model="anthropic:claude-sonnet-5", effort="medium"),
-)
+OPENAI_DEFAULT_LLM_CONFIG = LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol"))
 
 class APIKeyPreference(BaseModel):
     """An API-key source explicitly selected in the app."""
@@ -174,10 +206,11 @@ class AppConfig(BaseModel):
 
     @property
     def runtime_config(self) -> LLMConfig | None:
-        """Return the configured models routed through their connections."""
+        """Return the configured models, with an automatic subagent resolved, routed through their connections."""
         if self.llm_config is None:
             return None
         config = self.llm_config.model_copy(deep=True)
+        config.subagent.model = self.llm_config.subagent_model
         for role in (config.main, config.subagent):
             role.model = runtime_model(role.model, self.connection_preferences)
         return config

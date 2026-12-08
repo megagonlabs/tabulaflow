@@ -282,10 +282,11 @@ def _llm_config_success_message(
     message.append(f"{model_label(config.main.model)} · {config.main.effort}")
     if main_mask is not None and not shared_key:
         message.append(f" [API key {main_mask}]")
-    message.append(" · Subagent: ")
-    message.append(f"{model_label(config.subagent.model)} · {config.subagent.effort}")
-    if subagent_mask is not None and not shared_key:
-        message.append(f" [API key {subagent_mask}]")
+    if (config.subagent_model, config.subagent.effort) != (config.main.model, config.main.effort):
+        message.append(" · Subagent: ")
+        message.append(f"{model_label(config.subagent_model)} · {config.subagent.effort}")
+        if subagent_mask is not None and not shared_key:
+            message.append(f" [API key {subagent_mask}]")
     if shared_key and main_mask is not None:
         message.append(f" [API key {main_mask}]")
     return message

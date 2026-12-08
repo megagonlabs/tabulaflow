@@ -23,12 +23,14 @@ from tabulaflow.app.config import (
     LLM_OFF,
     LLM_REQUEST_RATE_OPTIONS,
     OPENAI_DEFAULT_LLM_CONFIG,
+    SUBAGENT_AUTO,
     ChatGPTPreference,
     ConnectionPreference,
     EndpointConnection,
     LLMConfig,
     LLMRoleConfig,
     AppConfig,
+    auto_subagent_model,
 )
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import (
@@ -101,7 +103,11 @@ def _fit_model_id(model: str, width: int) -> str:
 
 
 class ModelPickerScreen(Screen[str | None]):
-    """Full-screen type-to-filter model picker for one agent role."""
+    """Full-screen type-to-filter model picker for one agent role.
+
+    The first row changes the provider, or with ``auto`` (the model an automatic
+    subagent resolves to) selects ``"auto"``.
+    """
 
     can_focus = True
 
@@ -110,7 +116,7 @@ class ModelPickerScreen(Screen[str | None]):
     ModelPickerScreen #model-picker { height: 1fr; padding: 1 3; }
     ModelPickerScreen #model-picker-title { height: auto; }
     ModelPickerScreen #model-picker-filter { height: 1; margin-bottom: 1; }
-    ModelPickerScreen #change-provider { height: 1; }
+    ModelPickerScreen #model-picker-action { height: 1; }
     ModelPickerScreen #model-options { height: 1fr; }
     ModelPickerScreen #model-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
@@ -129,6 +135,7 @@ class ModelPickerScreen(Screen[str | None]):
         current: str,
         *,
         provider: str | None = None,
+        auto: str | None = None,
         catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
         vllm_discovery: VLLMModelDiscovery | None = None,
         credential_store: APIKeyStore | None = None,
@@ -139,6 +146,10 @@ class ModelPickerScreen(Screen[str | None]):
     ) -> None:
         super().__init__()
         self._role = role
+        self._auto = auto
+        self._auto_selected = current == SUBAGENT_AUTO
+        if self._auto_selected:
+            current = ""
         self._provider = provider or current.partition(":")[0]
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
@@ -160,7 +171,9 @@ class ModelPickerScreen(Screen[str | None]):
             pinned=self._provider_models(),
         )
         self._visible = self._models
-        self._cursor = self._visible.index(self._current) + 1 if self._current in self._visible else 1
+        self._cursor = (
+            0 if self._auto_selected else self._visible.index(self._current) + 1 if self._current in self._visible else 1
+        )
         self._filter = ""
 
     @property
@@ -179,7 +192,7 @@ class ModelPickerScreen(Screen[str | None]):
         with Vertical(id="model-picker"):
             yield Static(id="model-picker-title")
             yield Static(id="model-picker-filter")
-            yield Static(id="change-provider")
+            yield Static(id="model-picker-action")
             yield Static(id="model-options")
         yield Static(id="model-picker-hint")
 
@@ -250,7 +263,10 @@ class ModelPickerScreen(Screen[str | None]):
 
     def action_select(self) -> None:
         if self._cursor == 0:
-            self.run_worker(self._change_connection(), group="connection", exclusive=True)
+            if self._auto is not None:
+                self.dismiss(SUBAGENT_AUTO)
+            else:
+                self.run_worker(self._change_connection(), group="connection", exclusive=True)
             return
         model_index = self._cursor - 1
         if model_index < len(self._visible):
@@ -392,12 +408,19 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append_text(line)
         options_widget.update(options)
 
-        provider_selected = self._cursor == 0
-        provider_action = Text()
-        provider_action.append("❯   " if provider_selected else "    ", style=ACCENT_BOLD if provider_selected else "")
-        action = "Change provider or connection" if provider.connections else "Change provider"
-        provider_action.append(action, style="bold" if provider_selected else "")
-        self.query_one("#change-provider", Static).update(provider_action)
+        action_selected = self._cursor == 0
+        action = Text(overflow="ellipsis", no_wrap=True)
+        action.append("❯ " if action_selected else "  ", style=ACCENT_BOLD if action_selected else "")
+        if self._auto is not None:
+            action.append("● " if self._auto_selected else "  ", style=ACCENT_BOLD if self._auto_selected else "")
+            label_style = ACCENT_BOLD if self._auto_selected else "bold" if action_selected else ""
+            action.append("Auto", style=label_style)
+            action.append(f" ({self._auto.partition(':')[2]})", style="dim")
+        else:
+            action.append("  ")
+            label = "Change provider or connection" if provider.connections else "Change provider"
+            action.append(label, style="bold" if action_selected else "")
+        self.query_one("#model-picker-action", Static).update(action)
 
         hint = Text.assemble(
             ("Esc", KEY_HINT),
@@ -416,13 +439,11 @@ class ModelPickerScreen(Screen[str | None]):
         connection = self._provider_connection(provider)
         return connection.models if connection is not None else ()
 
-    def _provider_recommendations(self, provider: str | None = None) -> tuple[str, ...]:
-        provider_id = provider or self._provider
-        spec = provider_spec(provider_id)
-        return provider_recommendations(spec, self._provider_connection(provider_id), self._role)
-
     def _listed_recommendations(self, provider: str | None = None) -> tuple[str, ...]:
-        recommendations = self._provider_recommendations(provider)
+        if self._role != "main":
+            return ()
+        provider_id = provider or self._provider
+        recommendations = provider_recommendations(provider_spec(provider_id), self._provider_connection(provider_id))
         if not self._lists_provider_models(provider):
             return recommendations
         return tuple(model for model in recommendations if model in (self._discovered_models or ()))
@@ -609,9 +630,12 @@ class ConfigScreen(Screen[AppConfig | None]):
         role_name, setting = field.split("-", 1)
         role = cast(LLMRoleConfig, getattr(self._config, role_name))
         if setting == "model":
+            main_model = self._config.main.model
             picker = ModelPickerScreen(
                 role_name,
                 role.model,
+                provider=main_model.partition(":")[0],
+                auto=auto_subagent_model(main_model) if role_name == "subagent" else None,
                 catalog_loader=self._catalog_loader,
                 vllm_discovery=self._vllm_discovery,
                 credential_store=self._credential_store,
@@ -624,31 +648,29 @@ class ConfigScreen(Screen[AppConfig | None]):
             self.action_change(1)
 
     def _set_model(self, role_name: str, model: str | None, *, picker: ModelPickerScreen) -> None:
+        previous_route = self._main_route()
         self._credentials_changed = self._credentials_changed or picker.credentials_changed
         self._connection_preferences = dict(picker.connection_preferences)
-        previous_connections = self._endpoint_connections
         self._endpoint_connections = dict(picker.endpoint_connections)
         if model is not None:
             getattr(self._config, role_name).model = model
-        for dependent_role_name in ("main", "subagent"):
-            dependent_role = cast(LLMRoleConfig, getattr(self._config, dependent_role_name))
-            provider = dependent_role.model.partition(":")[0]
-            if self._endpoint_connections.get(provider) == previous_connections.get(provider) and (
-                model is None or model.partition(":")[0] != provider
+        if self._main_route() != previous_route:
+            self._config.subagent.model = SUBAGENT_AUTO
+            main = self._config.main
+            provider = provider_spec(main.model.partition(":")[0])
+            connection = self._provider_connection(provider.id)
+            if not model_matches_connection(main.model, connection) and (
+                recommendations := provider_recommendations(provider, connection)
             ):
-                continue
-            spec = provider_spec(provider)
-            connection = self._provider_connection(provider)
-            if model_matches_connection(dependent_role.model, connection):
-                continue
-            recommendations = provider_recommendations(
-                spec,
-                connection,
-                dependent_role_name,
-            )
-            if recommendations:
-                dependent_role.model = recommendations[0]
+                main.model = recommendations[0]
         self._refresh()
+
+    def _main_route(self) -> tuple[str, ProviderConnectionSpec | None, ChatGPTPreference | None]:
+        """Identify what serves the main model; a chosen subagent model only holds within one route."""
+        provider = self._config.main.model.partition(":")[0]
+        preference = self._connection_preferences.get(provider)
+        chatgpt = preference if isinstance(preference, ChatGPTPreference) else None
+        return provider, self._provider_connection(provider), chatgpt
 
     def _provider_connection(self, provider: str) -> ProviderConnectionSpec | None:
         return resolve_provider_connection(provider_spec(provider), self._endpoint_connections)
@@ -675,7 +697,7 @@ class ConfigScreen(Screen[AppConfig | None]):
             "enabled": "on" if self._enabled else "off",
             "main-model": self._config.main.model,
             "main-effort": str(self._config.main.effort),
-            "subagent-model": self._config.subagent.model,
+            "subagent-model": self._config.subagent_model,
             "subagent-effort": str(self._config.subagent.effort),
             "requests-per-minute": f"{self._config.requests_per_minute:,} RPM",
         }
@@ -705,7 +727,8 @@ class ConfigScreen(Screen[AppConfig | None]):
             if field.endswith("-model"):
                 provider, _, model_name = values[field].partition(":")
                 model_name = model_name or values[field]
-                context = f" · {self._connection_label(provider)}"
+                auto = field == "subagent-model" and self._config.subagent.model == SUBAGENT_AUTO
+                context = f"{' (auto)' if auto else ''} · {self._connection_label(provider)}"
                 model_width = widget.content_size.width - 28 - cell_len(context)
                 text.append(_fit_model_id(model_name, model_width) if model_width > 0 else model_name, style=value_style)
                 text.append(context, style=_CONNECTION_LABEL_STYLE)
@@ -739,10 +762,10 @@ async def connect_first_model(
 ) -> AppConfig | None:
     """Guide connecting a first model provider; must run in a worker.
 
-    Connections start with the provider's recommended models. When the
+    Connections start with the provider's recommended model. When the
     connection's own model list decides what is offered, as for vLLM and
     ChatGPT, a single served model is used directly; otherwise the model picker
-    opens, and the chosen model serves both agent roles.
+    opens. The subagent model is automatic.
 
     Returns:
         The connected configuration, LLM off when the user chooses to explore
@@ -788,14 +811,13 @@ async def connect_first_model(
             preferences, endpoints = picker.connection_preferences, picker.endpoint_connections
             if model is None:
                 continue
-            config = LLMConfig(main=LLMRoleConfig(model=model), subagent=LLMRoleConfig(model=model))
+            config = LLMConfig(main=LLMRoleConfig(model=model))
         return AppConfig(llm=config, connection_preferences=preferences, endpoint_connections=endpoints)
 
 
 def _starting_config(provider: ProviderSpec, connected: ProviderConnection) -> LLMConfig | None:
     if connected.models is not None and len(connected.models) == 1:
-        model = connected.models[0]
-        return LLMConfig(main=LLMRoleConfig(model=model), subagent=LLMRoleConfig(model=model))
+        return LLMConfig(main=LLMRoleConfig(model=connected.models[0]))
     if connection_lists_models(provider.id, connected.connection_preferences):
         return None
     return default_llm_config(provider, resolve_provider_connection(provider, connected.endpoint_connections))

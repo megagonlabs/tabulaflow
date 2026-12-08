@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
 from tabulaflow.app.config import (
-    ANTHROPIC_DEFAULT_LLM_CONFIG,
     OPENAI_DEFAULT_LLM_CONFIG,
     ChatGPTPreference,
     ConnectionPreference,
@@ -38,7 +37,6 @@ class ProviderConnectionSpec:
     models: tuple[str, ...] = ()
     uses_model_catalog: bool = True
     recommended_main_models: tuple[str, ...] = ()
-    recommended_subagent_models: tuple[str, ...] = ()
     incompatible_model_prefixes: tuple[str, ...] = ()
     credential_help: str = ""
 
@@ -52,7 +50,6 @@ class ProviderSpec:
     catalog_ids: tuple[str, ...] = ()
     api_key_vars: tuple[str, ...] = ()
     recommended_main_models: tuple[str, ...] = ()
-    recommended_subagent_models: tuple[str, ...] = ()
     base_url_var: str | None = None
     connections: tuple[ProviderConnectionSpec, ...] = ()
     default_connection: str | None = None
@@ -68,12 +65,17 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         "OpenAI",
         ("openai",),
         ("OPENAI_API_KEY",),
-        recommended_main_models=("openai:gpt-5.6-sol",),
-        recommended_subagent_models=("openai:gpt-6-sol", "openai:gpt-5.6-luna"),
+        recommended_main_models=(OPENAI_DEFAULT_LLM_CONFIG.main.model,),
         credential_help="Create an API key at https://platform.openai.com/api-keys and paste it below.",
         connect_hint="ChatGPT sign-in or API key",
     ),
-    ProviderSpec("anthropic", "Anthropic", ("anthropic",), ("ANTHROPIC_API_KEY",)),
+    ProviderSpec(
+        "anthropic",
+        "Anthropic",
+        ("anthropic",),
+        ("ANTHROPIC_API_KEY",),
+        recommended_main_models=("anthropic:claude-opus-5-5",),
+    ),
     ProviderSpec("google", "Google Gemini", ("google",), ("GOOGLE_API_KEY", "GEMINI_API_KEY")),
     ProviderSpec("deepseek", "DeepSeek", ("deepseek",), ("DEEPSEEK_API_KEY",)),
     ProviderSpec("openrouter", "OpenRouter", ("openrouter",), ("OPENROUTER_API_KEY",)),
@@ -100,7 +102,6 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 models=KIMI_SUBSCRIPTION_MODELS,
                 uses_model_catalog=False,
                 recommended_main_models=("moonshotai:k3.1-pro",),
-                recommended_subagent_models=("moonshotai:k3.1-pro",),
                 incompatible_model_prefixes=("kimi-k",),
                 credential_help="Use a Kimi Code membership key from https://www.kimi.ai/code/console",
             ),
@@ -110,7 +111,6 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 models=KIMI_SUBSCRIPTION_MODELS,
                 uses_model_catalog=False,
                 recommended_main_models=("moonshotai:k3.1-pro",),
-                recommended_subagent_models=("moonshotai:k3.1-pro",),
                 incompatible_model_prefixes=("kimi-k",),
                 credential_help="Use a Kimi Code membership key from https://www.kimi.com/code/console",
             ),
@@ -118,7 +118,6 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 "Moonshot API (Global)",
                 MOONSHOTAI_DEFAULT_BASE_URL,
                 recommended_main_models=("moonshotai:kimi-k3.1-pro",),
-                recommended_subagent_models=("moonshotai:kimi-k3.1-pro",),
                 incompatible_model_prefixes=("k3", "kimi-for-coding"),
                 credential_help="Use a Moonshot API key from https://platform.kimi.ai/console/api-keys",
             ),
@@ -126,7 +125,6 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
                 "Moonshot API (Mainland China)",
                 "https://api.moonshot.cn/v1",
                 recommended_main_models=("moonshotai:kimi-k3.1-pro",),
-                recommended_subagent_models=("moonshotai:kimi-k3.1-pro",),
                 incompatible_model_prefixes=("k3", "kimi-for-coding"),
                 credential_help="Use a Moonshot API key from https://platform.kimi.com/console/api-keys",
             ),
@@ -186,15 +184,9 @@ def model_matches_connection(model: str, connection: ProviderConnectionSpec | No
     return not model_name.startswith(connection.incompatible_model_prefixes)
 
 
-def provider_recommendations(
-    provider: ProviderSpec,
-    connection: ProviderConnectionSpec | None,
-    role: str,
-) -> tuple[str, ...]:
-    """Return role-specific recommendations for a provider connection."""
-    if role == "main":
-        return (connection.recommended_main_models if connection else ()) or provider.recommended_main_models
-    return (connection.recommended_subagent_models if connection else ()) or provider.recommended_subagent_models
+def provider_recommendations(provider: ProviderSpec, connection: ProviderConnectionSpec | None) -> tuple[str, ...]:
+    """Return the recommended main models for a provider connection."""
+    return (connection.recommended_main_models if connection else ()) or provider.recommended_main_models
 
 
 def connection_lists_models(provider_id: str, preferences: Mapping[str, ConnectionPreference]) -> bool:
@@ -213,15 +205,11 @@ def connection_label(
     return connection.label if connection is not None else provider.name
 
 
-_DEFAULT_LLM_CONFIGS = {"openai": OPENAI_DEFAULT_LLM_CONFIG, "anthropic": ANTHROPIC_DEFAULT_LLM_CONFIG}
-
-
 def default_llm_config(provider: ProviderSpec, connection: ProviderConnectionSpec | None) -> LLMConfig | None:
-    """Return the models a new provider connection starts with, or None without recommendations."""
-    if (config := _DEFAULT_LLM_CONFIGS.get(provider.id)) is not None:
-        return config.model_copy(deep=True)
-    main = provider_recommendations(provider, connection, "main")
-    subagent = provider_recommendations(provider, connection, "subagent")
-    if not main or not subagent:
+    """Return the recommended model a new connection starts with, or None without one.
+
+    The subagent model is automatic, so it follows the main model.
+    """
+    if not (main := provider_recommendations(provider, connection)):
         return None
-    return LLMConfig(main=LLMRoleConfig(model=main[0]), subagent=LLMRoleConfig(model=subagent[0]))
+    return LLMConfig(main=LLMRoleConfig(model=main[0]))

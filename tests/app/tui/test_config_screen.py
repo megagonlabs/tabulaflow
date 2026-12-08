@@ -15,10 +15,12 @@ from textual.widgets import Input, Static
 from tabulaflow.app.config import (
     LLM_OFF,
     OPENAI_DEFAULT_LLM_CONFIG,
+    SUBAGENT_AUTO,
     APIKeyPreference,
     EndpointConnection,
     LLMConfig,
     LLMRoleConfig,
+    SubagentConfig,
     AppConfig,
 )
 from tabulaflow.app.credentials import APIKeyStore
@@ -59,7 +61,7 @@ def _stub_local_model_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 _CONFIG = LLMConfig(
     main=LLMRoleConfig(model="openai:gpt-5.6-sol", effort="medium"),
-    subagent=LLMRoleConfig(model="openai:gpt-5.4-mini", effort="low"),
+    subagent=SubagentConfig(model="openai:gpt-5.4-mini", effort="low"),
 )
 
 
@@ -102,7 +104,7 @@ def _text(screen: Widget, selector: str) -> str:
 
 
 def _option_text(screen: ModelPickerScreen) -> str:
-    provider_action = str(screen.query_one("#change-provider", Static).render())
+    provider_action = str(screen.query_one("#model-picker-action", Static).render())
     options = str(screen.query_one("#model-options", Static).render()).rstrip("\n")
     return f"{provider_action}\n{options}"
 
@@ -383,8 +385,8 @@ async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own
         assert isinstance(filter_line, Content)
         assert str(filter_line) == "Type to filter"
         assert filter_line.get_style_at_offset(0) == Style.parse("dim")
-        assert picker.query_one("#change-provider", Static).styles.margin.bottom == 0
-        provider_action = picker.query_one("#change-provider", Static).render()
+        assert picker.query_one("#model-picker-action", Static).styles.margin.bottom == 0
+        provider_action = picker.query_one("#model-picker-action", Static).render()
         assert isinstance(provider_action, Content)
         assert str(provider_action) == "    Change provider"
         assert provider_action.get_style_at_offset(-1) == Style()
@@ -393,7 +395,7 @@ async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own
         assert "Type" not in hint
 
         await pilot.press("up")
-        provider_action = picker.query_one("#change-provider", Static).render()
+        provider_action = picker.query_one("#model-picker-action", Static).render()
         assert isinstance(provider_action, Content)
         assert str(provider_action) == "❯   Change provider"
         assert provider_action.get_style_at_offset(0) == Style.parse(ACCENT_BOLD)
@@ -477,7 +479,7 @@ async def test_model_picker_lists_discovered_vllm_models() -> None:
 async def test_model_picker_lists_documented_kimi_subscription_models(base_url: str, region: str) -> None:
     connection = EndpointConnection(base_url=base_url, source="saved")
     picker = ModelPickerScreen(
-        "subagent",
+        "main",
         "moonshotai:k3.1-pro",
         endpoint_connections={"moonshotai": connection},
     )
@@ -496,7 +498,7 @@ async def test_model_picker_lists_documented_kimi_subscription_models(base_url: 
         assert "kimi-for-coding-highspeed" in options
         assert "kimi-for-coding  (recommended)" not in options
         assert "moonshotai:" not in options
-        assert _text(picker, "#model-picker-title") == f"Choose subagent model · Kimi subscription ({region})"
+        assert _text(picker, "#model-picker-title") == f"Choose main model · Kimi subscription ({region})"
         assert "Change provider or connection" in options
 
 
@@ -541,10 +543,10 @@ async def test_moonshot_api_connection_uses_metered_model_catalog(
         assert "Use future-model  (custom)" in _option_text(picker)
 
 
-async def test_changing_kimi_connection_repairs_other_incompatible_role() -> None:
+async def test_changing_kimi_connection_resets_the_subagent_to_auto() -> None:
     config = LLMConfig(
         main=LLMRoleConfig(model="moonshotai:k3.1-pro", effort="high"),
-        subagent=LLMRoleConfig(model="moonshotai:kimi-for-coding", effort="medium"),
+        subagent=SubagentConfig(model="moonshotai:kimi-for-coding", effort="medium"),
     )
     subscription = EndpointConnection(base_url="https://api.kimi.com/coding/v1", source="saved")
     metered = EndpointConnection(base_url="https://api.moonshot.cn/v1", source="saved")
@@ -561,7 +563,8 @@ async def test_changing_kimi_connection_repairs_other_incompatible_role() -> Non
         screen._set_model("main", "moonshotai:kimi-k3.1-pro", picker=picker)
 
         assert screen._config.main.model == "moonshotai:kimi-k3.1-pro"
-        assert screen._config.subagent.model == "moonshotai:kimi-k3.1-pro"
+        assert screen._config.subagent.model == SUBAGENT_AUTO
+        assert screen._config.subagent_model == "moonshotai:kimi-k3.1-pro"
         assert screen._endpoint_connections == {"moonshotai": metered}
 
 
@@ -645,7 +648,7 @@ async def test_provider_listed_models_offer_no_custom_model() -> None:
     assert picker._cursor == 0
 
 
-async def test_role_specific_recommendations() -> None:
+async def test_subagent_picker_offers_auto_instead_of_recommendations() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
@@ -653,21 +656,30 @@ async def test_role_specific_recommendations() -> None:
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        options = _option_text(picker)
-        assert "gpt-5.6-sol  (recommended)" in options
-        assert "gpt-6-sol  (recommended)" not in options
-        assert "gpt-5.6-terra  (recommended)" not in options
+        assert "gpt-5.6-sol  (recommended)" in _option_text(picker)
+        assert _text(picker, "#model-picker-action") == "    Change provider"
 
         await pilot.press("escape")
         await pilot.press("down", "down", "enter")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        options = _option_text(picker)
-        assert "gpt-6-sol  (recommended)" in options
-        assert "gpt-5.6-luna  (recommended)" in options
-        assert "gpt-6-luna  (recommended)" not in options
-        assert "gpt-5.4-mini  (recommended)" not in options
+        assert _text(picker, "#model-picker-title") == "Choose subagent model · OpenAI"
+        assert _text(picker, "#model-picker-action") == "    Auto (gpt-5.6-luna)"
+        assert "(recommended)" not in _option_text(picker)
+        assert "❯ ● gpt-5.4-mini" in _option_text(picker)
+
+        picker._cursor = 0
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.screen is screen
+        assert _text(screen, "#field-subagent-model").endswith(" gpt-5.6-luna (auto) · OpenAI")
+
+        await pilot.press("enter")
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _text(picker, "#model-picker-action") == "❯ ● Auto (gpt-5.6-luna)"
 
 
 async def test_model_list_resizes_with_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -856,7 +868,7 @@ async def test_kimi_key_replacement_preselects_configured_connection(
         await pilot.press("down", "enter")
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        assert _text(picker, "#change-provider") == "    Change provider or connection"
+        assert _text(picker, "#model-picker-action") == "    Change provider or connection"
         await pilot.press("up", "enter", "enter")
         connections = app.screen
         assert isinstance(connections, ProviderConnectionScreen)
@@ -1006,7 +1018,7 @@ async def test_api_key_screen_saves_key_for_selected_kimi_connection(
     assert store.get("MOONSHOTAI_API_KEY") == "sk-kimi-saved-secret"
 
 
-async def test_provider_switch_uses_detected_key_and_updates_only_selected_role(
+async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1070,8 +1082,8 @@ async def test_provider_switch_uses_detected_key_and_updates_only_selected_role(
 
     result = app.results[0]
     assert result is not None and result.llm_config is not None
-    assert result.llm_config.main.model == "anthropic:claude-sonnet-5"
-    assert result.llm_config.subagent == _CONFIG.subagent
+    assert result.llm_config.main.model == "anthropic:claude-opus-5-5"
+    assert result.llm_config.subagent == SubagentConfig(effort=_CONFIG.subagent.effort)
 
 
 async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
@@ -1601,9 +1613,7 @@ async def test_first_model_without_recommendations_uses_picked_model_for_both_ro
         await pilot.press(*"groq:llama-5-70b", "enter")
         await asyncio.wait_for(app.done.wait(), timeout=2)
 
-    model = LLMRoleConfig(model="groq:llama-5-70b")
-    config = LLMConfig(main=model, subagent=model)
-    assert app.result == AppConfig(llm=config)
+    assert app.result == AppConfig(llm=LLMConfig(main=LLMRoleConfig(model="groq:llama-5-70b")))
 
 
 async def test_escape_from_api_key_input_returns_to_providers(tmp_path: Path) -> None:

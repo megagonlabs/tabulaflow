@@ -24,7 +24,7 @@ Run `/config` to change the models and how they run:
 | Setting | Purpose |
 | --- | --- |
 | Model | Leads the conversation and plans tool use |
-| Subagent model | Runs parallel extraction, classification, and other row-wise work |
+| Subagent model | Runs parallel extraction, classification, and other row-wise work. **Auto** uses a lighter partner of the main model when there is one, or the main model itself |
 | Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
 | Max model requests/min | Caps the request rate to stay within provider limits |
 | LLM | Turns the model on or off; data connections and the Data Explorer keep working |

@@ -6,26 +6,30 @@ from pathlib import Path
 import pytest
 
 from tabulaflow.app.config import (
-    ANTHROPIC_DEFAULT_LLM_CONFIG,
     LLM_OFF,
     OPENAI_DEFAULT_LLM_CONFIG,
+    SUBAGENT_AUTO,
     APIKeyPreference,
+    ChatGPTPreference,
     EndpointConnection,
     InvalidAppConfigError,
     LLMConfig,
     LLMRoleConfig,
+    SubagentConfig,
     AppConfig,
+    _SUBAGENT_PARTNERS,
     fanout_concurrency_for_rpm,
     load_app_config,
     model_supports_apply_patch,
     save_app_config,
 )
+from tabulaflow.app.model_catalog import MODEL_CATALOG_BUNDLED_PATH, _BundledCatalog
 
 
 def _config() -> LLMConfig:
     return LLMConfig(
         main=LLMRoleConfig(model="together:owner/main", effort="high"),
-        subagent=LLMRoleConfig(model="together:owner/fast", effort="low"),
+        subagent=SubagentConfig(model="together:owner/fast", effort="low"),
     )
 
 
@@ -33,14 +37,52 @@ def test_default_config_is_unset() -> None:
     assert AppConfig().llm is None
 
 
-def test_openai_defaults_use_gpt_5_6_sol() -> None:
+def test_openai_defaults_use_gpt_5_6_sol_with_an_automatic_subagent() -> None:
     assert OPENAI_DEFAULT_LLM_CONFIG.main.model == "openai:gpt-5.6-sol"
-    assert OPENAI_DEFAULT_LLM_CONFIG.subagent.model == "openai:gpt-5.6-luna"
+    assert OPENAI_DEFAULT_LLM_CONFIG.subagent.model == SUBAGENT_AUTO
+    assert OPENAI_DEFAULT_LLM_CONFIG.subagent_model == "openai:gpt-5.6-luna"
 
 
-def test_anthropic_defaults_use_claude_5() -> None:
-    assert ANTHROPIC_DEFAULT_LLM_CONFIG.main.model == "anthropic:claude-opus-5-5"
-    assert ANTHROPIC_DEFAULT_LLM_CONFIG.subagent.model == "anthropic:claude-sonnet-5"
+@pytest.mark.parametrize(
+    ("main", "subagent"),
+    [
+        ("anthropic:claude-fable-5-2", "anthropic:claude-sonnet-5-5"),
+        ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5"),
+        ("openai:gpt-6.2-astra", "openai:gpt-6-luna"),
+        ("openai:gpt-6.2-sol", "openai:gpt-6-luna"),
+        ("openai:gpt-6-luna", "openai:gpt-6-luna"),
+        ("vllm:Qwen/Qwen3-8B", "vllm:Qwen/Qwen3-8B"),
+    ],
+)
+def test_automatic_subagent_uses_the_main_models_partner_or_the_main_model(main: str, subagent: str) -> None:
+    assert LLMConfig(main=LLMRoleConfig(model=main)).subagent_model == subagent
+
+
+def test_automatic_subagent_partners_are_catalog_models_of_the_same_provider() -> None:
+    catalog = {model.id for model in _BundledCatalog.model_validate_json(MODEL_CATALOG_BUNDLED_PATH.read_text()).models}
+    for main, partner in _SUBAGENT_PARTNERS.items():
+        assert {main, partner} <= catalog
+        assert main.partition(":")[0] == partner.partition(":")[0]
+
+
+def test_chosen_subagent_model_is_kept() -> None:
+    assert _config().subagent_model == "together:owner/fast"
+
+
+def test_runtime_config_resolves_and_routes_the_automatic_subagent() -> None:
+    config = AppConfig(
+        llm=LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol")),
+        connection_preferences={"openai": ChatGPTPreference(source="chatgpt", credential_id="account-1")},
+    )
+    runtime = config.runtime_config
+    assert runtime is not None
+    assert runtime.subagent.model == "openai-codex:gpt-5.6-luna"
+
+
+def test_only_the_subagent_model_can_be_automatic() -> None:
+    assert SubagentConfig().model == SUBAGENT_AUTO
+    with pytest.raises(ValueError, match="provider:model"):
+        LLMRoleConfig(model=SUBAGENT_AUTO)
 
 
 def test_resolved_config_exposes_effective_request_rate() -> None:

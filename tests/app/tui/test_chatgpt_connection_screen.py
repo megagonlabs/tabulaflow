@@ -200,18 +200,15 @@ async def test_chatgpt_model_picker_shows_saved_models_then_discovered_models(tm
 
 
 async def test_chatgpt_model_picker_offers_only_the_accounts_models(tmp_path: Path) -> None:
-    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-mini", "openai:gpt-5.6-luna")))
+    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-mini", "openai:gpt-5.6-sol")))
     discovery.release.set()
 
-    async with _chatgpt_picker(discovery, tmp_path, role="subagent", current="openai:gpt-6-retired") as (
-        picker,
-        options,
-    ):
+    async with _chatgpt_picker(discovery, tmp_path, current="openai:gpt-6-retired") as (picker, options):
         await picker.workers.wait_for_complete()
 
-        assert picker._models == ("openai:gpt-6-retired", "openai:gpt-5.6-luna", "openai:gpt-6-mini")
+        assert picker._models == ("openai:gpt-6-retired", "openai:gpt-5.6-sol", "openai:gpt-6-mini")
         assert "gpt-6-retired  (not available)" in options()
-        assert "gpt-5.6-luna  (recommended)" in options()
+        assert "gpt-5.6-sol  (recommended)" in options()
         assert "gpt-6-sol" not in options()
 
 
@@ -288,9 +285,7 @@ async def test_first_model_through_chatgpt_offers_only_the_accounts_models(
     (account,) = ChatGPTAccountStore(store.path).list()
     assert result == [
         AppConfig(
-            llm=LLMConfig(
-                main=LLMRoleConfig(model="openai:gpt-6-luna"), subagent=LLMRoleConfig(model="openai:gpt-6-luna")
-            ),
+            llm=LLMConfig(main=LLMRoleConfig(model="openai:gpt-6-luna")),
             connection_preferences={"openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)},
         )
     ]
