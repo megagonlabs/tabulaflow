@@ -22,7 +22,7 @@ from tabulaflow.app.tui.commands import (
     CommandResult,
     HuggingFaceSubsetSelection,
 )
-from tabulaflow.app.config import LLM_OFF, LLMRoleConfig, LLMConfig, AppConfig
+from tabulaflow.app.config import LLM_OFF, AppConfig, LLMConfig, LLMRoleConfig, SubagentConfig
 from tabulaflow.app.credentials import mask_api_key
 from tabulaflow.app.runtime_paths import RuntimePaths
 from tabulaflow.app.session import AppSession
@@ -72,7 +72,7 @@ def _llm_config(
 ) -> LLMConfig:
     return LLMConfig(
         main=LLMRoleConfig(model=model, effort=reasoning),
-        subagent=LLMRoleConfig(model=subagent_model, effort=subagent_reasoning),
+        subagent=SubagentConfig(model=subagent_model, effort=subagent_reasoning),
     )
 
 
@@ -717,6 +717,17 @@ def test_llm_config_success_message(
 
     assert message.plain == expected
     assert str(message.style) == "dim"
+
+
+def test_llm_config_success_message_names_the_resolved_subagent_only_when_it_differs() -> None:
+    keys = ("sk-shared123456789ABCD", "sk-shared123456789ABCD")
+    auto = LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol"))
+    same = LLMConfig(main=LLMRoleConfig(model="vllm:Qwen/Qwen3-8B"))
+
+    assert tui._llm_config_success_message(auto, keys).plain == (
+        "✓ Main: gpt-5.6-sol · medium · Subagent: gpt-5.6-luna · medium [API key sk-***ABCD]"
+    )
+    assert tui._llm_config_success_message(same, keys).plain == "✓ Main: Qwen3-8B · medium [API key sk-***ABCD]"
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ import pytest
 
 from tabulaflow.app import sample_data, session as session_module
 from tabulaflow.agents.llm import ReasoningLevel
-from tabulaflow.app.config import LLMRoleConfig, LLMConfig
+from tabulaflow.app.config import LLMConfig, LLMRoleConfig, SubagentConfig
 from tabulaflow.app.runtime_paths import RuntimePaths
 from tabulaflow.app.session import AppSession, _app_connector_configs, _create_workspace_connector
 from tabulaflow.data.config import SQLConnectorConfig
@@ -57,7 +57,7 @@ def _llm_config(
 ) -> LLMConfig:
     return LLMConfig(
         main=LLMRoleConfig(model=model, effort=reasoning),
-        subagent=LLMRoleConfig(model=subagent_model, effort=subagent_reasoning),
+        subagent=SubagentConfig(model=subagent_model, effort=subagent_reasoning),
     )
 
 
