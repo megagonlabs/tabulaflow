@@ -97,7 +97,9 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
         super().__init__()
         self._current = current
         self._offer_no_model = offer_no_model
-        self._providers = tuple(sorted(PROVIDER_SPECS, key=lambda provider: provider.id != current))
+        featured = [provider for provider in PROVIDER_SPECS if provider.featured]
+        others = sorted((p for p in PROVIDER_SPECS if not p.featured), key=lambda p: p.name.casefold())
+        self._providers = (*featured, *others)
         self._detected = frozenset(provider.id for provider in self._providers if api_key_detected(provider))
         self._visible = self._providers
         self._cursor = next(

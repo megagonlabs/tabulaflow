@@ -22,6 +22,7 @@ from tabulaflow.app.config import (
     save_app_config,
 )
 from tabulaflow.app.model_catalog import MODEL_CATALOG_BUNDLED_PATH, _BundledCatalog
+from tabulaflow.app.providers import PROVIDER_SPECS, ProviderSpec, provider_recommendations
 
 
 def _config() -> LLMConfig:
@@ -51,11 +52,23 @@ def test_automatic_subagent_uses_the_main_models_partner_or_the_main_model(main:
     assert LLMConfig(main=LLMRoleConfig(model=main)).subagent_model == subagent
 
 
+def _bundled_catalog() -> set[str]:
+    return {model.id for model in _BundledCatalog.model_validate_json(MODEL_CATALOG_BUNDLED_PATH.read_text()).models}
+
+
 def test_automatic_subagent_partners_are_catalog_models_of_the_same_provider() -> None:
-    catalog = {model.id for model in _BundledCatalog.model_validate_json(MODEL_CATALOG_BUNDLED_PATH.read_text()).models}
+    catalog = _bundled_catalog()
     for main, partner in _SUBAGENT_PARTNERS.items():
         assert {main, partner} <= catalog
         assert main.partition(":")[0] == partner.partition(":")[0]
+
+
+@pytest.mark.parametrize("provider", [provider for provider in PROVIDER_SPECS if provider.featured], ids=lambda p: p.id)
+def test_recommended_models_are_offered_by_their_connection(provider: ProviderSpec) -> None:
+    catalog = _bundled_catalog()
+    for connection in (None, *provider.connections):
+        offered = catalog if connection is None or connection.uses_model_catalog else set(connection.models)
+        assert set(provider_recommendations(provider, connection)) <= offered
 
 
 def test_chosen_subagent_model_is_kept() -> None:

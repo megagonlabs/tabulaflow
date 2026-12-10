@@ -48,6 +48,7 @@ class ProviderSpec:
     catalog_ids: tuple[str, ...] = ()
     api_key_vars: tuple[str, ...] = ()
     recommended_main_models: tuple[str, ...] = ()
+    """Recommended main models, most preferred first; the first a connection offers is recommended."""
     base_url_var: str | None = None
     connections: tuple[ProviderConnectionSpec, ...] = ()
     default_connection: str | None = None
@@ -56,6 +57,11 @@ class ProviderSpec:
     connect_hint: str = ""
     """Ways to connect beyond an API key, shown in the provider picker."""
 
+    @property
+    def featured(self) -> bool:
+        """Whether TabulaFlow recommends a model from this provider."""
+        return bool(self.recommended_main_models or any(c.recommended_main_models for c in self.connections))
+
 
 PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
     ProviderSpec(
@@ -63,7 +69,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         "OpenAI",
         ("openai",),
         ("OPENAI_API_KEY",),
-        recommended_main_models=("openai:gpt-5.6-sol",),
+        recommended_main_models=("openai:gpt-6.2-sol", "openai:gpt-6-luna"),
         credential_help="Create an API key at https://platform.openai.com/api-keys and paste it below.",
         connect_hint="ChatGPT sign-in or API key",
     ),
@@ -74,19 +80,6 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         ("ANTHROPIC_API_KEY",),
         recommended_main_models=("anthropic:claude-opus-5-5",),
     ),
-    ProviderSpec("google", "Google Gemini", ("google",), ("GOOGLE_API_KEY", "GEMINI_API_KEY")),
-    ProviderSpec("deepseek", "DeepSeek", ("deepseek",), ("DEEPSEEK_API_KEY",)),
-    ProviderSpec("openrouter", "OpenRouter", ("openrouter",), ("OPENROUTER_API_KEY",)),
-    ProviderSpec("vercel", "Vercel AI Gateway", ("vercel",)),
-    ProviderSpec("azure", "Azure OpenAI", ("azure",)),
-    ProviderSpec("google-cloud", "Google Cloud", ("google-vertex", "google-vertex-anthropic")),
-    ProviderSpec("bedrock", "Amazon Bedrock", ("amazon-bedrock",)),
-    ProviderSpec("groq", "Groq", ("groq",), ("GROQ_API_KEY",)),
-    ProviderSpec("mistral", "Mistral", ("mistral",), ("MISTRAL_API_KEY",)),
-    ProviderSpec("cerebras", "Cerebras", ("cerebras",), ("CEREBRAS_API_KEY",)),
-    ProviderSpec("cohere", "Cohere", ("cohere",), ("CO_API_KEY",)),
-    ProviderSpec("crusoe", "Crusoe", ("crusoe",), ("CRUSOE_API_KEY",)),
-    ProviderSpec("xai", "xAI", ("xai",), ("XAI_API_KEY",)),
     ProviderSpec(
         "moonshotai",
         "Kimi (Moonshot AI)",
@@ -131,6 +124,37 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         default_base_url=MOONSHOTAI_DEFAULT_BASE_URL,
         connect_hint="subscription or API key",
     ),
+    ProviderSpec(
+        "deepseek",
+        "DeepSeek",
+        ("deepseek",),
+        ("DEEPSEEK_API_KEY",),
+        recommended_main_models=("deepseek:deepseek-v4-pro",),
+    ),
+    ProviderSpec(
+        "google",
+        "Google Gemini",
+        ("google",),
+        ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+        recommended_main_models=("google:gemini-4-neon",),
+    ),
+    ProviderSpec(
+        "openrouter",
+        "OpenRouter",
+        ("openrouter",),
+        ("OPENROUTER_API_KEY",),
+        recommended_main_models=("openrouter:openai/gpt-6.2-sol",),
+    ),
+    ProviderSpec("vercel", "Vercel AI Gateway", ("vercel",)),
+    ProviderSpec("azure", "Azure OpenAI", ("azure",)),
+    ProviderSpec("google-cloud", "Google Cloud", ("google-vertex", "google-vertex-anthropic")),
+    ProviderSpec("bedrock", "Amazon Bedrock", ("amazon-bedrock",)),
+    ProviderSpec("groq", "Groq", ("groq",), ("GROQ_API_KEY",)),
+    ProviderSpec("mistral", "Mistral", ("mistral",), ("MISTRAL_API_KEY",)),
+    ProviderSpec("cerebras", "Cerebras", ("cerebras",), ("CEREBRAS_API_KEY",)),
+    ProviderSpec("cohere", "Cohere", ("cohere",), ("CO_API_KEY",)),
+    ProviderSpec("crusoe", "Crusoe", ("crusoe",), ("CRUSOE_API_KEY",)),
+    ProviderSpec("xai", "xAI", ("xai",), ("XAI_API_KEY",)),
     ProviderSpec("fireworks", "Fireworks AI", ("fireworks-ai",), ("FIREWORKS_API_KEY",)),
     ProviderSpec("together", "Together AI", ("togetherai",), ("TOGETHER_API_KEY",)),
     ProviderSpec("huggingface", "Hugging Face", ("huggingface",), ("HF_TOKEN",)),
@@ -183,7 +207,7 @@ def model_matches_connection(model: str, connection: ProviderConnectionSpec | No
 
 
 def provider_recommendations(provider: ProviderSpec, connection: ProviderConnectionSpec | None) -> tuple[str, ...]:
-    """Return the recommended main models for a provider connection."""
+    """Return the recommended main models for a provider connection, most preferred first."""
     return (connection.recommended_main_models if connection else ()) or provider.recommended_main_models
 
 

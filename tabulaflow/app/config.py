@@ -62,6 +62,11 @@ _SUBAGENT_PARTNERS = {
     "openai:gpt-5.6-sol": "openai:gpt-5.6-luna",
     "anthropic:claude-fable-5-2": "anthropic:claude-sonnet-5-5",
     "anthropic:claude-opus-5-5": "anthropic:claude-sonnet-5-5",
+    "deepseek:deepseek-v4-pro": "deepseek:deepseek-flash",
+    "google:gemini-4-carbon": "google:gemini-4-hydrogen",
+    "google:gemini-4-neon": "google:gemini-4-hydrogen",
+    "openrouter:openai/gpt-6.2-astra": "openrouter:openai/gpt-6-luna",
+    "openrouter:openai/gpt-6.2-sol": "openrouter:openai/gpt-6-luna",
 }
 
 

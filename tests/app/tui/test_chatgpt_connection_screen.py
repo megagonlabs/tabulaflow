@@ -180,36 +180,49 @@ async def _chatgpt_picker(
 
 async def test_chatgpt_model_picker_shows_saved_models_then_discovered_models(tmp_path: Path) -> None:
     discovery = _Discovery(
-        ("openai:gpt-saved", "openai:gpt-5.6-sol"),
-        ChatGPTDiscoveryResult(("openai:gpt-6-luna", "openai:gpt-5.6-sol")),
+        ("openai:gpt-saved", "openai:gpt-6.2-sol"),
+        ChatGPTDiscoveryResult(("openai:gpt-6-luna", "openai:gpt-6.2-sol")),
     )
 
-    async with _chatgpt_picker(discovery, tmp_path) as (picker, options):
+    async with _chatgpt_picker(discovery, tmp_path, current="openai:gpt-6.2-sol") as (picker, options):
         title = str(picker.query_one("#model-picker-title", Static).render())
         assert title == "Choose main model · ChatGPT account"
-        assert picker._models == ("openai:gpt-5.6-sol", "openai:gpt-saved")
+        assert picker._models == ("openai:gpt-6.2-sol", "openai:gpt-saved")
         assert "ChatGPT account · discovering models…" in options()
 
         discovery.release.set()
         await picker.workers.wait_for_complete()
 
         assert discovery.accounts == ["account-1"]
-        assert picker._models == ("openai:gpt-5.6-sol", "openai:gpt-6-luna")
-        assert "gpt-5.6-sol  (recommended)" in options()
+        assert picker._models == ("openai:gpt-6.2-sol", "openai:gpt-6-luna")
+        assert "gpt-6.2-sol  (recommended)" in options()
+        assert "gpt-6-luna  (recommended)" not in options()
         assert "discovering" not in options()
 
 
-async def test_chatgpt_model_picker_offers_only_the_accounts_models(tmp_path: Path) -> None:
-    discovery = _Discovery(None, ChatGPTDiscoveryResult(("openai:gpt-6-mini", "openai:gpt-5.6-sol")))
+@pytest.mark.parametrize(
+    ("offered", "recommended"),
+    [
+        (("openai:gpt-6-mini", "openai:gpt-6.2-sol", "openai:gpt-6-luna"), "gpt-6.2-sol"),
+        (("openai:gpt-6-mini", "openai:gpt-6-luna"), "gpt-6-luna"),
+        (("openai:gpt-6-mini",), None),
+    ],
+    ids=["preferred", "fallback", "none"],
+)
+async def test_chatgpt_model_picker_recommends_the_first_recommendation_the_account_offers(
+    tmp_path: Path, offered: tuple[str, ...], recommended: str | None
+) -> None:
+    discovery = _Discovery(None, ChatGPTDiscoveryResult(offered))
     discovery.release.set()
 
     async with _chatgpt_picker(discovery, tmp_path, current="openai:gpt-6-retired") as (picker, options):
         await picker.workers.wait_for_complete()
 
-        assert picker._models == ("openai:gpt-6-retired", "openai:gpt-5.6-sol", "openai:gpt-6-mini")
+        assert picker._models[0] == "openai:gpt-6-retired"
+        assert set(picker._models[1:]) == set(offered)
         assert "gpt-6-retired  (not available)" in options()
-        assert "gpt-5.6-sol  (recommended)" in options()
-        assert "gpt-6-sol" not in options()
+        tagged = [line.split()[-2] for line in options().splitlines() if line.endswith("(recommended)")]
+        assert tagged == ([recommended] if recommended else [])
 
 
 async def test_chatgpt_model_picker_lists_only_the_current_model_until_models_are_known(tmp_path: Path) -> None:
