@@ -31,7 +31,13 @@ from tabulaflow.app.config import (
     AppConfig,
     auto_subagent_model,
 )
-from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
+from tabulaflow.app.credentials import (
+    APIKeyStore,
+    ChatGPTAccountStore,
+    InvalidCredentialStoreError,
+    mask_api_key,
+    selected_api_key,
+)
 from tabulaflow.app.model_catalog import (
     ChatGPTDiscoveryResult,
     ChatGPTModelDiscovery,
@@ -58,10 +64,11 @@ from tabulaflow.app.tui.screens.providers import (
     ProviderPickerScreen,
     connect_provider,
 )
-from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
+from tabulaflow.app.tui.theme import ACCENT_BOLD, ERROR, KEY_HINT, filter_line
 
 # Value details such as "(auto)" stay plain dim on the selected row instead of inheriting its accent.
 _VALUE_DETAIL_STYLE = Style(color="default", bold=False, dim=True)
+_MISSING_DETAIL_STYLE = Style(color=ERROR, bold=False)
 _EFFORT_LEVELS: tuple[ReasoningLevel, ...] = ("minimal", "low", "medium", "high", "xhigh")
 
 
@@ -101,6 +108,16 @@ def _fit_model_id(model: str, width: int) -> str:
         used += size
 
     return f"{prefix}{''.join(reversed(suffix))}"
+
+
+def _fit_middle(value: str, width: int) -> str:
+    """Shorten a value to ``width`` cells with a middle ellipsis, keeping its start and end."""
+    if cell_len(value) <= width:
+        return value
+    if width <= 1:
+        return "…" if width == 1 else ""
+    head = (width - 1) // 2
+    return f"{value[:head]}…{value[len(value) - (width - 1 - head) :]}"
 
 
 class ModelPickerScreen(Screen[str | None]):
@@ -517,7 +534,7 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._config = current.llm.model_copy(deep=True)
         self._initial_enabled = self._enabled
         self._initial_config = self._config.model_copy(deep=True)
-        self._provider_value = self._describe_provider()
+        self._provider = self._describe_provider()
         self._cursor = 0
         self._fields = tuple(_FIELD_LABELS)
 
@@ -617,26 +634,39 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._config.main.model = result.model
         if self._main_route() != previous_route:
             self._config.subagent.model = SUBAGENT_AUTO
-        self._provider_value = self._describe_provider()
+        self._provider = self._describe_provider()
         self._refresh()
 
     def _main_route(self) -> ConnectionRoute:
         return connection_route(self._main_provider, self._connection_preferences, self._endpoint_connections)
 
-    def _describe_provider(self) -> str:
-        """Name the main model's connection, with the account or endpoint that tells it apart."""
+    def _describe_provider(self) -> tuple[str, str, Style]:
+        """Name the main model's connection, and the account, endpoint, or API key that tells it apart."""
         provider = provider_spec(self._main_provider)
         preference = self._connection_preferences.get(provider.id)
-        connection = resolve_provider_connection(provider, self._endpoint_connections)
-        label = connection_label(provider, connection, preference)
+        label = connection_label(
+            provider, resolve_provider_connection(provider, self._endpoint_connections), preference
+        )
         if isinstance(preference, ChatGPTPreference):
-            account = ChatGPTAccountStore(self._credential_store.path).get(preference.credential_id)
-            detail = account.display_label if account is not None else None
-        elif provider.id == "vllm":
-            detail = self._vllm_discovery.endpoint_label
-        else:
-            detail = None
-        return f"{label} · {detail}" if detail else label
+            try:
+                account = ChatGPTAccountStore(self._credential_store.path).get(preference.credential_id)
+            except InvalidCredentialStoreError:
+                account = None
+            if account is None:
+                return label, "account not found", _MISSING_DETAIL_STYLE
+            return label, account.display_label, _VALUE_DETAIL_STYLE
+        if provider.id == "vllm":
+            return label, self._vllm_discovery.endpoint_label or "", _VALUE_DETAIL_STYLE
+        if not provider.api_key_vars:
+            return label, "", _VALUE_DETAIL_STYLE
+        try:
+            saved = self._credential_store.load()
+        except InvalidCredentialStoreError:
+            saved = {}
+        selected = selected_api_key(provider, preference, saved)
+        if selected is None:
+            return label, "no API key", _MISSING_DETAIL_STYLE
+        return label, f"API key {mask_api_key(selected.key) or '••••'}", _VALUE_DETAIL_STYLE
 
     def action_close(self) -> None:
         if not self.dirty:
@@ -678,9 +708,16 @@ class ConfigScreen(Screen[AppConfig | None]):
             text.append(_fit_model_id(name, model_width) if model_width > 0 else name, style=value_style)
             text.append(suffix, style=_VALUE_DETAIL_STYLE)
             return text
+        if field == "provider":
+            label, detail, detail_style = self._provider
+            text.append(label, style=value_style)
+            if detail:
+                text.append(" · ", style=_VALUE_DETAIL_STYLE)
+                detail_width = width - 2 - _LABEL_WIDTH - cell_len(label) - 3
+                text.append(_fit_middle(detail, detail_width), style=detail_style)
+            return text
         values = {
             "enabled": "on" if self._enabled else "off",
-            "provider": self._provider_value,
             "main-effort": str(self._config.main.effort),
             "subagent-effort": str(self._config.subagent.effort),
             "request-limit": f"{self._config.requests_per_minute:,}/min",

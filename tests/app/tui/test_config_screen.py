@@ -125,12 +125,12 @@ def _active_screen(app: App[None]) -> Screen[object]:
     return app.screen
 
 
-async def test_config_screen_shows_role_fields_and_exact_identifiers() -> None:
-    screen = ConfigScreen(AppConfig(llm=_CONFIG))
+async def test_config_screen_shows_role_fields_and_exact_identifiers(tmp_path: Path) -> None:
+    screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=APIKeyStore(tmp_path / "credentials.json"))
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
         assert _text(screen, "#field-enabled") == f"❯ {'LLM':<17}‹ on ›"
-        assert _text(screen, "#field-provider") == f"  {'Provider':<17}OpenAI"
+        assert _text(screen, "#field-provider") == f"  {'Provider':<17}OpenAI · no API key"
         assert _text(screen, "#field-main-model") == f"  {'Model':<17}gpt-5.6-sol"
         assert _text(screen, "#field-main-effort") == f"  {'Effort':<17}‹ medium ›"
         assert _text(screen, "#field-subagent-model") == f"  {'Subagent model':<17}gpt-5.4-mini"
@@ -152,6 +152,62 @@ async def test_chatgpt_provider_row_names_the_account(tmp_path: Path) -> None:
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
         assert _text(screen, "#field-provider") == f"  {'Provider':<17}ChatGPT account · user@example.com"
+
+
+@pytest.mark.parametrize(
+    ("environment_key", "saved_key", "preference", "detail"),
+    [
+        ("sk-environment-1234", None, None, "API key sk-***1234"),
+        (
+            "sk-environment-1234",
+            "sk-saved-key-5678",
+            APIKeyPreference(source="saved", variable="OPENAI_API_KEY"),
+            "API key sk-***5678",
+        ),
+        (None, "sk-saved-key-5678", None, "API key sk-***5678"),
+        (None, None, None, "no API key"),
+    ],
+    ids=["environment", "selected-saved", "saved-fallback", "missing"],
+)
+async def test_provider_row_names_the_api_key_in_use(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    environment_key: str | None,
+    saved_key: str | None,
+    preference: APIKeyPreference | None,
+    detail: str,
+) -> None:
+    if environment_key is not None:
+        monkeypatch.setenv("OPENAI_API_KEY", environment_key)
+    store = APIKeyStore(tmp_path / "credentials.json")
+    if saved_key is not None:
+        store.save("OPENAI_API_KEY", saved_key)
+    preferences = {"openai": preference} if preference is not None else {}
+    screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
+    async with _App(screen).run_test() as pilot:
+        await pilot.pause()
+        row = screen.query_one("#field-provider", Static).render()
+        assert isinstance(row, Content)
+        assert str(row) == f"  {'Provider':<17}OpenAI · {detail}"
+        detail_style = row.get_style_at_offset(len(str(row)) - 1)
+        assert bool(detail_style.dim) is (detail != "no API key")
+
+
+async def test_provider_row_shortens_a_long_detail_in_the_middle(tmp_path: Path) -> None:
+    store = APIKeyStore(tmp_path / "credentials.json")
+    email = "firstname.lastname.with.a.long.team.name@example-company.com"
+    account = ChatGPTAccountStore(store.path).save(
+        ChatGPTAccount(account_id="account-1", email=email, access_token="a", refresh_token="r")
+    )
+    preferences = {"openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)}
+    screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
+    async with _App(screen).run_test(size=(70, 20)) as pilot:
+        await pilot.pause()
+        row = _text(screen, "#field-provider")
+        assert row.startswith(f"  {'Provider':<17}ChatGPT account · firstname")
+        assert row.endswith("company.com")
+        assert "…" in row and email not in row
+        assert len(row) <= screen.query_one("#field-provider", Static).content_size.width
 
 
 class _ChatGPTDiscovery(ChatGPTModelDiscovery):
@@ -965,7 +1021,7 @@ async def test_kimi_connection_and_key_are_separate_steps(
         assert app.screen is screen
         assert screen._config.main.model == "moonshotai:k3.1-pro"
         assert screen._endpoint_connections["moonshotai"].base_url == "https://api.kimi.com/coding/v1"
-        assert _text(screen, "#field-provider").endswith("Kimi subscription (Mainland China)")
+        assert "Kimi subscription (Mainland China) · " in _text(screen, "#field-provider")
 
 
 @pytest.mark.parametrize("saved", [False, True])
@@ -1186,7 +1242,7 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert _active_screen(app) == screen
-        assert _text(screen, "#field-provider").endswith("Anthropic")
+        assert _text(screen, "#field-provider").endswith("Anthropic · API key sk-***test")
         assert _text(screen, "#field-main-model").endswith("claude-opus-5-5")
         await pilot.press("escape")
         await pilot.pause()
