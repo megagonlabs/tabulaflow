@@ -303,6 +303,11 @@ tabulaflow benchmark download spider2-dbt
 ```
 
 Use the [dbt agent](api/agents.md#dbt-strategy) to edit and run these projects.
+It runs the `dbt` command, so install dbt with its DuckDB adapter:
+
+```bash
+uv tool install dbt-core --with dbt-duckdb
+```
 
 Run five tasks with a
 [configured model provider](../models.md#supported-providers):

@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import sys
 import time
 from pathlib import Path
 from typing import Any, ClassVar
@@ -19,6 +18,7 @@ from tabulaflow.research.types import DbtTask, DbtTaskOutput
 from tabulaflow.agents.tools import GetTableSchemaTool, RunQueryTool
 from tabulaflow.agents.tools.shell.tool import BashMode, WaitTimeout
 from tabulaflow.research.tools import EditFileTool, ExecuteBashTool, RunDbtTool, ViewTool
+from tabulaflow.research.tools.run_dbt import find_dbt
 from tabulaflow.agents.llm import make_agent
 
 
@@ -130,6 +130,7 @@ class DbtAgent:
     def __init__(self, config: DbtAgentConfig):
         self.config = config
         self.formatter = config.create_schema_formatter("sql")
+        self._dbt_path = find_dbt()
 
     @classmethod
     async def from_config_async(cls, config: DbtAgentConfig) -> "DbtAgent":
@@ -172,13 +173,7 @@ class DbtAgent:
         )
 
         if self.config.use_bash_tool:
-            dbt_path = shutil.which("dbt") or str(Path(sys.prefix) / "bin" / "dbt")
-            if not os.path.isfile(dbt_path):
-                raise RuntimeError(
-                    "dbt not found on PATH or in the current Python environment. "
-                    "Install dbt or activate the correct virtualenv."
-                )
-            dbt_bin_dir = str(Path(dbt_path).parent)
+            dbt_bin_dir = str(Path(self._dbt_path).parent)
             inherited_path = os.environ.get("PATH")
             shell_path = dbt_bin_dir if not inherited_path else os.pathsep.join([dbt_bin_dir, inherited_path])
             run_tool: ExecuteBashTool | RunDbtTool = _DbtBashTool(

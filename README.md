@@ -448,7 +448,6 @@ application are included alongside those files under
 | asyncmy | No | [long2ice/asyncmy](https://github.com/long2ice/asyncmy) | Apache-2.0 |
 | asyncpg | No | [MagicStack/asyncpg](https://github.com/MagicStack/asyncpg) | Apache-2.0 |
 | datasets | No | [huggingface/datasets](https://github.com/huggingface/datasets) | Apache-2.0 |
-| dbt-duckdb | No | [duckdb/dbt-duckdb](https://github.com/duckdb/dbt-duckdb) | Apache-2.0 |
 | duckdb | No | [duckdb/duckdb-python](https://github.com/duckdb/duckdb-python) | MIT |
 | duckdb-sqlalchemy | No | [leonardovida/duckdb-sqlalchemy](https://github.com/leonardovida/duckdb-sqlalchemy) | MIT |
 | filelock | No | [tox-dev/filelock](https://github.com/tox-dev/filelock) | Unlicense |

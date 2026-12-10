@@ -9,7 +9,7 @@ and prevents arbitrary shell execution.
 import asyncio
 import logging
 import shutil
-import sys
+import sysconfig
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import ClassVar, Literal
@@ -22,6 +22,21 @@ logger = logging.getLogger(__name__)
 MAX_OUTPUT_CHARS = 30000
 
 DbtCommand = Literal["run", "build", "test", "compile", "debug", "ls", "deps"]
+
+
+def find_dbt() -> str:
+    """Locate the ``dbt`` executable on ``PATH`` or in the current Python environment.
+
+    Returns:
+        The path to the ``dbt`` executable.
+
+    Raises:
+        RuntimeError: If dbt is not installed.
+    """
+    dbt_path = shutil.which("dbt") or shutil.which("dbt", path=sysconfig.get_path("scripts"))
+    if dbt_path is None:
+        raise RuntimeError("dbt is not installed. Install it with `uv tool install dbt-core --with dbt-duckdb`.")
+    return dbt_path
 
 
 class RunDbtToolMetrics(BaseModel):
@@ -67,26 +82,9 @@ class RunDbtTool:
         self._working_dir = Path(working_dir).resolve()
         if not self._working_dir.is_dir():
             raise ValueError(f"working_dir is not a directory: {working_dir}")
-        self._dbt_path = self._find_dbt()
+        self._dbt_path = find_dbt()
         self._metrics = RunDbtToolMetrics()
         self._pre_run_hook = pre_run_hook
-
-    @staticmethod
-    def _find_dbt() -> str:
-        """Locate the ``dbt`` binary.
-
-        Checks ``PATH`` first (covers global installs, Homebrew, conda,
-        activated venvs, etc.), then falls back to the current Python
-        environment's ``bin/`` directory for cases where the venv is not
-        activated but dbt is installed in it.
-        """
-        found = shutil.which("dbt")
-        if found:
-            return found
-        venv_dbt = Path(sys.prefix) / "bin" / "dbt"
-        if venv_dbt.is_file():
-            return str(venv_dbt)
-        return "dbt"
 
     def _error(self, msg: str) -> str:
         self._metrics.error_count += 1
@@ -149,8 +147,6 @@ class RunDbtTool:
             )
             stdout_bytes, _ = await proc.communicate()
             output = stdout_bytes.decode("utf-8", errors="replace")
-        except FileNotFoundError:
-            return self._error("dbt command not found. Ensure dbt is installed and on PATH.")
         except Exception as e:
             return self._error(f"Failed to execute dbt: {e}")
 
