@@ -197,6 +197,9 @@ def _model_provider_suffix(model: str | None) -> str:
     return f" ({provider})" if separator else ""
 
 
+_NO_MODEL_STATUS = Text("No model · Run /config to connect one.", style="dim")
+
+
 def _usage_limit_message(limit: UsageLimitReached) -> str:
     plan = f" ({limit.plan} plan)" if limit.plan else ""
     message = f"ChatGPT usage limit reached{plan}."
@@ -813,12 +816,8 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         except Exception:
             return
         url = self._browser_pane.url if self._browser_pane is not None else None
-        if self._app_config.llm_config is not None:
-            model_status_label = model_label(self._app_config.llm_config.main.model)
-        elif not self._app_config.llm_enabled:
-            model_status_label = "LLM off"
-        else:
-            model_status_label = "No model"
+        config = self._app_config.llm_config
+        model_status_label = model_label(config.main.model) if config is not None else "No model"
         model_status.update(Text(f"{model_status_label} · {_compact_project_dir(self._project_dir)}", style="dim"))
         url_status.update(Text(f"View in browser: {url}" if url else "", style="dim"))
 
@@ -833,7 +832,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         )
 
     async def _activate_llm_option(self, selection: AppConfig) -> None:
-        """Activate a confirmed LLM configuration or LLM off."""
+        """Activate a confirmed LLM configuration or no model."""
         try:
             await self._activate_llm_selection(selection)
         finally:
@@ -856,13 +855,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             session.activate_llm_config(None)
             if selection.llm is None and selection.llm_enabled:
                 await self._remove_initialization_spinner()
-                self.run_worker(
-                    self._connect_first_model(selection, report_skip=True), exclusive=True, group="first-model"
-                )
+                self.run_worker(self._connect_first_model(selection), exclusive=True, group="first-model")
                 return
-            await self._publish_initialization_status(
-                Text("LLM off · /connect and the data explorer remain available.", style="dim")
-            )
+            await self._publish_initialization_status(_NO_MODEL_STATUS)
             return
         await self._show_initialization_spinner("Initializing agent...")
         try:
@@ -873,7 +868,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         await self._finish_llm_activation(selection, result=keys)
 
-    async def _connect_first_model(self, current: AppConfig, *, report_skip: bool = False) -> None:
+    async def _connect_first_model(self, current: AppConfig) -> None:
         from tabulaflow.app.tui.screens.config import connect_first_model
 
         selection = await connect_first_model(
@@ -882,10 +877,8 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             catalog_loader=self._model_catalog.get,
             vllm_discovery=self._vllm_discovery,
         )
-        if selection is None and report_skip:
-            await self._publish_initialization_status(
-                Text("No model connected · Run /config to connect one.", style="dim")
-            )
+        if selection is None:
+            await self._publish_initialization_status(_NO_MODEL_STATUS)
         self._apply_llm_selection(selection)
 
     async def _show_initialization_spinner(self, label: str) -> None:
@@ -1254,9 +1247,6 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         if result.action == "open_config":
             from tabulaflow.app.tui.screens.config import ConfigScreen
 
-            if self._app_config.llm is None:
-                self.run_worker(self._connect_first_model(self._app_config), exclusive=True, group="first-model")
-                return
             self.push_screen(
                 ConfigScreen(
                     self._app_config,

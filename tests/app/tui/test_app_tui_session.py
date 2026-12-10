@@ -605,7 +605,7 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
     [
         (True, False, True, "claude-opus-4-8 · "),
         (True, False, False, "claude-opus-4-8 · "),
-        (False, False, False, "LLM off · "),
+        (False, False, False, "No model · "),
         (False, True, False, "No model · "),
     ],
 )
@@ -873,7 +873,7 @@ async def test_starting_llm_off_reports_available_tools(
             await pilot.pause()
         assert len(app.query(SpinnerWidget)) == 0
         messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == ["LLM off · /connect and the data explorer remain available."]
+        assert messages == ["No model · Run /config to connect one."]
         app._llm_activation_error = "old failure"
         app._llm_activation_in_progress = True
 
@@ -886,8 +886,8 @@ async def test_starting_llm_off_reports_available_tools(
         assert not app.query_one("#input-bar", HistoryInput).disabled
         messages = [str(message.render()) for message in app.query(SystemMessage)]
         assert messages == [
-            "LLM off · /connect and the data explorer remain available.",
-            "LLM off · /connect and the data explorer remain available.",
+            "No model · Run /config to connect one.",
+            "No model · Run /config to connect one.",
         ]
 
 
@@ -936,7 +936,7 @@ async def test_unconfigured_startup_skipping_model_connection_reports_no_model(
 
         assert prompted == [_selection(None, unset=True)]
         messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == ["No model connected · Run /config to connect one."]
+        assert messages == ["No model · Run /config to connect one."]
         assert len(app.query(SpinnerWidget)) == 0
 
 
@@ -1004,21 +1004,16 @@ async def test_unconfigured_startup_can_choose_no_model(
 
         assert updates == [AppConfig(llm_enabled=False)]
         messages = [str(message.render()) for message in app.query(SystemMessage)]
-        assert messages == ["LLM off · /connect and the data explorer remain available."]
+        assert messages == ["No model · Run /config to connect one."]
 
 
 @pytest.mark.parametrize(
-    ("selection", "opens_connection"),
-    [
-        (AppConfig(), True),
-        (AppConfig(llm_enabled=False), True),
-        (AppConfig(llm=_llm_config(), llm_enabled=False), False),
-    ],
+    "selection",
+    [AppConfig(), AppConfig(llm_enabled=False), AppConfig(llm=_llm_config(), llm_enabled=False)],
+    ids=["never-connected", "no-model", "no-model-with-kept-settings"],
 )
-async def test_config_command_connects_a_model_until_one_is_saved(
-    monkeypatch: pytest.MonkeyPatch,
-    selection: AppConfig,
-    opens_connection: bool,
+async def test_config_command_opens_the_configuration_without_a_model(
+    monkeypatch: pytest.MonkeyPatch, selection: AppConfig
 ) -> None:
     from tabulaflow.app.tui.screens.config import ConfigScreen
 
@@ -1042,19 +1037,16 @@ async def test_config_command_connects_a_model_until_one_is_saved(
         await pilot.pause()
         prompted.clear()
         chat_log = app.query_one(ChatLog)
-        messages_before = len(app.query(SystemMessage))
 
         await app._show_command_result(
             CommandResult(action="open_config"),
             cast(AppSession, app._session),
             chat_log,
         )
-        await app.workers.wait_for_complete()
         await pilot.pause()
 
-        assert prompted == ([app._app_config] if opens_connection else [])
-        assert isinstance(app.screen, ConfigScreen) is not opens_connection
-        assert len(app.query(SystemMessage)) == messages_before
+        assert prompted == []
+        assert isinstance(app.screen, ConfigScreen)
 
 
 async def test_llm_activation_flag_is_cleared_after_unexpected_failure(

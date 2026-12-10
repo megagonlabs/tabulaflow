@@ -14,8 +14,8 @@ provider, then paste an API key, sign in, or enter a server URL.
     plans both work.
 
 Without a model, you can still connect data and browse it in the
-[Data Explorer](app/connecting-data.md): choose **Explore data without a
-model**. Run `/config` later to connect one.
+[Data Explorer](app/connecting-data.md): choose **No model**. Run `/config`
+later to connect one.
 
 ## Choose models
 
@@ -23,12 +23,11 @@ Run `/config` to change the models and how they run:
 
 | Setting | Purpose |
 | --- | --- |
-| Provider | Where models come from, such as a ChatGPT account, an API key, or a vLLM server. For a ChatGPT account, also shows how much of the plan's usage limit is used |
+| Provider | Where models come from, such as a ChatGPT account, an API key, or a vLLM server, or **No model** to only explore data. For a ChatGPT account, also shows how much of the plan's usage limit is used |
 | Model | Leads the conversation and plans tool use |
 | Subagent model | Runs parallel extraction, classification, and other row-wise work. **Auto** uses a lighter partner of the main model when there is one, or the main model itself |
 | Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
 | Request limit | Caps the request rate to stay within provider limits |
-| LLM | Turns the model on or off; data connections and the Data Explorer keep working |
 
 Models are listed from the current provider. To use a model that is not listed,
 type its name.

@@ -125,6 +125,10 @@ def _describe_usage(usage: ChatGPTUsage, *, now: datetime) -> tuple[str, Style]:
     return f"{usage.plan} · {name} {window.used_percent}% used · {reset}", _VALUE_DETAIL_STYLE
 
 
+def _provider_of(model: str) -> str:
+    return model.partition(":")[0]
+
+
 def _fit_middle(value: str, width: int) -> str:
     """Shorten a value to ``width`` cells with a middle ellipsis, keeping its start and end."""
     if cell_len(value) <= width:
@@ -492,7 +496,6 @@ class ModelPickerScreen(Screen[str | None]):
 
 
 _FIELD_LABELS = {
-    "enabled": "LLM",
     "provider": "Provider",
     "main-model": "Model",
     "main-effort": "Effort",
@@ -501,14 +504,14 @@ _FIELD_LABELS = {
     "request-limit": "Request limit",
 }
 _LABEL_WIDTH = max(map(len, _FIELD_LABELS.values())) + 2
-_CYCLED_FIELDS = frozenset({"enabled", "main-effort", "subagent-effort", "request-limit"})
+_CYCLED_FIELDS = frozenset({"main-effort", "subagent-effort", "request-limit"})
 
 
 class ConfigScreen(Screen[AppConfig | None]):
     """Full-screen editor for the model provider and the main-agent and subagent model settings.
 
-    Opens on a configuration with model settings; without them, connect a
-    first model with ``connect_first_model`` instead.
+    Choosing no model as the provider hides the model settings and keeps them
+    for when a model is connected again.
     """
 
     DEFAULT_CSS = """
@@ -538,8 +541,6 @@ class ConfigScreen(Screen[AppConfig | None]):
         chatgpt_usage: Callable[[str], Awaitable[ChatGPTUsage | None]] | None = None,
     ) -> None:
         super().__init__()
-        if current.llm is None:
-            raise ValueError("ConfigScreen needs model settings; connect a first model instead.")
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
@@ -550,22 +551,23 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._endpoint_connections = dict(current.endpoint_connections)
         self._credentials_changed = False
         self._enabled = current.llm_enabled
-        self._config = current.llm.model_copy(deep=True)
-        self._initial_enabled = self._enabled
-        self._initial_config = self._config.model_copy(deep=True)
+        self._config = current.llm.model_copy(deep=True) if current.llm is not None else None
+        self._initial = (self._enabled, current.llm)
         self._provider = self._describe_provider()
         self._cursor = 0
-        self._fields = tuple(_FIELD_LABELS)
 
     @property
     def dirty(self) -> bool:
-        return (
-            self._enabled != self._initial_enabled or self._config != self._initial_config or self._credentials_changed
-        )
+        return (self._enabled, self._config) != self._initial or self._credentials_changed
 
     @property
-    def _main_provider(self) -> str:
-        return self._config.main.model.partition(":")[0]
+    def _llm(self) -> LLMConfig | None:
+        """The model settings in use, or None without a model."""
+        return self._config if self._enabled else None
+
+    @property
+    def _fields(self) -> tuple[str, ...]:
+        return tuple(_FIELD_LABELS) if self._llm is not None else ("provider",)
 
     def compose(self) -> ComposeResult:
         config_path = APP_CONFIG_PATH.replace(str(Path.home()), "~", 1)
@@ -588,21 +590,19 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._refresh()
 
     def action_move(self, delta: int) -> None:
-        if not self._enabled:
-            return
         self._cursor = max(0, min(len(self._fields) - 1, self._cursor + delta))
         self._refresh()
 
     def action_change(self, delta: int) -> None:
         field = self._fields[self._cursor]
-        if field == "enabled":
-            self._enabled = not self._enabled
-        elif self._enabled and field == "request-limit":
-            index = LLM_REQUEST_RATE_OPTIONS.index(self._config.requests_per_minute)
-            self._config.requests_per_minute = LLM_REQUEST_RATE_OPTIONS[(index + delta) % len(LLM_REQUEST_RATE_OPTIONS)]
-        elif self._enabled and field.endswith("-effort"):
+        if (config := self._llm) is None:
+            return
+        if field == "request-limit":
+            index = LLM_REQUEST_RATE_OPTIONS.index(config.requests_per_minute)
+            config.requests_per_minute = LLM_REQUEST_RATE_OPTIONS[(index + delta) % len(LLM_REQUEST_RATE_OPTIONS)]
+        elif field.endswith("-effort"):
             role_name = field.split("-", 1)[0]
-            role = cast(LLMRoleConfig, getattr(self._config, role_name))
+            role = cast(LLMRoleConfig, getattr(config, role_name))
             index = _EFFORT_LEVELS.index(role.effort) if role.effort in _EFFORT_LEVELS else 2
             role.effort = _EFFORT_LEVELS[(index + delta) % len(_EFFORT_LEVELS)]
         self._refresh()
@@ -611,18 +611,16 @@ class ConfigScreen(Screen[AppConfig | None]):
         field = self._fields[self._cursor]
         if field in _CYCLED_FIELDS:
             self.action_change(1)
-        elif not self._enabled:
-            return
         elif field == "provider":
             self.run_worker(self._change_provider(), group="provider", exclusive=True)
-        else:
+        elif (config := self._llm) is not None:
             role_name = field.removesuffix("-model")
-            role = cast(LLMRoleConfig, getattr(self._config, role_name))
+            role = cast(LLMRoleConfig, getattr(config, role_name))
             picker = ModelPickerScreen(
                 role_name,
                 role.model,
-                provider=self._main_provider,
-                auto=auto_subagent_model(self._config.main.model) if role_name == "subagent" else None,
+                provider=_provider_of(config.main.model),
+                auto=auto_subagent_model(config.main.model) if role_name == "subagent" else None,
                 catalog_loader=self._catalog_loader,
                 vllm_discovery=self._vllm_discovery,
                 credential_store=self._credential_store,
@@ -637,25 +635,36 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._refresh()
 
     async def _change_provider(self) -> None:
-        previous_route = self._main_route()
+        """Connect a provider and its main model, or choose no model while keeping the model settings."""
+        kept_model = self._config.main.model if self._config is not None else ""
+        previous_route = self._route(kept_model)
         result = await connect_model(
             self.app,
             self._connection_preferences,
             self._endpoint_connections,
-            current_model=self._config.main.model,
+            current_model=kept_model,
+            no_model_selected=self._llm is None,
             catalog_loader=self._catalog_loader,
             vllm_discovery=self._vllm_discovery,
             credential_store=self._credential_store,
             chatgpt_oauth=self._chatgpt_oauth,
         )
-        if not isinstance(result, ModelConnection):
+        if result is None:
             return
-        self._credentials_changed = True
-        self._connection_preferences = result.connection_preferences
-        self._endpoint_connections = result.endpoint_connections
-        self._config.main.model = result.model
-        if self._main_route() != previous_route:
-            self._config.subagent.model = SUBAGENT_AUTO
+        if result == NO_MODEL:
+            self._enabled = False
+        else:
+            assert isinstance(result, ModelConnection)
+            self._credentials_changed = True
+            self._connection_preferences = result.connection_preferences
+            self._endpoint_connections = result.endpoint_connections
+            if self._config is None:
+                self._config = LLMConfig(main=LLMRoleConfig(model=result.model))
+            else:
+                self._config.main.model = result.model
+                if self._route(result.model) != previous_route:
+                    self._config.subagent.model = SUBAGENT_AUTO
+            self._enabled = True
         self._provider = self._describe_provider()
         self._load_usage()
         self._refresh()
@@ -664,7 +673,9 @@ class ConfigScreen(Screen[AppConfig | None]):
         """Fetch the usage of the main model's ChatGPT account, if it uses one."""
         self._usage = None
         self.workers.cancel_group(self, "usage")
-        preference = self._connection_preferences.get(self._main_provider)
+        if self._llm is None:
+            return
+        preference = self._connection_preferences.get(_provider_of(self._llm.main.model))
         if isinstance(preference, ChatGPTPreference):
             self.run_worker(self._show_usage(preference.credential_id), group="usage")
 
@@ -677,12 +688,16 @@ class ConfigScreen(Screen[AppConfig | None]):
             SavedChatGPTAccount(ChatGPTAccountStore(self._credential_store.path), account_id)
         )
 
-    def _main_route(self) -> ConnectionRoute:
-        return connection_route(self._main_provider, self._connection_preferences, self._endpoint_connections)
+    def _route(self, model: str) -> ConnectionRoute | None:
+        if not model:
+            return None
+        return connection_route(_provider_of(model), self._connection_preferences, self._endpoint_connections)
 
     def _describe_provider(self) -> tuple[str, str, Style]:
         """Name the main model's connection, and the account, endpoint, or API key that tells it apart."""
-        provider = provider_spec(self._main_provider)
+        if self._llm is None:
+            return "No model", "explore data only", _VALUE_DETAIL_STYLE
+        provider = provider_spec(_provider_of(self._llm.main.model))
         preference = self._connection_preferences.get(provider.id)
         label = connection_label(
             provider, resolve_provider_connection(provider, self._endpoint_connections), preference
@@ -714,7 +729,7 @@ class ConfigScreen(Screen[AppConfig | None]):
         else:
             self.dismiss(
                 AppConfig(
-                    llm=self._config.model_copy(deep=True),
+                    llm=self._config.model_copy(deep=True) if self._config is not None else None,
                     llm_enabled=self._enabled,
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
@@ -722,9 +737,14 @@ class ConfigScreen(Screen[AppConfig | None]):
             )
 
     def _refresh(self) -> None:
-        for index, field in enumerate(self._fields):
+        fields = self._fields
+        self._cursor = min(self._cursor, len(fields) - 1)
+        for field in _FIELD_LABELS:
             widget = self.query_one(f"#field-{field}", Static)
-            widget.update(self._render_field(field, cursor=index == self._cursor, width=widget.content_size.width))
+            widget.display = field in fields
+            if field in fields:
+                cursor = fields.index(field) == self._cursor
+                widget.update(self._render_field(field, cursor=cursor, width=widget.content_size.width))
 
         usage_line = self.query_one("#provider-usage", Static)
         usage_line.display = self._usage is not None
@@ -736,24 +756,14 @@ class ConfigScreen(Screen[AppConfig | None]):
         field = self._fields[self._cursor]
         if field in _CYCLED_FIELDS:
             hint.append_text(Text.assemble(("←→", KEY_HINT), (" Change", "dim")))
-        elif self._enabled:
+        else:
             hint.append_text(Text.assemble(("Enter", KEY_HINT), (" Change", "dim")))
         self.query_one("#config-hint", Static).update(hint)
 
     def _render_field(self, field: str, *, cursor: bool, width: int) -> Text:
-        enabled = self._enabled or field == "enabled"
         text = Text("❯ " if cursor else "  ", style=ACCENT_BOLD if cursor else "", overflow="ellipsis", no_wrap=True)
-        text.append(f"{_FIELD_LABELS[field]:<{_LABEL_WIDTH}}", style="bold" if cursor else "" if enabled else "dim")
-        value_style = "bold" if cursor else "" if enabled else "dim"
-        if field.endswith("-model"):
-            auto = field == "subagent-model" and self._config.subagent.model == SUBAGENT_AUTO
-            model = self._config.subagent_model if field == "subagent-model" else self._config.main.model
-            suffix = " (auto)" if auto else ""
-            model_width = width - 2 - _LABEL_WIDTH - cell_len(suffix)
-            name = model.partition(":")[2] or model
-            text.append(_fit_model_id(name, model_width) if model_width > 0 else name, style=value_style)
-            text.append(suffix, style=_VALUE_DETAIL_STYLE)
-            return text
+        text.append(f"{_FIELD_LABELS[field]:<{_LABEL_WIDTH}}", style="bold" if cursor else "")
+        value_style = "bold" if cursor else ""
         if field == "provider":
             label, detail, detail_style = self._provider
             text.append(label, style=value_style)
@@ -762,11 +772,21 @@ class ConfigScreen(Screen[AppConfig | None]):
                 detail_width = width - 2 - _LABEL_WIDTH - cell_len(label) - 3
                 text.append(_fit_middle(detail, detail_width), style=detail_style)
             return text
+        config = self._llm
+        assert config is not None
+        if field.endswith("-model"):
+            auto = field == "subagent-model" and config.subagent.model == SUBAGENT_AUTO
+            model = config.subagent_model if field == "subagent-model" else config.main.model
+            suffix = " (auto)" if auto else ""
+            model_width = width - 2 - _LABEL_WIDTH - cell_len(suffix)
+            name = model.partition(":")[2] or model
+            text.append(_fit_model_id(name, model_width) if model_width > 0 else name, style=value_style)
+            text.append(suffix, style=_VALUE_DETAIL_STYLE)
+            return text
         values = {
-            "enabled": "on" if self._enabled else "off",
-            "main-effort": str(self._config.main.effort),
-            "subagent-effort": str(self._config.subagent.effort),
-            "request-limit": f"{self._config.requests_per_minute:,}/min",
+            "main-effort": str(config.main.effort),
+            "subagent-effort": str(config.subagent.effort),
+            "request-limit": f"{config.requests_per_minute:,}/min",
         }
         if field in _CYCLED_FIELDS:
             text.append("‹ ", style="dim")
@@ -792,16 +812,18 @@ async def connect_model(
     endpoint_connections: Mapping[str, EndpointConnection],
     *,
     current_model: str = "",
-    offer_no_model: bool = False,
+    no_model_selected: bool = False,
+    first_launch: bool = False,
     catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
     vllm_discovery: VLLMModelDiscovery | None = None,
     credential_store: APIKeyStore | None = None,
     chatgpt_oauth: ChatGPTOAuth | None = None,
     chatgpt_discovery: ChatGPTModelDiscovery | None = None,
 ) -> ModelConnection | Literal["no-model"] | None:
-    """Choose a provider, connect it, and choose its main model; must run in a worker.
+    """Choose a provider, connect it, and choose its main model, or choose no model; must run in a worker.
 
-    The model picker opens, on the recommended model, whenever a model must be
+    ``no_model_selected`` marks no model as the current choice while
+    ``current_model`` keeps the model to restore. The model picker opens, on the recommended model, whenever a model must be
     chosen. Reconnecting the route that serves ``current_model``, such as
     replacing its API key, keeps that model unless the connection no longer
     offers it, and a connection offering a single model uses it. Backing out of
@@ -820,7 +842,8 @@ async def connect_model(
         connection_route(current_provider, connection_preferences, endpoint_connections) if current_model else None
     )
     while True:
-        provider = await app.push_screen_wait(ProviderPickerScreen(current_provider, offer_no_model=offer_no_model))
+        current = NO_MODEL if no_model_selected else current_provider
+        provider = await app.push_screen_wait(ProviderPickerScreen(current, first_launch=first_launch))
         if not isinstance(provider, ProviderSpec):
             return provider
         connected = await connect_provider(
@@ -890,7 +913,7 @@ async def connect_first_model(
         app,
         current.connection_preferences,
         current.endpoint_connections,
-        offer_no_model=True,
+        first_launch=True,
         catalog_loader=catalog_loader,
         vllm_discovery=vllm_discovery,
         credential_store=credential_store,
