@@ -103,6 +103,7 @@ On first launch, TabulaFlow asks you to connect a model: sign in with ChatGPT,
 paste an API key from any provider, or explore data without a model. See
 [Models and providers](https://megagonlabs.github.io/tabulaflow/models/) for all options.
 
+> [!TIP]
 > **No API key?** Sign in with ChatGPT to use your plan at no extra cost. Free plans work too.
 
 We also recommend installing Chromium to enable agent-driven web browsing:
