@@ -183,7 +183,7 @@ class ModelPickerScreen(Screen[str | None]):
         self._models = llm_model_catalog(
             current=self._current,
             provider=self._provider,
-            recommended=self._listed_recommendations(),
+            recommended=self._recommended(),
             pinned=self._provider_models(),
         )
         self._visible = self._models
@@ -233,7 +233,7 @@ class ModelPickerScreen(Screen[str | None]):
         connection = self._provider_connection()
         self._models = llm_model_catalog(
             current=self._current,
-            recommended=self._listed_recommendations(),
+            recommended=self._recommended(),
             provider=self._provider,
             pinned=self._provider_models(),
             available=tuple(model for model in available if model_matches_connection(model, connection)),
@@ -317,7 +317,7 @@ class ModelPickerScreen(Screen[str | None]):
         self.query_one("#model-picker-filter", Static).update(filter_line(self._filter))
 
         custom_model = self._custom_model
-        recommended = frozenset(self._listed_recommendations())
+        recommended = frozenset(self._recommended())
         rows = [(model, False) for model in self._visible]
         if custom_model is not None:
             rows.append((custom_model, True))
@@ -397,13 +397,14 @@ class ModelPickerScreen(Screen[str | None]):
         connection = self._provider_connection()
         return connection.models if connection is not None else ()
 
-    def _listed_recommendations(self) -> tuple[str, ...]:
+    def _recommended(self) -> tuple[str, ...]:
+        """Return the recommended main model, the first recommendation the connection offers, if any."""
         if self._role != "main":
             return ()
         recommendations = provider_recommendations(provider_spec(self._provider), self._provider_connection())
-        if not self._lists_provider_models():
-            return recommendations
-        return tuple(model for model in recommendations if model in (self._discovered_models or ()))
+        if self._lists_provider_models():
+            recommendations = tuple(model for model in recommendations if model in (self._discovered_models or ()))
+        return recommendations[:1]
 
     def _lists_provider_models(self) -> bool:
         return connection_lists_models(self._provider, self._connection_preferences)

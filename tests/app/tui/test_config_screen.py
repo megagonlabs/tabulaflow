@@ -287,7 +287,7 @@ async def test_reconnecting_keeps_the_model_only_while_the_connection_offers_it(
         if expected != "openai:gpt-6.2-sol":
             await asyncio.wait_for(picker_opened.wait(), timeout=2)
             await pilot.pause()
-            assert _option_text(cast(ModelPickerScreen, app.screen)).splitlines()[0] == "❯   gpt-6-luna"
+            assert _option_text(cast(ModelPickerScreen, app.screen)).splitlines()[0] == "❯   gpt-6-luna  (recommended)"
             await pilot.press("enter")
         await asyncio.wait_for(done.wait(), timeout=2)
 
@@ -350,7 +350,7 @@ async def test_fields_are_edited_and_applied_atomically() -> None:
         await pilot.pause()
         result = app.results[0]
         assert result is not None and result.llm_config is not None
-        assert result.llm_config.main.model == "openai:gpt-6-astra"
+        assert result.llm_config.main.model == "openai:gpt-6.2-sol"
         assert result.llm_config.subagent == _CONFIG.subagent
 
 
@@ -796,7 +796,7 @@ async def test_model_matches_are_listed_before_the_custom_model() -> None:
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         options = _option_text(picker).splitlines()
-        assert options[0] == "❯ ● gpt-5.6-sol  (recommended)"
+        assert options[0] == "❯ ● gpt-5.6-sol"
         assert options[-1] == "    Use gpt-5.6  (custom)"
 
         await pilot.press(*["down"] * len(picker._visible), "enter")
@@ -835,7 +835,7 @@ async def test_subagent_picker_offers_auto_instead_of_recommendations() -> None:
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        assert "gpt-5.6-sol  (recommended)" in _option_text(picker)
+        assert "gpt-6.2-sol  (recommended)" in _option_text(picker)
         assert not picker.query_one("#model-picker-auto", Static).display
 
         await pilot.press("escape")
@@ -967,7 +967,7 @@ async def test_provider_picker_starts_on_first_detected_api_key(monkeypatch: pyt
         options = _text(picker, "#provider-options").splitlines()
         assert "❯   Groq  key detected" in options
         assert "    Mistral  key detected" in options
-        assert "    DeepSeek" in options
+        assert "    Cerebras" in options
 
 
 async def test_provider_picker_lists_one_kimi_provider() -> None:
@@ -980,8 +980,25 @@ async def test_provider_picker_lists_one_kimi_provider() -> None:
     async with PickerApp().run_test() as pilot:
         await pilot.pause()
         options = str(picker.query_one("#provider-options", Static).render())
-        assert options.splitlines()[0] == "❯ ● Kimi (Moonshot AI)  subscription or API key"
+        assert "❯ ● Kimi (Moonshot AI)  subscription or API key" in options.splitlines()
         assert options.count("Kimi (Moonshot AI)") == 1
+
+
+async def test_provider_picker_lists_featured_providers_then_the_rest_alphabetically() -> None:
+    picker = ProviderPickerScreen("groq")
+
+    class PickerApp(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(picker)
+
+    async with PickerApp().run_test(size=(80, 50)) as pilot:
+        await pilot.pause()
+        names = [line[4:].partition("  ")[0] for line in _text(picker, "#provider-options").splitlines()]
+        featured = ["OpenAI", "Anthropic", "Kimi (Moonshot AI)", "DeepSeek", "Google Gemini", "OpenRouter"]
+        assert names[: len(featured)] == featured
+        rest = names[len(featured) :]
+        assert rest == sorted(rest, key=str.casefold)
+        assert len(names) == len(PROVIDER_SPECS)
 
 
 async def test_kimi_connection_and_key_are_separate_steps(
@@ -1742,11 +1759,11 @@ async def test_first_model_picker_starts_on_the_recommended_model(
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        assert _option_text(picker).splitlines()[0] == "❯   gpt-5.6-sol  (recommended)"
+        assert _option_text(picker).splitlines()[0] == "❯   gpt-6.2-sol  (recommended)"
         await pilot.press("enter")
         await asyncio.wait_for(app.done.wait(), timeout=2)
 
-    assert app.result == AppConfig(llm=LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol")))
+    assert app.result == AppConfig(llm=LLMConfig(main=LLMRoleConfig(model="openai:gpt-6.2-sol")))
 
 
 async def test_first_model_without_recommendations_accepts_a_typed_model(
