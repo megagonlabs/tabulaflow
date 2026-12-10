@@ -23,14 +23,15 @@ Run `/config` to change the models and how they run:
 
 | Setting | Purpose |
 | --- | --- |
+| Provider | Where models come from, such as a ChatGPT account, an API key, or a vLLM server |
 | Model | Leads the conversation and plans tool use |
 | Subagent model | Runs parallel extraction, classification, and other row-wise work. **Auto** uses a lighter partner of the main model when there is one, or the main model itself |
 | Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
-| Max model requests/min | Caps the request rate to stay within provider limits |
+| Request limit | Caps the request rate to stay within provider limits |
 | LLM | Turns the model on or off; data connections and the Data Explorer keep working |
 
-To switch providers, open a model and choose **Change provider**. To use a model
-that is not listed, type its name.
+Models are listed from the current provider. To use a model that is not listed,
+type its name.
 
 Choose models that support tool calling, have a large context window, and
 produce reliable structured output. For vLLM,
