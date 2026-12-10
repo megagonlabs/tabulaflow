@@ -5,14 +5,13 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TypeAlias
 
 from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
 from tabulaflow.app.config import (
     ChatGPTPreference,
     ConnectionPreference,
     EndpointConnection,
-    LLMConfig,
-    LLMRoleConfig,
 )
 
 CHATGPT_ACCOUNT_LABEL = "ChatGPT account"
@@ -193,6 +192,20 @@ def connection_lists_models(provider_id: str, preferences: Mapping[str, Connecti
     return provider_id == "vllm" or isinstance(preferences.get(provider_id), ChatGPTPreference)
 
 
+ConnectionRoute: TypeAlias = tuple[str, ProviderConnectionSpec | None, ChatGPTPreference | None]
+
+
+def connection_route(
+    provider_id: str,
+    preferences: Mapping[str, ConnectionPreference],
+    endpoints: Mapping[str, EndpointConnection],
+) -> ConnectionRoute:
+    """Identify what serves a provider's models: the provider, its endpoint connection, and any ChatGPT account."""
+    preference = preferences.get(provider_id)
+    chatgpt = preference if isinstance(preference, ChatGPTPreference) else None
+    return provider_id, resolve_provider_connection(provider_spec(provider_id), endpoints), chatgpt
+
+
 def connection_label(
     provider: ProviderSpec,
     connection: ProviderConnectionSpec | None,
@@ -202,13 +215,3 @@ def connection_label(
     if isinstance(preference, ChatGPTPreference):
         return CHATGPT_ACCOUNT_LABEL
     return connection.label if connection is not None else provider.name
-
-
-def default_llm_config(provider: ProviderSpec, connection: ProviderConnectionSpec | None) -> LLMConfig | None:
-    """Return the recommended model a new connection starts with, or None without one.
-
-    The subagent model is automatic, so it follows the main model.
-    """
-    if not (main := provider_recommendations(provider, connection)):
-        return None
-    return LLMConfig(main=LLMRoleConfig(model=main[0]))

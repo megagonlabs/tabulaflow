@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from rich.cells import cell_len, split_graphemes
 from rich.style import Style
@@ -30,7 +31,13 @@ from tabulaflow.app.config import (
     AppConfig,
     auto_subagent_model,
 )
-from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccountStore
+from tabulaflow.app.credentials import (
+    APIKeyStore,
+    ChatGPTAccountStore,
+    InvalidCredentialStoreError,
+    mask_api_key,
+    selected_api_key,
+)
 from tabulaflow.app.model_catalog import (
     ChatGPTDiscoveryResult,
     ChatGPTModelDiscovery,
@@ -41,10 +48,11 @@ from tabulaflow.app.model_catalog import (
 from tabulaflow.app.providers import (
     CHATGPT_ACCOUNT_LABEL,
     ProviderConnectionSpec,
+    ConnectionRoute,
     ProviderSpec,
     connection_label,
+    connection_route,
     connection_lists_models,
-    default_llm_config,
     model_matches_connection,
     provider_recommendations,
     provider_spec,
@@ -56,10 +64,11 @@ from tabulaflow.app.tui.screens.providers import (
     ProviderPickerScreen,
     connect_provider,
 )
-from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
+from tabulaflow.app.tui.theme import ACCENT_BOLD, ERROR, KEY_HINT, filter_line
 
-# Connection labels stay plain dim on the selected row instead of inheriting its accent.
-_CONNECTION_LABEL_STYLE = Style(color="default", bold=False, dim=True)
+# Value details such as "(auto)" stay plain dim on the selected row instead of inheriting its accent.
+_VALUE_DETAIL_STYLE = Style(color="default", bold=False, dim=True)
+_MISSING_DETAIL_STYLE = Style(color=ERROR, bold=False)
 _EFFORT_LEVELS: tuple[ReasoningLevel, ...] = ("minimal", "low", "medium", "high", "xhigh")
 
 
@@ -101,11 +110,21 @@ def _fit_model_id(model: str, width: int) -> str:
     return f"{prefix}{''.join(reversed(suffix))}"
 
 
+def _fit_middle(value: str, width: int) -> str:
+    """Shorten a value to ``width`` cells with a middle ellipsis, keeping its start and end."""
+    if cell_len(value) <= width:
+        return value
+    if width <= 1:
+        return "…" if width == 1 else ""
+    head = (width - 1) // 2
+    return f"{value[:head]}…{value[len(value) - (width - 1 - head) :]}"
+
+
 class ModelPickerScreen(Screen[str | None]):
     """Full-screen type-to-filter model picker for one agent role.
 
-    The first row changes the provider, or with ``auto`` (the model an automatic
-    subagent resolves to) selects ``"auto"``.
+    Lists the models of the provider's current connection. With ``auto`` (the
+    model an automatic subagent resolves to), a first row selects ``"auto"``.
     """
 
     can_focus = True
@@ -115,7 +134,7 @@ class ModelPickerScreen(Screen[str | None]):
     ModelPickerScreen #model-picker { height: 1fr; padding: 1 3; }
     ModelPickerScreen #model-picker-title { height: auto; }
     ModelPickerScreen #model-picker-filter { height: 1; margin-bottom: 1; }
-    ModelPickerScreen #model-picker-action { height: 1; }
+    ModelPickerScreen #model-picker-auto { height: 1; }
     ModelPickerScreen #model-options { height: 1fr; }
     ModelPickerScreen #model-picker-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
@@ -138,14 +157,14 @@ class ModelPickerScreen(Screen[str | None]):
         catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
         vllm_discovery: VLLMModelDiscovery | None = None,
         credential_store: APIKeyStore | None = None,
-        connection_preferences: dict[str, ConnectionPreference] | None = None,
-        endpoint_connections: dict[str, EndpointConnection] | None = None,
-        chatgpt_oauth: ChatGPTOAuth | None = None,
+        connection_preferences: Mapping[str, ConnectionPreference] | None = None,
+        endpoint_connections: Mapping[str, EndpointConnection] | None = None,
         chatgpt_discovery: ChatGPTModelDiscovery | None = None,
     ) -> None:
         super().__init__()
         self._role = role
         self._auto = auto
+        self._first_model_row = 1 if auto is not None else 0
         self._auto_selected = current == SUBAGENT_AUTO
         if self._auto_selected:
             current = ""
@@ -155,13 +174,11 @@ class ModelPickerScreen(Screen[str | None]):
         self._credential_store = credential_store or APIKeyStore()
         self._connection_preferences = dict(connection_preferences or {})
         self._endpoint_connections = dict(endpoint_connections or {})
-        self._chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
         self._chatgpt_discovery = chatgpt_discovery or ChatGPTModelDiscovery(
             ChatGPTAccountStore(self._credential_store.path)
         )
         self._chatgpt_result: ChatGPTDiscoveryResult | None = None
         self._discovered_models: tuple[str, ...] | None = None
-        self._credentials_changed = False
         self._current = current if model_matches_connection(current, self._provider_connection()) else ""
         self._models = llm_model_catalog(
             current=self._current,
@@ -170,28 +187,19 @@ class ModelPickerScreen(Screen[str | None]):
             pinned=self._provider_models(),
         )
         self._visible = self._models
-        self._cursor = (
-            0 if self._auto_selected else self._visible.index(self._current) + 1 if self._current in self._visible else 1
-        )
+        self._cursor = 0 if self._auto_selected else self._model_row(self._current)
         self._filter = ""
 
-    @property
-    def credentials_changed(self) -> bool:
-        return self._credentials_changed
-
-    @property
-    def connection_preferences(self) -> dict[str, ConnectionPreference]:
-        return self._connection_preferences
-
-    @property
-    def endpoint_connections(self) -> dict[str, EndpointConnection]:
-        return self._endpoint_connections
+    def _model_row(self, model: str) -> int:
+        """Return the cursor row of a visible model, else the first model row."""
+        index = self._visible.index(model) if model in self._visible else 0
+        return self._first_model_row + index
 
     def compose(self) -> ComposeResult:
         with Vertical(id="model-picker"):
             yield Static(id="model-picker-title")
             yield Static(id="model-picker-filter")
-            yield Static(id="model-picker-action")
+            yield Static(id="model-picker-auto")
             yield Static(id="model-options")
         yield Static(id="model-picker-hint")
 
@@ -233,15 +241,11 @@ class ModelPickerScreen(Screen[str | None]):
         if self._filter:
             self._apply_filter()
         else:
-            provider_selected = self._cursor == 0
-            selected = self._visible[self._cursor - 1] if 1 <= self._cursor <= len(self._visible) else self._current
+            auto_selected = self._cursor < self._first_model_row
+            index = self._cursor - self._first_model_row
+            selected = self._visible[index] if 0 <= index < len(self._visible) else self._current
             self._visible = self._models
-            if provider_selected:
-                self._cursor = 0
-            elif selected in self._visible:
-                self._cursor = self._visible.index(selected) + 1
-            else:
-                self._cursor = 1
+            self._cursor = 0 if auto_selected else self._model_row(selected)
             self._refresh()
 
     def on_resize(self) -> None:
@@ -256,63 +260,19 @@ class ModelPickerScreen(Screen[str | None]):
         event.prevent_default()
 
     def action_move(self, delta: int) -> None:
-        option_count = len(self._visible) + (self._custom_model is not None) + 1
+        option_count = self._first_model_row + len(self._visible) + (self._custom_model is not None)
         self._cursor = max(0, min(option_count - 1, self._cursor + delta))
         self._refresh()
 
     def action_select(self) -> None:
-        if self._cursor == 0:
-            if self._auto is not None:
-                self.dismiss(SUBAGENT_AUTO)
-            else:
-                self.run_worker(self._change_connection(), group="connection", exclusive=True)
+        if self._cursor < self._first_model_row:
+            self.dismiss(SUBAGENT_AUTO)
             return
-        model_index = self._cursor - 1
+        model_index = self._cursor - self._first_model_row
         if model_index < len(self._visible):
             self.dismiss(self._visible[model_index])
         elif (custom_model := self._custom_model) is not None:
             self.dismiss(custom_model)
-
-    async def _change_connection(self) -> None:
-        provider = await self.app.push_screen_wait(ProviderPickerScreen(self._provider))
-        if not isinstance(provider, ProviderSpec):
-            return
-        connected = await connect_provider(
-            self.app,
-            provider,
-            self._connection_preferences,
-            self._endpoint_connections,
-            credential_store=self._credential_store,
-            vllm_discovery=self._vllm_discovery,
-            chatgpt_oauth=self._chatgpt_oauth,
-        )
-        if connected is None:
-            return
-        self._credentials_changed = True
-        self._connection_preferences = connected.connection_preferences
-        self._endpoint_connections = connected.endpoint_connections
-        if connected.models is not None and len(connected.models) == 1:
-            self.dismiss(connected.models[0])
-            return
-        self._change_provider(provider.id)
-
-    def _change_provider(self, provider: str) -> None:
-        self._provider = provider
-        self._chatgpt_result = None
-        self._discovered_models = None
-        self._current = ""
-        self._filter = ""
-        self._models = llm_model_catalog(
-            current="",
-            recommended=self._listed_recommendations(provider),
-            provider=provider,
-            pinned=self._provider_models(provider),
-        )
-        self._visible = self._models
-        self._cursor = 1
-        self._refresh()
-        self.focus()
-        self.run_worker(self._load_catalog(), exclusive=True)
 
     def action_erase_filter(self) -> None:
         if self._filter:
@@ -322,7 +282,8 @@ class ModelPickerScreen(Screen[str | None]):
     def _apply_filter(self) -> None:
         query = self._filter.casefold()
         self._visible = tuple(model for model in self._models if query in model.casefold())
-        self._cursor = 1 if self._visible or self._custom_model is not None else 0
+        has_models = bool(self._visible) or self._custom_model is not None
+        self._cursor = self._first_model_row if has_models or self._auto is None else 0
         self._refresh()
 
     def action_cancel(self) -> None:
@@ -345,9 +306,10 @@ class ModelPickerScreen(Screen[str | None]):
 
     def _refresh(self) -> None:
         title_text = "Choose main model" if self._role == "main" else "Choose subagent model"
-        provider = provider_spec(self._provider)
         context = connection_label(
-            provider, self._provider_connection(), self._connection_preferences.get(self._provider)
+            provider_spec(self._provider),
+            self._provider_connection(),
+            self._connection_preferences.get(self._provider),
         )
         title = Text.assemble((title_text, "bold"), (f" · {context}", "dim"))
         self.query_one("#model-picker-title", Static).update(title)
@@ -365,7 +327,7 @@ class ModelPickerScreen(Screen[str | None]):
         options_widget = self.query_one("#model-options", Static)
         options = Text(overflow="ellipsis", no_wrap=True)
         if show_no_matches:
-            options.append("  No matching models\n", style="dim")
+            options.append(f"  No matching models from {context}\n", style="dim")
         status_lines: list[Text] = (
             list(Text(status, style="dim").wrap(self.app.console, max(1, options_widget.content_size.width - 2)))
             if status is not None
@@ -380,7 +342,7 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append(f"  ↑ {start} more\n", style="dim")
             for index in range(start, end):
                 model, is_custom = rows[index]
-                selected = index + 1 == self._cursor
+                selected = index + self._first_model_row == self._cursor
                 current = model == self._current
                 options.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
                 options.append("● " if current else "  ", style=ACCENT_BOLD if current else "")
@@ -407,19 +369,16 @@ class ModelPickerScreen(Screen[str | None]):
                 options.append_text(line)
         options_widget.update(options)
 
-        action_selected = self._cursor == 0
-        action = Text(overflow="ellipsis", no_wrap=True)
-        action.append("❯ " if action_selected else "  ", style=ACCENT_BOLD if action_selected else "")
+        auto_row = self.query_one("#model-picker-auto", Static)
+        auto_row.display = self._auto is not None
         if self._auto is not None:
-            action.append("● " if self._auto_selected else "  ", style=ACCENT_BOLD if self._auto_selected else "")
-            label_style = ACCENT_BOLD if self._auto_selected else "bold" if action_selected else ""
-            action.append("Auto", style=label_style)
-            action.append(f" ({self._auto.partition(':')[2]})", style="dim")
-        else:
-            action.append("  ")
-            label = "Change provider or connection" if provider.connections else "Change provider"
-            action.append(label, style="bold" if action_selected else "")
-        self.query_one("#model-picker-action", Static).update(action)
+            auto_cursor = self._cursor == 0
+            auto = Text(overflow="ellipsis", no_wrap=True)
+            auto.append("❯ " if auto_cursor else "  ", style=ACCENT_BOLD if auto_cursor else "")
+            auto.append("● " if self._auto_selected else "  ", style=ACCENT_BOLD if self._auto_selected else "")
+            auto.append("Auto", style=ACCENT_BOLD if self._auto_selected else "bold" if auto_cursor else "")
+            auto.append(f" ({self._auto.partition(':')[2]})", style="dim")
+            auto_row.update(auto)
 
         hint = Text.assemble(
             ("Esc", KEY_HINT),
@@ -429,26 +388,25 @@ class ModelPickerScreen(Screen[str | None]):
         )
         self.query_one("#model-picker-hint", Static).update(hint)
 
-    def _provider_connection(self, provider: str | None = None) -> ProviderConnectionSpec | None:
-        return resolve_provider_connection(provider_spec(provider or self._provider), self._endpoint_connections)
+    def _provider_connection(self) -> ProviderConnectionSpec | None:
+        return resolve_provider_connection(provider_spec(self._provider), self._endpoint_connections)
 
-    def _provider_models(self, provider: str | None = None) -> tuple[str, ...]:
-        if self._lists_provider_models(provider):
+    def _provider_models(self) -> tuple[str, ...]:
+        if self._lists_provider_models():
             return self._discovered_models or ()
-        connection = self._provider_connection(provider)
+        connection = self._provider_connection()
         return connection.models if connection is not None else ()
 
-    def _listed_recommendations(self, provider: str | None = None) -> tuple[str, ...]:
+    def _listed_recommendations(self) -> tuple[str, ...]:
         if self._role != "main":
             return ()
-        provider_id = provider or self._provider
-        recommendations = provider_recommendations(provider_spec(provider_id), self._provider_connection(provider_id))
-        if not self._lists_provider_models(provider):
+        recommendations = provider_recommendations(provider_spec(self._provider), self._provider_connection())
+        if not self._lists_provider_models():
             return recommendations
         return tuple(model for model in recommendations if model in (self._discovered_models or ()))
 
-    def _lists_provider_models(self, provider: str | None = None) -> bool:
-        return connection_lists_models(provider or self._provider, self._connection_preferences)
+    def _lists_provider_models(self) -> bool:
+        return connection_lists_models(self._provider, self._connection_preferences)
 
     def _annotation(self, model: str, *, is_custom: bool, recommended: frozenset[str]) -> str:
         if is_custom:
@@ -457,10 +415,10 @@ class ModelPickerScreen(Screen[str | None]):
             return "  (not available)"
         return "  (recommended)" if model in recommended else ""
 
-    def _uses_model_catalog(self, provider: str | None = None) -> bool:
-        if self._lists_provider_models(provider):
+    def _uses_model_catalog(self) -> bool:
+        if self._lists_provider_models():
             return False
-        connection = self._provider_connection(provider)
+        connection = self._provider_connection()
         return connection is None or connection.uses_model_catalog
 
     def _uses_chatgpt(self) -> bool:
@@ -501,7 +459,7 @@ class ModelPickerScreen(Screen[str | None]):
 
     def _model_window(self, row_count: int, height: int) -> tuple[int, int, bool, bool]:
         available = max(1, height)
-        cursor = min(max(self._cursor - 1, 0), row_count - 1)
+        cursor = min(max(self._cursor - self._first_model_row, 0), row_count - 1)
         for capacity in range(min(row_count, available), 0, -1):
             start = max(0, min(cursor - capacity // 2, row_count - capacity))
             end = start + capacity
@@ -517,8 +475,21 @@ class ModelPickerScreen(Screen[str | None]):
         return start, end, show_above, show_below
 
 
+_FIELD_LABELS = {
+    "enabled": "LLM",
+    "provider": "Provider",
+    "main-model": "Model",
+    "main-effort": "Effort",
+    "subagent-model": "Subagent model",
+    "subagent-effort": "Subagent effort",
+    "request-limit": "Request limit",
+}
+_LABEL_WIDTH = max(map(len, _FIELD_LABELS.values())) + 2
+_CYCLED_FIELDS = frozenset({"enabled", "main-effort", "subagent-effort", "request-limit"})
+
+
 class ConfigScreen(Screen[AppConfig | None]):
-    """Full-screen editor for main-agent and subagent model settings.
+    """Full-screen editor for the model provider and the main-agent and subagent model settings.
 
     Opens on a configuration with model settings; without them, connect a
     first model with ``connect_first_model`` instead.
@@ -550,7 +521,8 @@ class ConfigScreen(Screen[AppConfig | None]):
         chatgpt_oauth: ChatGPTOAuth | None = None,
     ) -> None:
         super().__init__()
-        self._current = current
+        if current.llm is None:
+            raise ValueError("ConfigScreen needs model settings; connect a first model instead.")
         self._catalog_loader = catalog_loader or load_local_model_catalog
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
@@ -558,27 +530,23 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
         self._credentials_changed = False
-        if current.llm is None:
-            raise ValueError("ConfigScreen needs model settings; connect a first model instead.")
         self._enabled = current.llm_enabled
         self._config = current.llm.model_copy(deep=True)
         self._initial_enabled = self._enabled
         self._initial_config = self._config.model_copy(deep=True)
+        self._provider = self._describe_provider()
         self._cursor = 0
-        self._fields = (
-            "enabled",
-            "main-model",
-            "main-effort",
-            "subagent-model",
-            "subagent-effort",
-            "requests-per-minute",
-        )
+        self._fields = tuple(_FIELD_LABELS)
 
     @property
     def dirty(self) -> bool:
         return (
             self._enabled != self._initial_enabled or self._config != self._initial_config or self._credentials_changed
         )
+
+    @property
+    def _main_provider(self) -> str:
+        return self._config.main.model.partition(":")[0]
 
     def compose(self) -> ComposeResult:
         config_path = APP_CONFIG_PATH.replace(str(Path.home()), "~", 1)
@@ -587,12 +555,8 @@ class ConfigScreen(Screen[AppConfig | None]):
                 Text.assemble(("Configuration", "bold"), (f" · saved to {config_path}", "dim")), id="config-title"
             )
             yield Static("")
-            yield Static(id="field-enabled", classes="config-field")
-            yield Static(id="field-main-model", classes="config-field")
-            yield Static(id="field-main-effort", classes="config-field")
-            yield Static(id="field-subagent-model", classes="config-field")
-            yield Static(id="field-subagent-effort", classes="config-field")
-            yield Static(id="field-requests-per-minute", classes="config-field")
+            for field in _FIELD_LABELS:
+                yield Static(id=f"field-{field}", classes="config-field")
         yield Static(id="config-hint")
 
     def on_mount(self) -> None:
@@ -611,7 +575,7 @@ class ConfigScreen(Screen[AppConfig | None]):
         field = self._fields[self._cursor]
         if field == "enabled":
             self._enabled = not self._enabled
-        elif self._enabled and field == "requests-per-minute":
+        elif self._enabled and field == "request-limit":
             index = LLM_REQUEST_RATE_OPTIONS.index(self._config.requests_per_minute)
             self._config.requests_per_minute = LLM_REQUEST_RATE_OPTIONS[(index + delta) % len(LLM_REQUEST_RATE_OPTIONS)]
         elif self._enabled and field.endswith("-effort"):
@@ -623,67 +587,86 @@ class ConfigScreen(Screen[AppConfig | None]):
 
     def action_edit(self) -> None:
         field = self._fields[self._cursor]
-        if field == "enabled":
-            self._enabled = not self._enabled
-            self._refresh()
-            return
-        if not self._enabled:
-            return
-        if field == "requests-per-minute":
+        if field in _CYCLED_FIELDS:
             self.action_change(1)
+        elif not self._enabled:
             return
-        role_name, setting = field.split("-", 1)
-        role = cast(LLMRoleConfig, getattr(self._config, role_name))
-        if setting == "model":
-            main_model = self._config.main.model
+        elif field == "provider":
+            self.run_worker(self._change_provider(), group="provider", exclusive=True)
+        else:
+            role_name = field.removesuffix("-model")
+            role = cast(LLMRoleConfig, getattr(self._config, role_name))
             picker = ModelPickerScreen(
                 role_name,
                 role.model,
-                provider=main_model.partition(":")[0],
-                auto=auto_subagent_model(main_model) if role_name == "subagent" else None,
+                provider=self._main_provider,
+                auto=auto_subagent_model(self._config.main.model) if role_name == "subagent" else None,
                 catalog_loader=self._catalog_loader,
                 vllm_discovery=self._vllm_discovery,
                 credential_store=self._credential_store,
                 connection_preferences=self._connection_preferences,
                 endpoint_connections=self._endpoint_connections,
-                chatgpt_oauth=self._chatgpt_oauth,
             )
-            self.app.push_screen(picker, lambda value: self._set_model(role_name, value, picker=picker))
-        else:
-            self.action_change(1)
+            self.app.push_screen(picker, lambda model: self._set_model(role, model))
 
-    def _set_model(self, role_name: str, model: str | None, *, picker: ModelPickerScreen) -> None:
-        previous_route = self._main_route()
-        self._credentials_changed = self._credentials_changed or picker.credentials_changed
-        self._connection_preferences = dict(picker.connection_preferences)
-        self._endpoint_connections = dict(picker.endpoint_connections)
+    def _set_model(self, role: LLMRoleConfig, model: str | None) -> None:
         if model is not None:
-            getattr(self._config, role_name).model = model
-        if self._main_route() != previous_route:
-            self._config.subagent.model = SUBAGENT_AUTO
-            main = self._config.main
-            provider = provider_spec(main.model.partition(":")[0])
-            connection = self._provider_connection(provider.id)
-            if not model_matches_connection(main.model, connection) and (
-                recommendations := provider_recommendations(provider, connection)
-            ):
-                main.model = recommendations[0]
+            role.model = model
         self._refresh()
 
-    def _main_route(self) -> tuple[str, ProviderConnectionSpec | None, ChatGPTPreference | None]:
-        """Identify what serves the main model; a chosen subagent model only holds within one route."""
-        provider = self._config.main.model.partition(":")[0]
-        preference = self._connection_preferences.get(provider)
-        chatgpt = preference if isinstance(preference, ChatGPTPreference) else None
-        return provider, self._provider_connection(provider), chatgpt
-
-    def _provider_connection(self, provider: str) -> ProviderConnectionSpec | None:
-        return resolve_provider_connection(provider_spec(provider), self._endpoint_connections)
-
-    def _connection_label(self, provider: str) -> str:
-        return connection_label(
-            provider_spec(provider), self._provider_connection(provider), self._connection_preferences.get(provider)
+    async def _change_provider(self) -> None:
+        previous_route = self._main_route()
+        result = await connect_model(
+            self.app,
+            self._connection_preferences,
+            self._endpoint_connections,
+            current_model=self._config.main.model,
+            catalog_loader=self._catalog_loader,
+            vllm_discovery=self._vllm_discovery,
+            credential_store=self._credential_store,
+            chatgpt_oauth=self._chatgpt_oauth,
         )
+        if not isinstance(result, ModelConnection):
+            return
+        self._credentials_changed = True
+        self._connection_preferences = result.connection_preferences
+        self._endpoint_connections = result.endpoint_connections
+        self._config.main.model = result.model
+        if self._main_route() != previous_route:
+            self._config.subagent.model = SUBAGENT_AUTO
+        self._provider = self._describe_provider()
+        self._refresh()
+
+    def _main_route(self) -> ConnectionRoute:
+        return connection_route(self._main_provider, self._connection_preferences, self._endpoint_connections)
+
+    def _describe_provider(self) -> tuple[str, str, Style]:
+        """Name the main model's connection, and the account, endpoint, or API key that tells it apart."""
+        provider = provider_spec(self._main_provider)
+        preference = self._connection_preferences.get(provider.id)
+        label = connection_label(
+            provider, resolve_provider_connection(provider, self._endpoint_connections), preference
+        )
+        if isinstance(preference, ChatGPTPreference):
+            try:
+                account = ChatGPTAccountStore(self._credential_store.path).get(preference.credential_id)
+            except InvalidCredentialStoreError:
+                account = None
+            if account is None:
+                return label, "account not found", _MISSING_DETAIL_STYLE
+            return label, account.display_label, _VALUE_DETAIL_STYLE
+        if provider.id == "vllm":
+            return label, self._vllm_discovery.endpoint_label or "", _VALUE_DETAIL_STYLE
+        if not provider.api_key_vars:
+            return label, "", _VALUE_DETAIL_STYLE
+        try:
+            saved = self._credential_store.load()
+        except InvalidCredentialStoreError:
+            saved = {}
+        selected = selected_api_key(provider, preference, saved)
+        if selected is None:
+            return label, "no API key", _MISSING_DETAIL_STYLE
+        return label, f"API key {mask_api_key(selected.key) or '••••'}", _VALUE_DETAIL_STYLE
 
     def action_close(self) -> None:
         if not self.dirty:
@@ -699,62 +682,145 @@ class ConfigScreen(Screen[AppConfig | None]):
             )
 
     def _refresh(self) -> None:
-        values = {
-            "enabled": "on" if self._enabled else "off",
-            "main-model": self._config.main.model,
-            "main-effort": str(self._config.main.effort),
-            "subagent-model": self._config.subagent_model,
-            "subagent-effort": str(self._config.subagent.effort),
-            "requests-per-minute": f"{self._config.requests_per_minute:,} RPM",
-        }
-        labels = {
-            "enabled": "LLM",
-            "main-model": "Model",
-            "main-effort": "Effort",
-            "subagent-model": "Subagent model",
-            "subagent-effort": "Subagent effort",
-            "requests-per-minute": "Max model requests/min",
-        }
         for index, field in enumerate(self._fields):
             widget = self.query_one(f"#field-{field}", Static)
-            cursor = index == self._cursor
-            enabled = self._enabled or field == "enabled"
-            prefix = "❯ " if cursor else "  "
-            text = Text(
-                prefix,
-                style=ACCENT_BOLD if cursor else "",
-                overflow="ellipsis",
-                no_wrap=True,
-            )
-            text.append(f"{labels[field]:<26}", style="bold" if cursor else ("" if enabled else "dim"))
-            if field == "enabled" or field.endswith("-effort") or field == "requests-per-minute":
-                text.append("‹ ", style="dim")
-            value_style = "bold" if cursor else ("" if enabled else "dim")
-            if field.endswith("-model"):
-                provider, _, model_name = values[field].partition(":")
-                model_name = model_name or values[field]
-                auto = field == "subagent-model" and self._config.subagent.model == SUBAGENT_AUTO
-                context = f"{' (auto)' if auto else ''} · {self._connection_label(provider)}"
-                model_width = widget.content_size.width - 28 - cell_len(context)
-                text.append(_fit_model_id(model_name, model_width) if model_width > 0 else model_name, style=value_style)
-                text.append(context, style=_CONNECTION_LABEL_STYLE)
-            else:
-                text.append(values[field], style=value_style)
-            if field == "enabled" or field.endswith("-effort") or field == "requests-per-minute":
-                text.append(" ›", style="dim")
-            widget.update(text)
+            widget.update(self._render_field(field, cursor=index == self._cursor, width=widget.content_size.width))
 
+        hint = Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"))
         field = self._fields[self._cursor]
-        hint = Text()
-        hint.append("Esc", style=KEY_HINT)
-        hint.append(" Back    ", style="dim")
-        if field == "enabled" or field.endswith("-effort") or field == "requests-per-minute":
-            hint.append("←→", style=KEY_HINT)
-            hint.append(" Change", style="dim")
+        if field in _CYCLED_FIELDS:
+            hint.append_text(Text.assemble(("←→", KEY_HINT), (" Change", "dim")))
         elif self._enabled:
-            hint.append("Enter", style=KEY_HINT)
-            hint.append(" Change", style="dim")
+            hint.append_text(Text.assemble(("Enter", KEY_HINT), (" Change", "dim")))
         self.query_one("#config-hint", Static).update(hint)
+
+    def _render_field(self, field: str, *, cursor: bool, width: int) -> Text:
+        enabled = self._enabled or field == "enabled"
+        text = Text("❯ " if cursor else "  ", style=ACCENT_BOLD if cursor else "", overflow="ellipsis", no_wrap=True)
+        text.append(f"{_FIELD_LABELS[field]:<{_LABEL_WIDTH}}", style="bold" if cursor else "" if enabled else "dim")
+        value_style = "bold" if cursor else "" if enabled else "dim"
+        if field.endswith("-model"):
+            auto = field == "subagent-model" and self._config.subagent.model == SUBAGENT_AUTO
+            model = self._config.subagent_model if field == "subagent-model" else self._config.main.model
+            suffix = " (auto)" if auto else ""
+            model_width = width - 2 - _LABEL_WIDTH - cell_len(suffix)
+            name = model.partition(":")[2] or model
+            text.append(_fit_model_id(name, model_width) if model_width > 0 else name, style=value_style)
+            text.append(suffix, style=_VALUE_DETAIL_STYLE)
+            return text
+        if field == "provider":
+            label, detail, detail_style = self._provider
+            text.append(label, style=value_style)
+            if detail:
+                text.append(" · ", style=_VALUE_DETAIL_STYLE)
+                detail_width = width - 2 - _LABEL_WIDTH - cell_len(label) - 3
+                text.append(_fit_middle(detail, detail_width), style=detail_style)
+            return text
+        values = {
+            "enabled": "on" if self._enabled else "off",
+            "main-effort": str(self._config.main.effort),
+            "subagent-effort": str(self._config.subagent.effort),
+            "request-limit": f"{self._config.requests_per_minute:,}/min",
+        }
+        if field in _CYCLED_FIELDS:
+            text.append("‹ ", style="dim")
+            text.append(values[field], style=value_style)
+            text.append(" ›", style="dim")
+        else:
+            text.append(values[field], style=value_style)
+        return text
+
+
+@dataclass(frozen=True)
+class ModelConnection:
+    """A main model and the connection settings that serve it."""
+
+    model: str
+    connection_preferences: dict[str, ConnectionPreference]
+    endpoint_connections: dict[str, EndpointConnection]
+
+
+async def connect_model(
+    app: App[Any],
+    connection_preferences: Mapping[str, ConnectionPreference],
+    endpoint_connections: Mapping[str, EndpointConnection],
+    *,
+    current_model: str = "",
+    offer_no_model: bool = False,
+    catalog_loader: Callable[[], Awaitable[tuple[str, ...]]] | None = None,
+    vllm_discovery: VLLMModelDiscovery | None = None,
+    credential_store: APIKeyStore | None = None,
+    chatgpt_oauth: ChatGPTOAuth | None = None,
+    chatgpt_discovery: ChatGPTModelDiscovery | None = None,
+) -> ModelConnection | Literal["no-model"] | None:
+    """Choose a provider, connect it, and choose its main model; must run in a worker.
+
+    The model picker opens, on the recommended model, whenever a model must be
+    chosen. Reconnecting the route that serves ``current_model``, such as
+    replacing its API key, keeps that model unless the connection no longer
+    offers it, and a connection offering a single model uses it. Backing out of
+    a connection or the model picker returns to the provider picker.
+
+    Returns:
+        The chosen model and its connection settings, ``NO_MODEL`` when the user
+        chooses to explore data without a model, or None when the user backs out.
+    """
+    credential_store = credential_store or APIKeyStore()
+    vllm_discovery = vllm_discovery or VLLMModelDiscovery()
+    chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
+    chatgpt_discovery = chatgpt_discovery or ChatGPTModelDiscovery(ChatGPTAccountStore(credential_store.path))
+    current_provider = current_model.partition(":")[0]
+    current_route = (
+        connection_route(current_provider, connection_preferences, endpoint_connections) if current_model else None
+    )
+    while True:
+        provider = await app.push_screen_wait(ProviderPickerScreen(current_provider, offer_no_model=offer_no_model))
+        if not isinstance(provider, ProviderSpec):
+            return provider
+        connected = await connect_provider(
+            app,
+            provider,
+            connection_preferences,
+            endpoint_connections,
+            credential_store=credential_store,
+            vllm_discovery=vllm_discovery,
+            chatgpt_oauth=chatgpt_oauth,
+        )
+        if connected is None:
+            continue
+        preferences, endpoints = connected.connection_preferences, connected.endpoint_connections
+        reconnected = connection_route(provider.id, preferences, endpoints) == current_route
+        offered = await _offered_models(provider, connected, chatgpt_discovery) if reconnected else connected.models
+        if reconnected and (offered is None or current_model in offered):
+            return ModelConnection(current_model, preferences, endpoints)
+        if offered is not None and len(offered) == 1:
+            return ModelConnection(offered[0], preferences, endpoints)
+        picker = ModelPickerScreen(
+            "main",
+            "",
+            provider=provider.id,
+            catalog_loader=catalog_loader,
+            vllm_discovery=vllm_discovery,
+            credential_store=credential_store,
+            connection_preferences=preferences,
+            endpoint_connections=endpoints,
+            chatgpt_discovery=chatgpt_discovery,
+        )
+        if (model := await app.push_screen_wait(picker)) is not None:
+            return ModelConnection(model, preferences, endpoints)
+
+
+async def _offered_models(
+    provider: ProviderSpec, connected: ProviderConnection, chatgpt_discovery: ChatGPTModelDiscovery
+) -> tuple[str, ...] | None:
+    """Return the models a connection reports offering, or None when it does not report them."""
+    if connected.models is not None:
+        return connected.models
+    preference = connected.connection_preferences.get(provider.id)
+    if isinstance(preference, ChatGPTPreference):
+        result = await chatgpt_discovery.discover(preference.credential_id)
+        return result.models if result.error is None else None
+    return None
 
 
 async def connect_first_model(
@@ -768,62 +834,33 @@ async def connect_first_model(
 ) -> AppConfig | None:
     """Guide connecting a first model provider; must run in a worker.
 
-    Connections start with the provider's recommended model. When the
-    connection's own model list decides what is offered, as for vLLM and
-    ChatGPT, a single served model is used directly; otherwise the model picker
-    opens. The subagent model is automatic.
+    The subagent model is automatic.
 
     Returns:
         The connected configuration, the model switched off when the user
         chooses to explore data without one, or None when the user skips.
     """
-    credential_store = credential_store or APIKeyStore()
-    vllm_discovery = vllm_discovery or VLLMModelDiscovery()
-    chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
-    preferences = dict(current.connection_preferences)
-    endpoints = dict(current.endpoint_connections)
-    while True:
-        provider = await app.push_screen_wait(ProviderPickerScreen("", offer_no_model=True))
-        if provider is None:
-            return None
-        if provider == NO_MODEL:
-            return AppConfig(llm_enabled=False, connection_preferences=preferences, endpoint_connections=endpoints)
-        connected = await connect_provider(
-            app,
-            provider,
-            preferences,
-            endpoints,
-            credential_store=credential_store,
-            vllm_discovery=vllm_discovery,
-            chatgpt_oauth=chatgpt_oauth,
-        )
-        if connected is None:
-            continue
-        preferences, endpoints = connected.connection_preferences, connected.endpoint_connections
-        config = _starting_config(provider, connected)
-        if config is None:
-            picker = ModelPickerScreen(
-                "main",
-                "",
-                provider=provider.id,
-                catalog_loader=catalog_loader,
-                vllm_discovery=vllm_discovery,
-                credential_store=credential_store,
-                connection_preferences=preferences,
-                endpoint_connections=endpoints,
-                chatgpt_oauth=chatgpt_oauth,
-            )
-            model = await app.push_screen_wait(picker)
-            preferences, endpoints = picker.connection_preferences, picker.endpoint_connections
-            if model is None:
-                continue
-            config = LLMConfig(main=LLMRoleConfig(model=model))
-        return AppConfig(llm=config, connection_preferences=preferences, endpoint_connections=endpoints)
-
-
-def _starting_config(provider: ProviderSpec, connected: ProviderConnection) -> LLMConfig | None:
-    if connected.models is not None and len(connected.models) == 1:
-        return LLMConfig(main=LLMRoleConfig(model=connected.models[0]))
-    if connection_lists_models(provider.id, connected.connection_preferences):
+    result = await connect_model(
+        app,
+        current.connection_preferences,
+        current.endpoint_connections,
+        offer_no_model=True,
+        catalog_loader=catalog_loader,
+        vllm_discovery=vllm_discovery,
+        credential_store=credential_store,
+        chatgpt_oauth=chatgpt_oauth,
+    )
+    if result is None:
         return None
-    return default_llm_config(provider, resolve_provider_connection(provider, connected.endpoint_connections))
+    if result == NO_MODEL:
+        return AppConfig(
+            llm_enabled=False,
+            connection_preferences=current.connection_preferences,
+            endpoint_connections=current.endpoint_connections,
+        )
+    assert isinstance(result, ModelConnection)
+    return AppConfig(
+        llm=LLMConfig(main=LLMRoleConfig(model=result.model)),
+        connection_preferences=result.connection_preferences,
+        endpoint_connections=result.endpoint_connections,
+    )

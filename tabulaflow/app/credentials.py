@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -235,16 +236,43 @@ class SavedChatGPTAccount(OpenAICodexCredentialSource):
 _UNAUTHENTICATED_VLLM_KEY = "api-key-not-set"
 
 
+@dataclass(frozen=True)
+class SelectedAPIKey:
+    """The API key a provider connection uses and where it comes from."""
+
+    variable: str
+    key: str
+    source: Literal["environment", "saved"]
+
+
+def selected_api_key(
+    provider: ProviderSpec,
+    preference: ConnectionPreference | None,
+    saved: Mapping[str, str],
+) -> SelectedAPIKey | None:
+    """Return the API key a provider connection uses, or None without one.
+
+    A selected saved key applies first; otherwise the environment applies, then,
+    unless the environment was selected, any saved key.
+    """
+    if isinstance(preference, APIKeyPreference) and preference.source == "saved":
+        key = saved.get(preference.variable)
+        return SelectedAPIKey(preference.variable, key, "saved") if key else None
+    for name in provider.api_key_vars:
+        if key := os.getenv(name, "").strip():
+            return SelectedAPIKey(name, key, "environment")
+    if isinstance(preference, APIKeyPreference):
+        return None
+    return next((SelectedAPIKey(name, saved[name], "saved") for name in provider.api_key_vars if saved.get(name)), None)
+
+
 def _saved_api_key(
     provider: ProviderSpec,
     preference: ConnectionPreference | None,
     saved: Mapping[str, str],
 ) -> str | None:
-    if isinstance(preference, APIKeyPreference):
-        return saved.get(preference.variable) if preference.source == "saved" else None
-    if any(os.getenv(name, "").strip() for name in provider.api_key_vars):
-        return None
-    return next((saved[name] for name in provider.api_key_vars if name in saved), None)
+    selected = selected_api_key(provider, preference, saved)
+    return selected.key if selected is not None and selected.source == "saved" else None
 
 
 def activate_connections(

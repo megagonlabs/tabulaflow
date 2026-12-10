@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import cast
 from pathlib import Path
 
 import pytest
@@ -15,19 +16,33 @@ from textual.widgets import Input, Static
 from tabulaflow.app.config import (
     SUBAGENT_AUTO,
     APIKeyPreference,
+    ChatGPTPreference,
+    ConnectionPreference,
     EndpointConnection,
     LLMConfig,
     LLMRoleConfig,
     SubagentConfig,
     AppConfig,
 )
-from tabulaflow.app.credentials import APIKeyStore
-from tabulaflow.app.model_catalog import VLLMDiscoveryResult, VLLMModelDiscovery
+from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccount, ChatGPTAccountStore
+from tabulaflow.app.model_catalog import (
+    ChatGPTDiscoveryResult,
+    ChatGPTModelDiscovery,
+    VLLMDiscoveryResult,
+    VLLMModelDiscovery,
+)
 from tabulaflow.app.providers import PROVIDER_SPECS, provider_spec
-from tabulaflow.app.tui.screens.config import ConfigScreen, ModelPickerScreen, connect_first_model
+from tabulaflow.app.tui.screens.config import (
+    ConfigScreen,
+    ModelConnection,
+    ModelPickerScreen,
+    connect_first_model,
+    connect_model,
+)
 from tabulaflow.app.tui.screens.providers import (
     APIKeySelection,
     APIKeyScreen,
+    ProviderConnection,
     ProviderConnectionScreen,
     ProviderPickerScreen,
     VLLMConnectionScreen,
@@ -102,40 +117,189 @@ def _text(screen: Widget, selector: str) -> str:
 
 
 def _option_text(screen: ModelPickerScreen) -> str:
-    provider_action = str(screen.query_one("#model-picker-action", Static).render())
     options = str(screen.query_one("#model-options", Static).render()).rstrip("\n")
-    return f"{provider_action}\n{options}"
+    auto = screen.query_one("#model-picker-auto", Static)
+    return f"{auto.render()}\n{options}" if auto.display else options
 
 
 def _active_screen(app: App[None]) -> Screen[object]:
     return app.screen
 
 
-async def test_config_screen_shows_role_fields_and_exact_identifiers() -> None:
-    screen = ConfigScreen(AppConfig(llm=_CONFIG))
+async def test_config_screen_shows_role_fields_and_exact_identifiers(tmp_path: Path) -> None:
+    screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=APIKeyStore(tmp_path / "credentials.json"))
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
-        assert "‹ on ›" in _text(screen, "#field-enabled")
-        assert _text(screen, "#field-main-model").endswith(" gpt-5.6-sol · OpenAI")
-        assert _text(screen, "#field-subagent-model").endswith(" gpt-5.4-mini · OpenAI")
-        assert "medium" in _text(screen, "#field-main-effort")
-        assert "Subagent model" in _text(screen, "#field-subagent-model")
-        assert "Effort" in _text(screen, "#field-main-effort")
-        assert "Subagent effort" in _text(screen, "#field-subagent-effort")
-        assert "Max model requests/min" in _text(screen, "#field-requests-per-minute")
-        assert "300 RPM" in _text(screen, "#field-requests-per-minute")
-        assert "requests/min    ‹" in _text(screen, "#field-requests-per-minute")
+        assert _text(screen, "#field-enabled") == f"❯ {'LLM':<17}‹ on ›"
+        assert _text(screen, "#field-provider") == f"  {'Provider':<17}OpenAI · no API key"
+        assert _text(screen, "#field-main-model") == f"  {'Model':<17}gpt-5.6-sol"
+        assert _text(screen, "#field-main-effort") == f"  {'Effort':<17}‹ medium ›"
+        assert _text(screen, "#field-subagent-model") == f"  {'Subagent model':<17}gpt-5.4-mini"
+        assert _text(screen, "#field-subagent-effort") == f"  {'Subagent effort':<17}‹ low ›"
+        assert _text(screen, "#field-request-limit") == f"  {'Request limit':<17}‹ 300/min ›"
         assert not list(screen.query("#config-credentials"))
         rendered = {str(widget.render()) for widget in screen.query(Static)}
         assert "MAIN AGENT" not in rendered
         assert "SUBAGENT" not in rendered
 
 
+async def test_chatgpt_provider_row_names_the_account(tmp_path: Path) -> None:
+    store = APIKeyStore(tmp_path / "credentials.json")
+    account = ChatGPTAccountStore(store.path).save(
+        ChatGPTAccount(account_id="account-1", email="user@example.com", access_token="a", refresh_token="r")
+    )
+    preferences: dict[str, ConnectionPreference] = {
+        "openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)
+    }
+    screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
+    async with _App(screen).run_test() as pilot:
+        await pilot.pause()
+        assert _text(screen, "#field-provider") == f"  {'Provider':<17}ChatGPT account · user@example.com"
+
+
+@pytest.mark.parametrize(
+    ("environment_key", "saved_key", "preference", "detail"),
+    [
+        ("sk-environment-1234", None, None, "API key sk-***1234"),
+        (
+            "sk-environment-1234",
+            "sk-saved-key-5678",
+            APIKeyPreference(source="saved", variable="OPENAI_API_KEY"),
+            "API key sk-***5678",
+        ),
+        (None, "sk-saved-key-5678", None, "API key sk-***5678"),
+        (None, None, None, "no API key"),
+    ],
+    ids=["environment", "selected-saved", "saved-fallback", "missing"],
+)
+async def test_provider_row_names_the_api_key_in_use(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    environment_key: str | None,
+    saved_key: str | None,
+    preference: APIKeyPreference | None,
+    detail: str,
+) -> None:
+    if environment_key is not None:
+        monkeypatch.setenv("OPENAI_API_KEY", environment_key)
+    store = APIKeyStore(tmp_path / "credentials.json")
+    if saved_key is not None:
+        store.save("OPENAI_API_KEY", saved_key)
+    preferences: dict[str, ConnectionPreference] = {"openai": preference} if preference is not None else {}
+    screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
+    async with _App(screen).run_test() as pilot:
+        await pilot.pause()
+        row = screen.query_one("#field-provider", Static).render()
+        assert isinstance(row, Content)
+        assert str(row) == f"  {'Provider':<17}OpenAI · {detail}"
+        detail_style = row.get_style_at_offset(len(str(row)) - 1)
+        assert bool(detail_style.dim) is (detail != "no API key")
+
+
+async def test_provider_row_shortens_a_long_detail_in_the_middle(tmp_path: Path) -> None:
+    store = APIKeyStore(tmp_path / "credentials.json")
+    email = "firstname.lastname.with.a.long.team.name@example-company.com"
+    account = ChatGPTAccountStore(store.path).save(
+        ChatGPTAccount(account_id="account-1", email=email, access_token="a", refresh_token="r")
+    )
+    preferences: dict[str, ConnectionPreference] = {
+        "openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)
+    }
+    screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
+    async with _App(screen).run_test(size=(70, 20)) as pilot:
+        await pilot.pause()
+        row = _text(screen, "#field-provider")
+        assert row.startswith(f"  {'Provider':<17}ChatGPT account · firstname")
+        assert row.endswith("company.com")
+        assert "…" in row and email not in row
+        assert len(row) <= screen.query_one("#field-provider", Static).content_size.width
+
+
+class _ChatGPTDiscovery(ChatGPTModelDiscovery):
+    def __init__(self, models: tuple[str, ...]) -> None:
+        self._models = models
+
+    async def saved(self, account_id: str) -> tuple[str, ...] | None:
+        return self._models
+
+    async def discover(self, account_id: str) -> ChatGPTDiscoveryResult:
+        return ChatGPTDiscoveryResult(self._models)
+
+
+@pytest.mark.parametrize(
+    ("offered", "expected"),
+    [
+        (("openai:gpt-6-luna", "openai:gpt-6.2-sol"), "openai:gpt-6.2-sol"),
+        (("openai:gpt-6-luna", "openai:gpt-5.6-luna"), "openai:gpt-6-luna"),
+    ],
+    ids=["still-offered", "no-longer-offered"],
+)
+async def test_reconnecting_keeps_the_model_only_while_the_connection_offers_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offered: tuple[str, ...], expected: str
+) -> None:
+    preferences: dict[str, ConnectionPreference] = {
+        "openai": ChatGPTPreference(source="chatgpt", credential_id="account-1")
+    }
+    picker_opened = asyncio.Event()
+    done = asyncio.Event()
+    results: list[object] = []
+
+    async def reconnect(
+        _app: object,
+        _provider: object,
+        prefs: dict[str, ConnectionPreference],
+        endpoints: dict[str, EndpointConnection],
+        **_kwargs: object,
+    ) -> object:
+        return ProviderConnection(dict(prefs), dict(endpoints))
+
+    original_on_mount = ModelPickerScreen.on_mount
+
+    def on_mount(picker: ModelPickerScreen) -> None:
+        original_on_mount(picker)
+        picker_opened.set()
+
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_provider", reconnect)
+    monkeypatch.setattr(ModelPickerScreen, "on_mount", on_mount)
+
+    class ConnectApp(App[None]):
+        def on_mount(self) -> None:
+            self.run_worker(self._connect())
+
+        async def _connect(self) -> None:
+            results.append(
+                await connect_model(
+                    self,
+                    preferences,
+                    {},
+                    current_model="openai:gpt-6.2-sol",
+                    credential_store=APIKeyStore(tmp_path / "credentials.json"),
+                    chatgpt_discovery=_ChatGPTDiscovery(offered),
+                )
+            )
+            done.set()
+
+    app = ConnectApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
+        await pilot.press("enter")
+        if expected != "openai:gpt-6.2-sol":
+            await asyncio.wait_for(picker_opened.wait(), timeout=2)
+            await pilot.pause()
+            assert _option_text(cast(ModelPickerScreen, app.screen)).splitlines()[0] == "❯   gpt-6-luna"
+            await pilot.press("enter")
+        await asyncio.wait_for(done.wait(), timeout=2)
+
+    assert not picker_opened.is_set() or expected != "openai:gpt-6.2-sol"
+    assert results == [ModelConnection(expected, preferences, {})]
+
+
 async def test_request_rate_cycles_through_presets() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "down", "down", "down", "down", "right", "escape")
+        await pilot.press(*["down"] * 6, "right", "escape")
         await pilot.pause()
 
     result = app.results[0]
@@ -173,7 +337,7 @@ async def test_fields_are_edited_and_applied_atomically() -> None:
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.pause()
-        await pilot.press("down", "enter")
+        await pilot.press("down", "down", "enter")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
@@ -242,7 +406,7 @@ async def test_reasoning_changes_inline_with_left_and_right() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "down", "right")
+        await pilot.press("down", "down", "down", "right")
         await pilot.pause()
         assert "high" in _text(screen, "#field-main-effort")
         assert app.screen is screen
@@ -260,7 +424,7 @@ async def test_non_model_options_rotate() -> None:
         await pilot.press("left")
         assert "‹ on ›" in _text(screen, "#field-enabled")
 
-        await pilot.press("down", "down", "right", "right", "right")
+        await pilot.press("down", "down", "down", "right", "right", "right")
         assert "minimal" in _text(screen, "#field-main-effort")
         await pilot.press("left")
         assert "xhigh" in _text(screen, "#field-main-effort")
@@ -270,7 +434,7 @@ async def test_model_picker_filters_without_search_input() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter", *"astra")
+        await pilot.press("down", "down", "enter", *"astra")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
@@ -284,7 +448,7 @@ async def test_model_picker_filters_without_search_input() -> None:
         assert "gpt-6-astra" in options
         assert "openai:" not in options
         assert "anthropic:" not in options
-        assert "Change provider" in options
+        assert "Change provider" not in options
         await pilot.press(*(["backspace"] * len("astra")))
         assert _text(picker, "#model-picker-filter") == "Type to filter"
 
@@ -381,7 +545,7 @@ async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter")
+        await pilot.press("down", "down", "enter")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
@@ -397,21 +561,10 @@ async def test_model_picker_title_shows_provider_and_filter_guidance_has_its_own
         assert isinstance(filter_line, Content)
         assert str(filter_line) == "Type to filter"
         assert filter_line.get_style_at_offset(0) == Style.parse("dim")
-        assert picker.query_one("#model-picker-action", Static).styles.margin.bottom == 0
-        provider_action = picker.query_one("#model-picker-action", Static).render()
-        assert isinstance(provider_action, Content)
-        assert str(provider_action) == "    Change provider"
-        assert provider_action.get_style_at_offset(-1) == Style()
+        assert not picker.query_one("#model-picker-auto", Static).display
         hint = str(picker.query_one("#model-picker-hint", Static).render())
         assert "Navigate" not in hint
         assert "Type" not in hint
-
-        await pilot.press("up")
-        provider_action = picker.query_one("#model-picker-action", Static).render()
-        assert isinstance(provider_action, Content)
-        assert str(provider_action) == "❯   Change provider"
-        assert provider_action.get_style_at_offset(0) == Style.parse(ACCENT_BOLD)
-        assert provider_action.get_style_at_offset(4) == Style.parse("bold")
 
         await pilot.press("escape", "down", "down", "enter")
         await pilot.pause()
@@ -422,14 +575,11 @@ async def test_filter_offers_a_custom_model_for_the_current_provider() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter", *"gpt-9-preview")
+        await pilot.press("down", "down", "enter", *"gpt-9-preview")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        assert _option_text(picker).splitlines() == [
-            "    Change provider",
-            "❯   Use gpt-9-preview  (custom)",
-        ]
+        assert _option_text(picker).splitlines() == ["❯   Use gpt-9-preview  (custom)"]
         assert _text(picker, "#model-picker-filter") == "Filter: gpt-9-preview"
 
         await pilot.press("enter")
@@ -511,7 +661,7 @@ async def test_model_picker_lists_documented_kimi_subscription_models(base_url: 
         assert "kimi-for-coding  (recommended)" not in options
         assert "moonshotai:" not in options
         assert _text(picker, "#model-picker-title") == f"Choose main model · Kimi subscription ({region})"
-        assert "Change provider or connection" in options
+        assert "Change provider" not in options
 
 
 @pytest.mark.parametrize("saved_connection", [False, True])
@@ -555,29 +705,46 @@ async def test_moonshot_api_connection_uses_metered_model_catalog(
         assert "Use future-model  (custom)" in _option_text(picker)
 
 
-async def test_changing_kimi_connection_resets_the_subagent_to_auto() -> None:
+_SUBSCRIPTION = EndpointConnection(base_url="https://api.kimi.com/coding/v1", source="saved")
+_METERED = EndpointConnection(base_url="https://api.moonshot.cn/v1", source="saved")
+
+
+@pytest.mark.parametrize(
+    ("connected", "expected_subagent"),
+    [
+        (ModelConnection("moonshotai:kimi-k3.1-pro", {}, {"moonshotai": _METERED}), SUBAGENT_AUTO),
+        (ModelConnection("moonshotai:k3.1-pro", {}, {"moonshotai": _SUBSCRIPTION}), "moonshotai:kimi-for-coding"),
+    ],
+    ids=["new-connection", "same-connection"],
+)
+async def test_provider_row_applies_the_connected_model_and_resets_the_subagent_on_a_new_connection(
+    monkeypatch: pytest.MonkeyPatch, connected: ModelConnection, expected_subagent: str
+) -> None:
     config = LLMConfig(
         main=LLMRoleConfig(model="moonshotai:k3.1-pro", effort="high"),
         subagent=SubagentConfig(model="moonshotai:kimi-for-coding", effort="medium"),
     )
-    subscription = EndpointConnection(base_url="https://api.kimi.com/coding/v1", source="saved")
-    metered = EndpointConnection(base_url="https://api.moonshot.cn/v1", source="saved")
-    screen = ConfigScreen(
-        AppConfig(llm=config, endpoint_connections={"moonshotai": subscription})
-    )
-    picker = ModelPickerScreen(
-        "main",
-        config.main.model,
-        endpoint_connections={"moonshotai": metered},
-    )
+    screen = ConfigScreen(AppConfig(llm=config, endpoint_connections={"moonshotai": _SUBSCRIPTION}))
+    calls: list[str] = []
 
-    async with _App(screen).run_test():
-        screen._set_model("main", "moonshotai:kimi-k3.1-pro", picker=picker)
+    async def connect(_app: object, _preferences: object, _endpoints: object, **kwargs: object) -> ModelConnection:
+        calls.append(cast(str, kwargs["current_model"]))
+        return connected
 
-        assert screen._config.main.model == "moonshotai:kimi-k3.1-pro"
-        assert screen._config.subagent.model == SUBAGENT_AUTO
-        assert screen._config.subagent_model == "moonshotai:kimi-k3.1-pro"
-        assert screen._endpoint_connections == {"moonshotai": metered}
+    monkeypatch.setattr("tabulaflow.app.tui.screens.config.connect_model", connect)
+    app = _App(screen)
+    async with app.run_test() as pilot:
+        assert "Kimi subscription (Mainland China)" in _text(screen, "#field-provider")
+        await pilot.press("down", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert calls == ["moonshotai:k3.1-pro"]
+        assert screen._config.main.model == connected.model
+        assert screen._config.main.effort == "high"
+        assert screen._config.subagent.model == expected_subagent
+        assert screen._endpoint_connections == connected.endpoint_connections
+        assert screen.dirty
 
 
 async def test_model_picker_marks_a_model_the_vllm_server_no_longer_serves() -> None:
@@ -624,18 +791,18 @@ async def test_model_matches_are_listed_before_the_custom_model() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter", *"gpt-5.6")
+        await pilot.press("down", "down", "enter", *"gpt-5.6")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         options = _option_text(picker).splitlines()
-        assert options[1] == "❯ ● gpt-5.6-sol  (recommended)"
+        assert options[0] == "❯ ● gpt-5.6-sol  (recommended)"
         assert options[-1] == "    Use gpt-5.6  (custom)"
 
         await pilot.press(*["down"] * len(picker._visible), "enter")
         await pilot.pause()
         assert app.screen is screen
-        assert _text(screen, "#field-main-model").endswith(" gpt-5.6 · OpenAI")
+        assert _text(screen, "#field-main-model").endswith(" gpt-5.6")
 
 
 async def test_provider_listed_models_offer_no_custom_model() -> None:
@@ -664,12 +831,12 @@ async def test_subagent_picker_offers_auto_instead_of_recommendations() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter")
+        await pilot.press("down", "down", "enter")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         assert "gpt-5.6-sol  (recommended)" in _option_text(picker)
-        assert _text(picker, "#model-picker-action") == "    Change provider"
+        assert not picker.query_one("#model-picker-auto", Static).display
 
         await pilot.press("escape")
         await pilot.press("down", "down", "enter")
@@ -677,7 +844,7 @@ async def test_subagent_picker_offers_auto_instead_of_recommendations() -> None:
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         assert _text(picker, "#model-picker-title") == "Choose subagent model · OpenAI"
-        assert _text(picker, "#model-picker-action") == "    Auto (gpt-5.6-luna)"
+        assert _text(picker, "#model-picker-auto") == "    Auto (gpt-5.6-luna)"
         assert "(recommended)" not in _option_text(picker)
         assert "❯ ● gpt-5.4-mini" in _option_text(picker)
 
@@ -685,20 +852,20 @@ async def test_subagent_picker_offers_auto_instead_of_recommendations() -> None:
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen
-        assert _text(screen, "#field-subagent-model").endswith(" gpt-5.6-luna (auto) · OpenAI")
+        assert _text(screen, "#field-subagent-model") == f"❯ {'Subagent model':<17}gpt-5.6-luna (auto)"
 
         await pilot.press("enter")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
-        assert _text(picker, "#model-picker-action") == "❯ ● Auto (gpt-5.6-luna)"
+        assert _text(picker, "#model-picker-auto") == "❯ ● Auto (gpt-5.6-luna)"
 
 
 async def test_model_list_resizes_with_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test(size=(80, 18)) as pilot:
-        await pilot.press("down", "enter")
+        await pilot.press("down", "down", "enter")
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
@@ -734,7 +901,7 @@ async def test_long_configured_model_fits_the_config_field_and_expands_on_resize
         model_name = model.partition(":")[2]
         assert model_name not in compact
         assert "…" in compact
-        assert compact.endswith("-30b-a3b · Fireworks AI")
+        assert compact.endswith("-30b-a3b")
         assert len(compact.splitlines()) == 1
         resize_rendered = asyncio.Event()
         original_refresh = screen._refresh
@@ -749,7 +916,7 @@ async def test_long_configured_model_fits_the_config_field_and_expands_on_resize
         await pilot.resize_terminal(120, 18)
         await asyncio.wait_for(resize_rendered.wait(), timeout=2)
 
-        assert _text(screen, "#field-main-model").endswith(f" {model_name} · Fireworks AI")
+        assert _text(screen, "#field-main-model").endswith(f" {model_name}")
 
 
 async def test_provider_picker_lists_only_provider_names() -> None:
@@ -830,7 +997,7 @@ async def test_kimi_connection_and_key_are_separate_steps(
     app = _App(screen)
 
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter", "up", "enter")
+        await pilot.press("down", "enter")
         await pilot.pause()
         assert isinstance(app.screen, ProviderPickerScreen)
 
@@ -855,10 +1022,19 @@ async def test_kimi_connection_and_key_are_separate_steps(
         assert "❯   Kimi subscription (Global)" in _text(connections, "#connection-picker-options")
 
         await pilot.press("down", "enter", "enter")
+        await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ModelPickerScreen)
         assert _text(picker, "#model-picker-title") == "Choose main model · Kimi subscription (Mainland China)"
-        assert picker.endpoint_connections["moonshotai"].base_url == "https://api.kimi.com/coding/v1"
+        assert _option_text(picker).splitlines()[0] == "❯   k3.1-pro  (recommended)"
+
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.screen is screen
+        assert screen._config.main.model == "moonshotai:k3.1-pro"
+        assert screen._endpoint_connections["moonshotai"].base_url == "https://api.kimi.com/coding/v1"
+        assert "Kimi subscription (Mainland China) · " in _text(screen, "#field-provider")
 
 
 @pytest.mark.parametrize("saved", [False, True])
@@ -877,11 +1053,7 @@ async def test_kimi_key_replacement_preselects_configured_connection(
     app = _App(screen)
 
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter")
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        assert _text(picker, "#model-picker-action") == "    Change provider or connection"
-        await pilot.press("up", "enter", "enter")
+        await pilot.press("down", "enter", "enter")
         connections = app.screen
         assert isinstance(connections, ProviderConnectionScreen)
         assert "❯ ● Kimi subscription (Global)" in _text(connections, "#connection-picker-options")
@@ -897,8 +1069,8 @@ async def test_kimi_key_replacement_preselects_configured_connection(
         assert isinstance(auth, APIKeyScreen)
         assert _text(auth, "#api-key-title").endswith("Kimi subscription (Global)")
         await pilot.press(*"sk-test-replacement", "enter")
-        assert app.screen is picker
-        await pilot.press("escape")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
         assert app.screen is screen
         await pilot.press("escape")
 
@@ -1043,11 +1215,6 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
         await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        assert picker._cursor > 0
-        await pilot.press("up", "enter")
-        await pilot.pause()
         assert isinstance(app.screen, ProviderPickerScreen)
 
         await pilot.press(*"anthropic", "enter")
@@ -1079,16 +1246,17 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
         assert not key_input.has_focus
         await pilot.press("enter")
         await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _option_text(picker).splitlines()[0] == "❯   claude-opus-5-5  (recommended)"
+        assert "claude-sonnet-5" in _option_text(picker)
 
-        assert _active_screen(app) == picker
-        options = _option_text(picker)
-        assert "claude-sonnet-5" in options
-        assert "anthropic:" not in options
-        assert "openai:" not in options
-        assert picker._cursor == 1
         await pilot.press("enter")
+        await app.workers.wait_for_complete()
         await pilot.pause()
         assert _active_screen(app) == screen
+        assert _text(screen, "#field-provider").endswith("Anthropic · API key sk-***test")
+        assert _text(screen, "#field-main-model").endswith("claude-opus-5-5")
         await pilot.press("escape")
         await pilot.pause()
 
@@ -1107,12 +1275,7 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
     screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=store)
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter")
-        await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        picker._cursor = 0
-        await pilot.press("enter", "enter")
+        await pilot.press("down", "enter", "enter")
         await pilot.pause()
 
         auth = app.screen
@@ -1135,40 +1298,9 @@ async def test_pasted_key_is_masked_saved_and_applied_with_unchanged_model(
         await pilot.press("enter")
         await pilot.pause()
 
+        await app.workers.wait_for_complete()
+        await pilot.pause()
         assert store.get("OPENAI_API_KEY") == "sk-pasted-secret"
-        assert _active_screen(app) == picker
-        await pilot.press("enter")
-        await pilot.pause()
-        assert screen.dirty
-        await pilot.press("escape")
-        await pilot.pause()
-
-    result = app.results[0]
-    assert result is not None and result.llm_config == _CONFIG
-    assert result.connection_preferences == {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
-
-
-async def test_cancelling_model_picker_after_key_change_still_applies_credentials(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-original-secret")
-    store = APIKeyStore(tmp_path / "credentials.json")
-    screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=store)
-    app = _App(screen)
-    async with app.run_test() as pilot:
-        await pilot.press("down", "enter")
-        await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        picker._cursor = 0
-        await pilot.press("enter", "enter", "down", "down", *"sk-replacement-secret", "enter")
-        await pilot.pause()
-
-        assert store.get("OPENAI_API_KEY") == "sk-replacement-secret"
-        assert _active_screen(app) == picker
-        await pilot.press("escape")
-        await pilot.pause()
         assert _active_screen(app) == screen
         assert screen.dirty
         await pilot.press("escape")
@@ -1177,6 +1309,34 @@ async def test_cancelling_model_picker_after_key_change_still_applies_credential
     result = app.results[0]
     assert result is not None and result.llm_config == _CONFIG
     assert result.connection_preferences == {"openai": APIKeyPreference(source="saved", variable="OPENAI_API_KEY")}
+
+
+async def test_backing_out_of_a_new_providers_model_picker_keeps_the_configuration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-groq-test")
+    screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=APIKeyStore(tmp_path / "credentials.json"))
+    app = _App(screen)
+    async with app.run_test() as pilot:
+        await pilot.press("down", "enter", *"groq", "enter", "enter")
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _text(picker, "#model-picker-title") == "Choose main model · Groq"
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ProviderPickerScreen)
+        await pilot.press("escape")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert cast(object, app.screen) is screen
+        assert not screen.dirty
+        await pilot.press("escape")
+        await pilot.pause()
+
+    assert app.results == [None]
 
 
 async def test_saved_key_can_be_selected_explicitly(
@@ -1191,11 +1351,6 @@ async def test_saved_key_can_be_selected_explicitly(
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
         await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        picker._cursor = 0
-        await pilot.press("enter")
-        await pilot.pause()
         await pilot.press(*"anthropic", "enter")
         await pilot.pause()
 
@@ -1206,8 +1361,13 @@ async def test_saved_key_can_be_selected_explicitly(
         assert "sk-saved-secret" not in options
         await pilot.press("enter")
         await pilot.pause()
-        assert _active_screen(app) == picker
-        assert picker.connection_preferences == {
+        assert isinstance(app.screen, ModelPickerScreen)
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert _active_screen(app) == screen
+        assert screen._config.main.model == "anthropic:claude-opus-5-5"
+        assert screen._connection_preferences == {
             "anthropic": APIKeyPreference(source="saved", variable="ANTHROPIC_API_KEY")
         }
 
@@ -1226,16 +1386,12 @@ async def test_environment_selection_restores_automatic_precedence(
     )
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press("down", "enter")
+        await pilot.press("down", "enter", "enter", "up", "enter")
+        await app.workers.wait_for_complete()
         await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        picker._cursor = 0
-        await pilot.press("enter", "enter", "up", "enter")
-        await pilot.pause()
-        assert _active_screen(app) == picker
-        assert picker.connection_preferences == {}
-        await pilot.press("escape", "escape")
+        assert _active_screen(app) == screen
+        assert screen._connection_preferences == {}
+        await pilot.press("escape")
         await pilot.pause()
 
     result = app.results[0]
@@ -1251,27 +1407,23 @@ async def test_cancelling_provider_or_key_selection_preserves_configuration(tmp_
     async with app.run_test() as pilot:
         await pilot.press("down", "enter")
         await pilot.pause()
-        picker = app.screen
-        assert isinstance(picker, ModelPickerScreen)
-        picker._cursor = 0
-        await pilot.press("enter")
+        assert isinstance(app.screen, ProviderPickerScreen)
+        await pilot.press("escape")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert _active_screen(app) == screen
+
+        await pilot.press("enter", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, APIKeyScreen)
+        await pilot.press("escape")
         await pilot.pause()
         assert isinstance(app.screen, ProviderPickerScreen)
         await pilot.press("escape")
-        await pilot.pause()
-        assert _active_screen(app) == picker
-        assert picker._provider == "openai"
-
-        picker._cursor = 0
-        await pilot.press("enter")
-        await pilot.pause()
-        await pilot.press("enter", "escape")
-        await pilot.pause()
-        assert _active_screen(app) == picker
-        assert not screen.dirty
-        await pilot.press("escape")
+        await app.workers.wait_for_complete()
         await pilot.pause()
         assert _active_screen(app) == screen
+        assert not screen.dirty
         await pilot.press("escape")
         await pilot.pause()
 
@@ -1285,14 +1437,7 @@ async def test_vllm_provider_connects_and_auto_selects_single_model(
     monkeypatch.delenv("VLLM_API_KEY", raising=False)
     discovery = _VLLMDiscovery()
     store = APIKeyStore(tmp_path / "credentials.json")
-    picker = ModelPickerScreen(
-        "main",
-        _CONFIG.main.model,
-        vllm_discovery=discovery,
-        credential_store=store,
-    )
-    selected: list[str | None] = []
-    selection_made = asyncio.Event()
+    screen = ConfigScreen(AppConfig(llm=_CONFIG), vllm_discovery=discovery, credential_store=store)
 
     async def discover(base_url: str, api_key: str) -> VLLMDiscoveryResult:
         assert base_url == "http://127.0.0.1:8000/v1"
@@ -1301,19 +1446,9 @@ async def test_vllm_provider_connects_and_auto_selects_single_model(
 
     monkeypatch.setattr("tabulaflow.app.tui.screens.providers.discover_vllm_models", discover)
 
-    class PickerApp(App[None]):
-        def on_mount(self) -> None:
-            def record(value: str | None) -> None:
-                selected.append(value)
-                selection_made.set()
-
-            self.push_screen(picker, record)
-
-    app = PickerApp()
+    app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.pause()
-        picker._cursor = 0
-        await pilot.press("enter")
+        await pilot.press("down", "enter")
         await pilot.pause()
         await pilot.press(*"vllm", "enter")
         await pilot.pause()
@@ -1337,13 +1472,17 @@ async def test_vllm_provider_connects_and_auto_selects_single_model(
         assert url_input.has_focus
 
         await pilot.press("enter")
-        await asyncio.wait_for(selection_made.wait(), timeout=2)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
-    assert selected == ["vllm:Qwen/Qwen3-8B"]
-    assert picker.endpoint_connections == {
-        "vllm": EndpointConnection(base_url="http://127.0.0.1:8000/v1", source="saved")
-    }
-    assert picker.connection_preferences == {}
+        assert app.screen is screen
+        assert _text(screen, "#field-provider").endswith("vLLM · http://127.0.0.1:8000/v1")
+        assert screen._config.main.model == "vllm:Qwen/Qwen3-8B"
+        assert screen._config.subagent.model == SUBAGENT_AUTO
+        assert screen._endpoint_connections == {
+            "vllm": EndpointConnection(base_url="http://127.0.0.1:8000/v1", source="saved")
+        }
+        assert screen._connection_preferences == {}
 
 
 async def test_vllm_connection_requests_key_after_authentication_failure(
@@ -1511,15 +1650,15 @@ async def test_failed_vllm_discovery_does_not_change_connection(
     assert os.environ["VLLM_API_KEY"] == "original-key"
 
 
-async def test_selected_model_row_keeps_the_connection_label_plain() -> None:
-    screen = ConfigScreen(AppConfig(llm=_CONFIG))
+async def test_selected_subagent_row_keeps_the_auto_label_plain() -> None:
+    screen = ConfigScreen(AppConfig(llm=LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol"))))
     async with _App(screen).run_test() as pilot:
-        await pilot.press("down")
-        row = screen.query_one("#field-main-model", Static).render()
+        await pilot.press(*["down"] * 4)
+        row = screen.query_one("#field-subagent-model", Static).render()
         assert isinstance(row, Content)
         styles = {segment.text: segment.style for segment in row.render_segments()}
 
-    model_style, label_style = styles["gpt-5.6-sol"], styles[" · OpenAI"]
+    model_style, label_style = styles["gpt-5.6-luna"], styles[" (auto)"]
     assert model_style is not None and model_style.color is not None
     assert model_style.color.triplet == ACCENT_RGB
     assert label_style is not None and label_style.color is not None
@@ -1579,7 +1718,7 @@ async def test_skipping_first_model_picker_returns_nothing(tmp_path: Path) -> No
     assert app.result is None
 
 
-async def test_first_model_uses_recommended_models_after_connecting(
+async def test_first_model_picker_starts_on_the_recommended_model(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1600,12 +1739,17 @@ async def test_first_model_uses_recommended_models_after_connecting(
         await pilot.pause()
         assert "❯ ● Use environment OPENAI_API_KEY" in _text(app.screen, "#api-key-options")
         await pilot.press("enter")
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, ModelPickerScreen)
+        assert _option_text(picker).splitlines()[0] == "❯   gpt-5.6-sol  (recommended)"
+        await pilot.press("enter")
         await asyncio.wait_for(app.done.wait(), timeout=2)
 
     assert app.result == AppConfig(llm=LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol")))
 
 
-async def test_first_model_without_recommendations_uses_picked_model_for_both_roles(
+async def test_first_model_without_recommendations_accepts_a_typed_model(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
