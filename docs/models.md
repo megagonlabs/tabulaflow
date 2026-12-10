@@ -9,9 +9,10 @@ parallel work. Connect a provider once, and TabulaFlow remembers it.
 The first time you run `tabulaflow`, it asks you to connect a model. Choose a
 provider, then paste an API key, sign in, or enter a server URL.
 
-!!! tip "No API key?"
-    Choose **OpenAI**, then **Sign in with ChatGPT**. Free and paid ChatGPT
-    plans both work.
+!!! tip "Use your ChatGPT or Kimi plan"
+    Choose **OpenAI**, then **Sign in with ChatGPT**; free plans work too. Or
+    choose **Kimi (Moonshot AI)**, then a **Kimi subscription** connection, and
+    paste your Kimi Code membership key.
 
 Without a model, you can still connect data and browse it in the
 [Data Explorer](app/connecting-data.md): choose **No model**. Run `/config`
