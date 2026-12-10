@@ -8,7 +8,7 @@ from pathlib import Path
 from textual.containers import VerticalScroll
 
 from _preview_fixtures import mount_preview_widgets
-from tabulaflow.app.config import LLM_OFF, AppConfig
+from tabulaflow.app.config import AppConfig
 from tabulaflow.app.runtime_paths import RuntimePaths
 from tabulaflow.app.tui import TabulaflowApp
 from tabulaflow.app.tui.app import _restore_terminal_modes
@@ -24,7 +24,7 @@ class PreviewApp(TabulaflowApp):
 
 async def run() -> None:
     app = PreviewApp(
-        app_config=AppConfig(llm=LLM_OFF),
+        app_config=AppConfig(llm_enabled=False),
         runtime_paths=RuntimePaths.create(),
         project_dir=Path.cwd(),
     )
