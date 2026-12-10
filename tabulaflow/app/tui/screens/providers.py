@@ -111,7 +111,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="provider-picker"):
-            title = "Connect a model" if self._first_launch else "Choose provider"
+            title = "Connect a model" if self._first_launch else "Choose model provider"
             yield Static(Text(title, style="bold"), id="provider-picker-title")
             yield Static(id="provider-picker-filter")
             yield Static(id="no-model")

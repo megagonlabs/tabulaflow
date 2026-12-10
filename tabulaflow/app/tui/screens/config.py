@@ -496,7 +496,7 @@ class ModelPickerScreen(Screen[str | None]):
 
 
 _FIELD_LABELS = {
-    "provider": "Provider",
+    "provider": "Model provider",
     "main-model": "Model",
     "main-effort": "Effort",
     "subagent-model": "Subagent model",
@@ -636,13 +636,13 @@ class ConfigScreen(Screen[AppConfig | None]):
 
     async def _change_provider(self) -> None:
         """Connect a provider and its main model, or choose no model while keeping the model settings."""
-        kept_model = self._config.main.model if self._config is not None else ""
+        kept_model = self._config.main.model if self._config is not None else None
         previous_route = self._route(kept_model)
         result = await connect_model(
             self.app,
             self._connection_preferences,
             self._endpoint_connections,
-            current_model=kept_model,
+            current_model=kept_model or "",
             no_model_selected=self._llm is None,
             catalog_loader=self._catalog_loader,
             vllm_discovery=self._vllm_discovery,
@@ -688,8 +688,8 @@ class ConfigScreen(Screen[AppConfig | None]):
             SavedChatGPTAccount(ChatGPTAccountStore(self._credential_store.path), account_id)
         )
 
-    def _route(self, model: str) -> ConnectionRoute | None:
-        if not model:
+    def _route(self, model: str | None) -> ConnectionRoute | None:
+        if model is None:
             return None
         return connection_route(_provider_of(model), self._connection_preferences, self._endpoint_connections)
 

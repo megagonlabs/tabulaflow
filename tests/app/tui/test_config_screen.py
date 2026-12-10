@@ -35,6 +35,7 @@ from tabulaflow.app.model_catalog import (
 )
 from tabulaflow.app.providers import PROVIDER_SPECS, provider_spec
 from tabulaflow.app.tui.screens.config import (
+    _FIELD_LABELS,
     ConfigScreen,
     ModelConnection,
     ModelPickerScreen,
@@ -128,9 +129,6 @@ def _option_text(screen: ModelPickerScreen) -> str:
     return f"{auto.render()}\n{options}" if auto.display else options
 
 
-_FIELD_IDS = ("provider", "main-model", "main-effort", "subagent-model", "subagent-effort", "request-limit")
-
-
 def _settings(screen: ConfigScreen) -> LLMConfig:
     settings = screen._llm
     assert settings is not None
@@ -145,7 +143,7 @@ async def test_config_screen_shows_role_fields_and_exact_identifiers(tmp_path: P
     screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=APIKeyStore(tmp_path / "credentials.json"))
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
-        assert _text(screen, "#field-provider") == f"❯ {'Provider':<17}OpenAI · no API key"
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}OpenAI · no API key"
         assert _text(screen, "#field-main-model") == f"  {'Model':<17}gpt-5.6-sol"
         assert _text(screen, "#field-main-effort") == f"  {'Effort':<17}‹ medium ›"
         assert _text(screen, "#field-subagent-model") == f"  {'Subagent model':<17}gpt-5.4-mini"
@@ -170,7 +168,7 @@ async def test_chatgpt_provider_row_names_the_account(tmp_path: Path) -> None:
     )
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
-        assert _text(screen, "#field-provider") == f"❯ {'Provider':<17}ChatGPT account · user@example.com"
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}ChatGPT account · user@example.com"
 
 
 _LATER = datetime.now(timezone.utc) + timedelta(days=20)
@@ -269,7 +267,7 @@ async def test_provider_row_names_the_api_key_in_use(
         await pilot.press("down")
         row = screen.query_one("#field-provider", Static).render()
         assert isinstance(row, Content)
-        assert str(row) == f"  {'Provider':<17}OpenAI · {detail}"
+        assert str(row) == f"  {'Model provider':<17}OpenAI · {detail}"
         detail_style = row.get_style_at_offset(len(str(row)) - 1)
         assert bool(detail_style.dim) is (detail != "no API key")
 
@@ -289,7 +287,7 @@ async def test_provider_row_shortens_a_long_detail_in_the_middle(tmp_path: Path)
     async with _App(screen).run_test(size=(70, 20)) as pilot:
         await pilot.pause()
         row = _text(screen, "#field-provider")
-        assert row.startswith(f"❯ {'Provider':<17}ChatGPT account · firstname")
+        assert row.startswith(f"❯ {'Model provider':<17}ChatGPT account · firstname")
         assert row.endswith("company.com")
         assert "…" in row and email not in row
         assert len(row) <= screen.query_one("#field-provider", Static).content_size.width
@@ -442,15 +440,15 @@ async def test_choosing_no_model_hides_and_keeps_the_model_settings() -> None:
         await pilot.pause()
         picker = app.screen
         assert isinstance(picker, ProviderPickerScreen)
-        assert _text(picker, "#provider-picker-title") == "Choose provider"
+        assert _text(picker, "#provider-picker-title") == "Choose model provider"
         assert _text(picker, "#no-model") == "    No model  explore data only"
         await pilot.press("up", "enter")
         await app.workers.wait_for_complete()
         await pilot.pause()
 
         assert app.screen is screen
-        assert _text(screen, "#field-provider") == f"❯ {'Provider':<17}No model · explore data only"
-        assert [field for field in _FIELD_IDS if screen.query_one(f"#field-{field}").display] == ["provider"]
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}No model · explore data only"
+        assert [field for field in _FIELD_LABELS if screen.query_one(f"#field-{field}").display] == ["provider"]
         await pilot.press("down", "escape")
         await pilot.pause()
 
@@ -465,8 +463,8 @@ async def test_without_a_model_only_the_provider_row_is_shown(current: AppConfig
         await pilot.press("down", "down")
         await pilot.pause()
         assert screen._cursor == 0
-        assert _text(screen, "#field-provider") == f"❯ {'Provider':<17}No model · explore data only"
-        assert [field for field in _FIELD_IDS if screen.query_one(f"#field-{field}").display] == ["provider"]
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}No model · explore data only"
+        assert [field for field in _FIELD_LABELS if screen.query_one(f"#field-{field}").display] == ["provider"]
         assert "Enter Change" in _text(screen, "#config-hint")
 
         await pilot.press("enter")
@@ -500,7 +498,7 @@ async def test_connecting_a_model_from_no_model_shows_its_settings(
         await pilot.press("enter")
         await app.workers.wait_for_complete()
         await pilot.pause()
-        assert all(screen.query_one(f"#field-{field}").display for field in _FIELD_IDS)
+        assert all(screen.query_one(f"#field-{field}").display for field in _FIELD_LABELS)
         await pilot.press("escape")
         await pilot.pause()
 
@@ -1056,7 +1054,7 @@ async def test_provider_picker_lists_only_provider_names() -> None:
 
         assert _text(picker, "#provider-picker-filter") == "Type to filter"
         await pilot.press(*"anth")
-        assert _text(picker, "#provider-picker-title") == "Choose provider"
+        assert _text(picker, "#provider-picker-title") == "Choose model provider"
         assert _text(picker, "#provider-picker-filter") == "Filter: anth"
         assert "Anthropic" in _text(picker, "#provider-options")
         assert "OpenAI" not in _text(picker, "#provider-options")

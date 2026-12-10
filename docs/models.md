@@ -23,7 +23,7 @@ Run `/config` to change the models and how they run:
 
 | Setting | Purpose |
 | --- | --- |
-| Provider | Where models come from, such as a ChatGPT account, an API key, or a vLLM server, or **No model** to only explore data. For a ChatGPT account, also shows how much of the plan's usage limit is used |
+| Model provider | Where models come from, such as a ChatGPT account, an API key, or a vLLM server, or **No model** to only explore data. For a ChatGPT account, also shows how much of the plan's usage limit is used |
 | Model | Leads the conversation and plans tool use |
 | Subagent model | Runs parallel extraction, classification, and other row-wise work. **Auto** uses a lighter partner of the main model when there is one, or the main model itself |
 | Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
