@@ -470,9 +470,12 @@ uv tool install tabulaflow
 tabulaflow
 ```
 
-On first launch, TabulaFlow asks you to connect a model: paste an API key, sign
-in with ChatGPT (free or paid plan), or explore data without one. See
+On first launch, TabulaFlow asks you to connect a model: sign in with ChatGPT,
+paste an API key from any provider, or explore data without a model. See
 [Models and providers](models.md) for all options.
+
+!!! tip "No API key?"
+    Sign in with ChatGPT to use your plan at no extra cost. Free plans work too.
 
 We also recommend installing Chromium to enable agent-driven web browsing:
 
