@@ -7,10 +7,11 @@ import pytest
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
 
 from tabulaflow.app.config import (
-    OPENAI_DEFAULT_LLM_CONFIG,
     ChatGPTPreference,
     ConnectionPreference,
     InvalidAppConfigError,
+    LLMConfig,
+    LLMRoleConfig,
     AppConfig,
     load_app_config,
     runtime_model,
@@ -77,7 +78,7 @@ def test_runtime_model_routes_openai_models_through_the_chatgpt_account(
 
 
 def test_runtime_config_routes_both_roles_and_keeps_the_saved_selection() -> None:
-    config = OPENAI_DEFAULT_LLM_CONFIG.model_copy(deep=True)
+    config = LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol"))
     resolved = AppConfig(llm=config, connection_preferences=_CHATGPT)
 
     runtime = resolved.runtime_config
@@ -85,7 +86,7 @@ def test_runtime_config_routes_both_roles_and_keeps_the_saved_selection() -> Non
     assert runtime is not None
     assert runtime.main.model == "openai-codex:gpt-5.6-sol"
     assert runtime.subagent.model == "openai-codex:gpt-5.6-luna"
-    assert resolved.llm_config == OPENAI_DEFAULT_LLM_CONFIG
+    assert resolved.llm_config == LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol"))
 
 
 def test_flat_credentials_are_rejected_without_migration(tmp_path: Path) -> None:

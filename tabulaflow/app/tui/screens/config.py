@@ -20,9 +20,7 @@ from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
 from tabulaflow.app.config import (
     APP_CONFIG_PATH,
-    LLM_OFF,
     LLM_REQUEST_RATE_OPTIONS,
-    OPENAI_DEFAULT_LLM_CONFIG,
     SUBAGENT_AUTO,
     ChatGPTPreference,
     ConnectionPreference,
@@ -53,6 +51,7 @@ from tabulaflow.app.providers import (
     resolve_provider_connection,
 )
 from tabulaflow.app.tui.screens.providers import (
+    NO_MODEL,
     ProviderConnection,
     ProviderPickerScreen,
     connect_provider,
@@ -519,7 +518,11 @@ class ModelPickerScreen(Screen[str | None]):
 
 
 class ConfigScreen(Screen[AppConfig | None]):
-    """Full-screen editor for main-agent and subagent model settings."""
+    """Full-screen editor for main-agent and subagent model settings.
+
+    Opens on a configuration with model settings; without them, connect a
+    first model with ``connect_first_model`` instead.
+    """
 
     DEFAULT_CSS = """
     ConfigScreen { background: $background; }
@@ -555,8 +558,10 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
         self._credentials_changed = False
-        self._enabled = current.llm_config is not None
-        self._config = (current.llm_config or OPENAI_DEFAULT_LLM_CONFIG).model_copy(deep=True)
+        if current.llm is None:
+            raise ValueError("ConfigScreen needs model settings; connect a first model instead.")
+        self._enabled = current.llm_enabled
+        self._config = current.llm.model_copy(deep=True)
         self._initial_enabled = self._enabled
         self._initial_config = self._config.model_copy(deep=True)
         self._cursor = 0
@@ -686,7 +691,8 @@ class ConfigScreen(Screen[AppConfig | None]):
         else:
             self.dismiss(
                 AppConfig(
-                    llm=self._config.model_copy(deep=True) if self._enabled else LLM_OFF,
+                    llm=self._config.model_copy(deep=True),
+                    llm_enabled=self._enabled,
                     connection_preferences=self._connection_preferences,
                     endpoint_connections=self._endpoint_connections,
                 )
@@ -768,8 +774,8 @@ async def connect_first_model(
     opens. The subagent model is automatic.
 
     Returns:
-        The connected configuration, LLM off when the user chooses to explore
-        data without a model, or None when the user skips.
+        The connected configuration, the model switched off when the user
+        chooses to explore data without one, or None when the user skips.
     """
     credential_store = credential_store or APIKeyStore()
     vllm_discovery = vllm_discovery or VLLMModelDiscovery()
@@ -780,8 +786,8 @@ async def connect_first_model(
         provider = await app.push_screen_wait(ProviderPickerScreen("", offer_no_model=True))
         if provider is None:
             return None
-        if provider == LLM_OFF:
-            return AppConfig(llm=LLM_OFF, connection_preferences=preferences, endpoint_connections=endpoints)
+        if provider == NO_MODEL:
+            return AppConfig(llm_enabled=False, connection_preferences=preferences, endpoint_connections=endpoints)
         connected = await connect_provider(
             app,
             provider,

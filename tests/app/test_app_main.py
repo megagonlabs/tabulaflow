@@ -35,8 +35,8 @@ def test_app_disables_preprocessing_cache_regardless_of_environment(monkeypatch:
 def test_resolve_startup_uses_app_config(monkeypatch: pytest.MonkeyPatch) -> None:
     import tabulaflow.app.config as app_config
 
-    monkeypatch.setattr(app_config, "load_app_config", lambda: AppConfig(llm="off"))
-    assert _load_startup_config() == AppConfig(llm="off")
+    monkeypatch.setattr(app_config, "load_app_config", lambda: AppConfig(llm_enabled=False))
+    assert _load_startup_config() == AppConfig(llm_enabled=False)
 
 
 def test_resolve_startup_without_credentials_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,7 +94,7 @@ async def test_run_tui_restores_terminal_modes(
     monkeypatch.setattr(sys, "__stdout__", stdout)
     monkeypatch.setattr(tui, "TabulaflowApp", _FakeRunTuiApp)
 
-    config = AppConfig(llm="off")
+    config = AppConfig(llm_enabled=False)
     if error is None:
         await tui.run_tui(config)
     else:

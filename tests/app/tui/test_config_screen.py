@@ -13,8 +13,6 @@ from textual.widget import Widget
 from textual.widgets import Input, Static
 
 from tabulaflow.app.config import (
-    LLM_OFF,
-    OPENAI_DEFAULT_LLM_CONFIG,
     SUBAGENT_AUTO,
     APIKeyPreference,
     EndpointConnection,
@@ -198,11 +196,25 @@ async def test_disable_and_apply() -> None:
     async with app.run_test() as pilot:
         await pilot.press("enter", "escape")
         await pilot.pause()
-        assert app.results == [AppConfig(llm="off")]
+        assert app.results == [AppConfig(llm=_CONFIG, llm_enabled=False)]
+
+
+async def test_enabling_restores_the_model_settings_from_before_switching_off() -> None:
+    screen = ConfigScreen(AppConfig(llm=_CONFIG, llm_enabled=False))
+    app = _App(screen)
+    async with app.run_test() as pilot:
+        await pilot.press("enter", "escape")
+        await pilot.pause()
+        assert app.results == [AppConfig(llm=_CONFIG)]
+
+
+def test_config_screen_requires_model_settings() -> None:
+    with pytest.raises(ValueError, match="connect a first model"):
+        ConfigScreen(AppConfig(llm_enabled=False))
 
 
 async def test_disabled_llm_dims_and_skips_model_settings() -> None:
-    screen = ConfigScreen(AppConfig(llm="off"))
+    screen = ConfigScreen(AppConfig(llm=_CONFIG, llm_enabled=False))
     app = _App(screen)
     async with app.run_test() as pilot:
         await pilot.press("down", "down")
@@ -1553,7 +1565,7 @@ async def test_first_model_picker_offers_exploring_without_a_model(tmp_path: Pat
         await pilot.press("enter")
         await asyncio.wait_for(app.done.wait(), timeout=2)
 
-    assert app.result == AppConfig(llm=LLM_OFF)
+    assert app.result == AppConfig(llm_enabled=False)
 
 
 async def test_skipping_first_model_picker_returns_nothing(tmp_path: Path) -> None:
@@ -1590,7 +1602,7 @@ async def test_first_model_uses_recommended_models_after_connecting(
         await pilot.press("enter")
         await asyncio.wait_for(app.done.wait(), timeout=2)
 
-    assert app.result == AppConfig(llm=OPENAI_DEFAULT_LLM_CONFIG)
+    assert app.result == AppConfig(llm=LLMConfig(main=LLMRoleConfig(model="openai:gpt-5.6-sol")))
 
 
 async def test_first_model_without_recommendations_uses_picked_model_for_both_roles(
