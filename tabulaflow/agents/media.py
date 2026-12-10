@@ -142,8 +142,6 @@ def materialize_inline_media(candidate: InlineMediaCandidate, *, max_bytes: int)
         if candidate.declared_type is None:
             raise UnrecognizedMediaError("media type could not be determined") from exc
         raise ValueError(f"invalid or unsupported {candidate.declared_type}") from exc
-    if not (content.media_type.startswith("image/") or content.media_type == "application/pdf"):
-        raise UnsupportedModelMediaError(f"recognized {content.media_type} is not supported as a model attachment")
     if content.media_type == "application/pdf":
         try:
             select_pdf_pages(content.data)
@@ -193,7 +191,7 @@ def to_binary_content(
     media_type: str | None = None,
     decode_plain_base64: bool = False,
 ) -> BinaryContent:
-    """Convert a binary-like value into validated Pydantic AI content."""
+    """Convert a binary-like value into a validated image or PDF to attach for a model."""
     data: bytes | None
     if isinstance(value, str) and value.startswith("data:"):
         try:
@@ -214,17 +212,10 @@ def to_binary_content(
 
     if resolved_type.startswith("image/"):
         data, resolved_type = _normalize_image(data, resolved_type)
+    elif resolved_type != "application/pdf":
+        raise UnsupportedModelMediaError(f"{resolved_type} is not supported as a model attachment")
 
-    content = BinaryContent.narrow_type(BinaryContent(data=data, media_type=resolved_type))
-    _validate_format(content)
-    return content
-
-
-def _validate_format(content: BinaryContent) -> None:
-    try:
-        _ = content.format
-    except (KeyError, ValueError) as exc:
-        raise UnsupportedModelMediaError(f"{content.media_type} is not supported as a model attachment") from exc
+    return BinaryContent.narrow_type(BinaryContent(data=data, media_type=resolved_type))
 
 
 def _normalize_image(data: bytes, media_type: str) -> tuple[bytes, str]:
