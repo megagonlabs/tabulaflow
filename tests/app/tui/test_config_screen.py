@@ -17,6 +17,7 @@ from tabulaflow.app.config import (
     SUBAGENT_AUTO,
     APIKeyPreference,
     ChatGPTPreference,
+    ConnectionPreference,
     EndpointConnection,
     LLMConfig,
     LLMRoleConfig,
@@ -147,7 +148,9 @@ async def test_chatgpt_provider_row_names_the_account(tmp_path: Path) -> None:
     account = ChatGPTAccountStore(store.path).save(
         ChatGPTAccount(account_id="account-1", email="user@example.com", access_token="a", refresh_token="r")
     )
-    preferences = {"openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)}
+    preferences: dict[str, ConnectionPreference] = {
+        "openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)
+    }
     screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
@@ -182,7 +185,7 @@ async def test_provider_row_names_the_api_key_in_use(
     store = APIKeyStore(tmp_path / "credentials.json")
     if saved_key is not None:
         store.save("OPENAI_API_KEY", saved_key)
-    preferences = {"openai": preference} if preference is not None else {}
+    preferences: dict[str, ConnectionPreference] = {"openai": preference} if preference is not None else {}
     screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
@@ -199,7 +202,9 @@ async def test_provider_row_shortens_a_long_detail_in_the_middle(tmp_path: Path)
     account = ChatGPTAccountStore(store.path).save(
         ChatGPTAccount(account_id="account-1", email=email, access_token="a", refresh_token="r")
     )
-    preferences = {"openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)}
+    preferences: dict[str, ConnectionPreference] = {
+        "openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)
+    }
     screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
     async with _App(screen).run_test(size=(70, 20)) as pilot:
         await pilot.pause()
@@ -232,12 +237,20 @@ class _ChatGPTDiscovery(ChatGPTModelDiscovery):
 async def test_reconnecting_keeps_the_model_only_while_the_connection_offers_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offered: tuple[str, ...], expected: str
 ) -> None:
-    preferences = {"openai": ChatGPTPreference(source="chatgpt", credential_id="account-1")}
+    preferences: dict[str, ConnectionPreference] = {
+        "openai": ChatGPTPreference(source="chatgpt", credential_id="account-1")
+    }
     picker_opened = asyncio.Event()
     done = asyncio.Event()
     results: list[object] = []
 
-    async def reconnect(_app: object, _provider: object, prefs: dict, endpoints: dict, **_kwargs: object) -> object:
+    async def reconnect(
+        _app: object,
+        _provider: object,
+        prefs: dict[str, ConnectionPreference],
+        endpoints: dict[str, EndpointConnection],
+        **_kwargs: object,
+    ) -> object:
         return ProviderConnection(dict(prefs), dict(endpoints))
 
     original_on_mount = ModelPickerScreen.on_mount
@@ -1318,7 +1331,7 @@ async def test_backing_out_of_a_new_providers_model_picker_keeps_the_configurati
         await pilot.press("escape")
         await app.workers.wait_for_complete()
         await pilot.pause()
-        assert app.screen is screen
+        assert cast(object, app.screen) is screen
         assert not screen.dirty
         await pilot.press("escape")
         await pilot.pause()
