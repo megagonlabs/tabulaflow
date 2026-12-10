@@ -68,9 +68,9 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
     """Full-screen type-to-filter provider picker.
 
     Rows note a detected API key, else other ways to connect, which the filter
-    also matches. The cursor starts on the current provider, else on the first
-    provider whose API key the environment sets. With ``offer_no_model``, a row
-    above the providers dismisses with ``NO_MODEL`` to use the app without a model.
+    also matches. A row above the providers dismisses with ``NO_MODEL`` to use
+    the app without a model. The cursor starts on the current choice, a provider
+    or ``NO_MODEL``, else on the first provider whose API key the environment sets.
     """
 
     can_focus = True
@@ -93,28 +93,28 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
         Binding("backspace", "erase_filter", "Edit filter", show=False, priority=True),
     ]
 
-    def __init__(self, current: str, *, offer_no_model: bool = False) -> None:
+    def __init__(self, current: str, *, first_launch: bool = False) -> None:
         super().__init__()
         self._current = current
-        self._offer_no_model = offer_no_model
+        self._first_launch = first_launch
         featured = [provider for provider in PROVIDER_SPECS if provider.featured]
         others = sorted((p for p in PROVIDER_SPECS if not p.featured), key=lambda p: p.name.casefold())
         self._providers = (*featured, *others)
         self._detected = frozenset(provider.id for provider in self._providers if api_key_detected(provider))
         self._visible = self._providers
+        detected = next((index for index, provider in enumerate(self._providers) if provider.id in self._detected), 0)
         self._cursor = next(
-            (index for index, provider in enumerate(self._providers) if provider.id == self._current),
-            next((index for index, provider in enumerate(self._providers) if provider.id in self._detected), 0),
+            (index for index, provider in enumerate(self._providers) if provider.id == current),
+            -1 if current == NO_MODEL else detected,
         )
         self._filter = ""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="provider-picker"):
-            title = "Connect a model" if self._offer_no_model else "Choose provider"
+            title = "Connect a model" if self._first_launch else "Choose model provider"
             yield Static(Text(title, style="bold"), id="provider-picker-title")
             yield Static(id="provider-picker-filter")
-            if self._offer_no_model:
-                yield Static(id="no-model")
+            yield Static(id="no-model")
             yield Static(id="provider-options")
         yield Static(id="provider-picker-hint")
 
@@ -135,7 +135,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
 
     @property
     def _shows_no_model(self) -> bool:
-        return self._offer_no_model and not self._filter
+        return not self._filter
 
     def action_move(self, delta: int) -> None:
         first = -1 if self._shows_no_model else 0
@@ -169,14 +169,15 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
     def _refresh(self) -> None:
         self.query_one("#provider-picker-filter", Static).update(filter_line(self._filter))
 
-        if self._offer_no_model:
-            no_model = Text(overflow="ellipsis", no_wrap=True)
-            if self._shows_no_model:
-                selected = self._cursor < 0
-                no_model.append("❯   " if selected else "    ", style=ACCENT_BOLD if selected else "")
-                no_model.append("Explore data without a model", style="bold" if selected else "")
-                no_model.append(" · connect later in /config", style="dim")
-            self.query_one("#no-model", Static).update(no_model)
+        no_model = Text(overflow="ellipsis", no_wrap=True)
+        if self._shows_no_model:
+            selected = self._cursor < 0
+            active = self._current == NO_MODEL
+            no_model.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
+            no_model.append("● " if active else "  ", style=ACCENT_BOLD if active else "")
+            no_model.append("No model", style=ACCENT_BOLD if active else "bold" if selected else "")
+            no_model.append("  explore data only", style="dim")
+        self.query_one("#no-model", Static).update(no_model)
 
         options_widget = self.query_one("#provider-options", Static)
         options = Text(overflow="ellipsis", no_wrap=True)
@@ -203,7 +204,7 @@ class ProviderPickerScreen(Screen[ProviderSpec | Literal["no-model"] | None]):
         else:
             options.append("  No matching providers", style="dim")
         options_widget.update(options)
-        back = " Skip    " if self._offer_no_model else " Back    "
+        back = " Skip    " if self._first_launch else " Back    "
         self.query_one("#provider-picker-hint", Static).update(
             Text.assemble(("Esc", KEY_HINT), (back, "dim"), ("Enter", KEY_HINT), (" Select", "dim"))
         )
