@@ -38,6 +38,11 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("tabulaflow.agents.trace.compute_api_cost", lambda *args, **kwargs: 0)
 
 
+@pytest.fixture(autouse=True)
+def installed_dbt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tabulaflow.research.agents.dbt.find_dbt", lambda: "/opt/dbt/bin/dbt")
+
+
 @pytest.mark.parametrize(
     "agent_cls",
     [
