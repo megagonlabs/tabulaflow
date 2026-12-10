@@ -7,30 +7,10 @@ from pathlib import Path
 import httpx2
 import pytest
 
-import pydantic_ai.providers._oauth_provider as oauth_provider
 from tabulaflow.app.credentials import ChatGPTAccount, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import CODEX_CLIENT_VERSION, ChatGPTDiscoveryResult, ChatGPTModelDiscovery
 
-_Handler = Callable[[httpx2.Request], httpx2.Response]
-
-
-@pytest.fixture
-def requests(monkeypatch: pytest.MonkeyPatch) -> Callable[[_Handler], list[httpx2.Request]]:
-    def install(handler: _Handler) -> list[httpx2.Request]:
-        seen: list[httpx2.Request] = []
-
-        def record(request: httpx2.Request) -> httpx2.Response:
-            seen.append(request)
-            return handler(request)
-
-        monkeypatch.setattr(
-            oauth_provider,
-            "create_async_httpx2_client",
-            lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(record)),
-        )
-        return seen
-
-    return install
+_Requests = Callable[[Callable[[httpx2.Request], httpx2.Response]], list[httpx2.Request]]
 
 
 def _discovery(tmp_path: Path) -> tuple[ChatGPTModelDiscovery, str]:
@@ -43,9 +23,7 @@ def _models(*models: dict[str, str]) -> httpx2.Response:
     return httpx2.Response(200, content=json.dumps({"models": list(models)}).encode())
 
 
-async def test_discovery_lists_visible_models_and_remembers_them(
-    tmp_path: Path, requests: Callable[[_Handler], list[httpx2.Request]]
-) -> None:
+async def test_discovery_lists_visible_models_and_remembers_them(tmp_path: Path, requests: _Requests) -> None:
     seen = requests(
         lambda request: _models(
             {"slug": "gpt-6-sol", "visibility": "list"},
@@ -68,7 +46,7 @@ async def test_discovery_lists_visible_models_and_remembers_them(
 
 
 async def test_rejected_refresh_asks_to_sign_in_again_and_keeps_saved_models(
-    tmp_path: Path, requests: Callable[[_Handler], list[httpx2.Request]]
+    tmp_path: Path, requests: _Requests
 ) -> None:
     discovery, account_id = _discovery(tmp_path)
     requests(lambda request: _models({"slug": "gpt-6-sol"}))
@@ -85,9 +63,7 @@ async def test_rejected_refresh_asks_to_sign_in_again_and_keeps_saved_models(
     assert await discovery.saved(account_id) == ("openai:gpt-6-sol",)
 
 
-async def test_removed_account_is_reported_without_a_request(
-    tmp_path: Path, requests: Callable[[_Handler], list[httpx2.Request]]
-) -> None:
+async def test_removed_account_is_reported_without_a_request(tmp_path: Path, requests: _Requests) -> None:
     seen = requests(lambda request: _models({"slug": "gpt-6-sol"}))
     discovery = ChatGPTModelDiscovery(ChatGPTAccountStore(tmp_path / "credentials.json"), cache_dir=tmp_path)
 
@@ -107,7 +83,7 @@ async def test_removed_account_is_reported_without_a_request(
 )
 async def test_failed_discovery_is_reported(
     tmp_path: Path,
-    requests: Callable[[_Handler], list[httpx2.Request]],
+    requests: _Requests,
     response: httpx2.Response,
     error: str,
 ) -> None:

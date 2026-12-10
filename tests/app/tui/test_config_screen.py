@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 from typing import cast
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from tabulaflow.app.config import (
     SubagentConfig,
     AppConfig,
 )
+from tabulaflow.app.chatgpt_usage import ChatGPTUsage, UsageWindow, describe_reset
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccount, ChatGPTAccountStore
 from tabulaflow.app.model_catalog import (
     ChatGPTDiscoveryResult,
@@ -116,6 +118,10 @@ def _text(screen: Widget, selector: str) -> str:
     return str(screen.query_one(selector, Static).render())
 
 
+async def _no_usage(_account_id: str) -> ChatGPTUsage | None:
+    return None
+
+
 def _option_text(screen: ModelPickerScreen) -> str:
     options = str(screen.query_one("#model-options", Static).render()).rstrip("\n")
     auto = screen.query_one("#model-picker-auto", Static)
@@ -151,10 +157,74 @@ async def test_chatgpt_provider_row_names_the_account(tmp_path: Path) -> None:
     preferences: dict[str, ConnectionPreference] = {
         "openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)
     }
-    screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
+    screen = ConfigScreen(
+        AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store, chatgpt_usage=_no_usage
+    )
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
         assert _text(screen, "#field-provider") == f"  {'Provider':<17}ChatGPT account · user@example.com"
+
+
+_LATER = datetime.now(timezone.utc) + timedelta(days=20)
+
+
+@pytest.mark.parametrize(
+    ("usage", "line"),
+    [
+        (ChatGPTUsage("Free", (UsageWindow(1, 2592000, _LATER),)), "Free · 30-day 1% used"),
+        (
+            ChatGPTUsage("Plus", (UsageWindow(12, 18000, _LATER), UsageWindow(30, 604800, _LATER))),
+            "Plus · weekly 30% used",
+        ),
+        (ChatGPTUsage("Free", (UsageWindow(100, 2592000, _LATER),), limit_reached=True), "Free · 30-day limit reached"),
+    ],
+    ids=["one-window", "two-windows", "limit-reached"],
+)
+async def test_chatgpt_usage_is_shown_under_the_provider_row(tmp_path: Path, usage: ChatGPTUsage, line: str) -> None:
+    store = APIKeyStore(tmp_path / "credentials.json")
+    account = ChatGPTAccountStore(store.path).save(
+        ChatGPTAccount(account_id="account-1", email="user@example.com", access_token="a", refresh_token="r")
+    )
+    preferences: dict[str, ConnectionPreference] = {
+        "openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)
+    }
+    requested: list[str] = []
+
+    async def read_usage(account_id: str) -> ChatGPTUsage:
+        requested.append(account_id)
+        return usage
+
+    screen = ConfigScreen(
+        AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store, chatgpt_usage=read_usage
+    )
+    app = _App(screen)
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        reset = describe_reset(_LATER, now=datetime.now().astimezone())
+        assert _text(screen, "#provider-usage") == f"{'':<19}{line} · resets {reset}"
+        content = screen.query_one("#provider-usage", Static).render()
+        assert isinstance(content, Content)
+        style = content.get_style_at_offset(len(str(content)) - 1)
+        assert bool(style.dim) is not usage.limit_reached
+        assert requested == [account.id]
+
+
+async def test_api_key_connections_show_no_usage(tmp_path: Path) -> None:
+    requested: list[str] = []
+
+    async def read_usage(account_id: str) -> None:
+        requested.append(account_id)
+
+    screen = ConfigScreen(
+        AppConfig(llm=_CONFIG), credential_store=APIKeyStore(tmp_path / "credentials.json"), chatgpt_usage=read_usage
+    )
+    app = _App(screen)
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not screen.query_one("#provider-usage", Static).display
+        assert requested == []
 
 
 @pytest.mark.parametrize(
@@ -205,7 +275,9 @@ async def test_provider_row_shortens_a_long_detail_in_the_middle(tmp_path: Path)
     preferences: dict[str, ConnectionPreference] = {
         "openai": ChatGPTPreference(source="chatgpt", credential_id=account.id)
     }
-    screen = ConfigScreen(AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store)
+    screen = ConfigScreen(
+        AppConfig(llm=_CONFIG, connection_preferences=preferences), credential_store=store, chatgpt_usage=_no_usage
+    )
     async with _App(screen).run_test(size=(70, 20)) as pilot:
         await pilot.pause()
         row = _text(screen, "#field-provider")

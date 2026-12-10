@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -31,10 +32,12 @@ from tabulaflow.app.config import (
     AppConfig,
     auto_subagent_model,
 )
+from tabulaflow.app.chatgpt_usage import ChatGPTUsage, describe_reset, describe_window, fetch_chatgpt_usage
 from tabulaflow.app.credentials import (
     APIKeyStore,
     ChatGPTAccountStore,
     InvalidCredentialStoreError,
+    SavedChatGPTAccount,
     mask_api_key,
     selected_api_key,
 )
@@ -68,7 +71,7 @@ from tabulaflow.app.tui.theme import ACCENT_BOLD, ERROR, KEY_HINT, filter_line
 
 # Value details such as "(auto)" stay plain dim on the selected row instead of inheriting its accent.
 _VALUE_DETAIL_STYLE = Style(color="default", bold=False, dim=True)
-_MISSING_DETAIL_STYLE = Style(color=ERROR, bold=False)
+_ERROR_DETAIL_STYLE = Style(color=ERROR, bold=False)
 _EFFORT_LEVELS: tuple[ReasoningLevel, ...] = ("minimal", "low", "medium", "high", "xhigh")
 
 
@@ -108,6 +111,18 @@ def _fit_model_id(model: str, width: int) -> str:
         used += size
 
     return f"{prefix}{''.join(reversed(suffix))}"
+
+
+def _describe_usage(usage: ChatGPTUsage, *, now: datetime) -> tuple[str, Style]:
+    """Summarize the ChatGPT usage window closest to its limit, styled as an error once a limit is reached."""
+    window = usage.closest_window
+    if window is None:
+        return usage.plan, _VALUE_DETAIL_STYLE
+    name = describe_window(window.seconds)
+    reset = f"resets {describe_reset(window.resets_at, now=now)}"
+    if usage.limit_reached:
+        return f"{usage.plan} · {name} limit reached · {reset}", _ERROR_DETAIL_STYLE
+    return f"{usage.plan} · {name} {window.used_percent}% used · {reset}", _VALUE_DETAIL_STYLE
 
 
 def _fit_middle(value: str, width: int) -> str:
@@ -520,6 +535,7 @@ class ConfigScreen(Screen[AppConfig | None]):
         vllm_discovery: VLLMModelDiscovery | None = None,
         credential_store: APIKeyStore | None = None,
         chatgpt_oauth: ChatGPTOAuth | None = None,
+        chatgpt_usage: Callable[[str], Awaitable[ChatGPTUsage | None]] | None = None,
     ) -> None:
         super().__init__()
         if current.llm is None:
@@ -528,6 +544,8 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._vllm_discovery = vllm_discovery or VLLMModelDiscovery()
         self._credential_store = credential_store or APIKeyStore()
         self._chatgpt_oauth = chatgpt_oauth or ChatGPTOAuth()
+        self._chatgpt_usage = chatgpt_usage or self._fetch_saved_account_usage
+        self._usage: ChatGPTUsage | None = None
         self._connection_preferences = dict(current.connection_preferences)
         self._endpoint_connections = dict(current.endpoint_connections)
         self._credentials_changed = False
@@ -558,9 +576,12 @@ class ConfigScreen(Screen[AppConfig | None]):
             yield Static("")
             for field in _FIELD_LABELS:
                 yield Static(id=f"field-{field}", classes="config-field")
+                if field == "provider":
+                    yield Static(id="provider-usage", classes="config-field")
         yield Static(id="config-hint")
 
     def on_mount(self) -> None:
+        self._load_usage()
         self._refresh()
 
     def on_resize(self) -> None:
@@ -636,7 +657,25 @@ class ConfigScreen(Screen[AppConfig | None]):
         if self._main_route() != previous_route:
             self._config.subagent.model = SUBAGENT_AUTO
         self._provider = self._describe_provider()
+        self._load_usage()
         self._refresh()
+
+    def _load_usage(self) -> None:
+        """Fetch the usage of the main model's ChatGPT account, if it uses one."""
+        self._usage = None
+        self.workers.cancel_group(self, "usage")
+        preference = self._connection_preferences.get(self._main_provider)
+        if isinstance(preference, ChatGPTPreference):
+            self.run_worker(self._show_usage(preference.credential_id), group="usage")
+
+    async def _show_usage(self, account_id: str) -> None:
+        self._usage = await self._chatgpt_usage(account_id)
+        self._refresh()
+
+    async def _fetch_saved_account_usage(self, account_id: str) -> ChatGPTUsage | None:
+        return await fetch_chatgpt_usage(
+            SavedChatGPTAccount(ChatGPTAccountStore(self._credential_store.path), account_id)
+        )
 
     def _main_route(self) -> ConnectionRoute:
         return connection_route(self._main_provider, self._connection_preferences, self._endpoint_connections)
@@ -654,7 +693,7 @@ class ConfigScreen(Screen[AppConfig | None]):
             except InvalidCredentialStoreError:
                 account = None
             if account is None:
-                return label, "account not found", _MISSING_DETAIL_STYLE
+                return label, "account not found", _ERROR_DETAIL_STYLE
             return label, account.display_label, _VALUE_DETAIL_STYLE
         if provider.id == "vllm":
             return label, self._vllm_discovery.endpoint_label or "", _VALUE_DETAIL_STYLE
@@ -666,7 +705,7 @@ class ConfigScreen(Screen[AppConfig | None]):
             saved = {}
         selected = selected_api_key(provider, preference, saved)
         if selected is None:
-            return label, "no API key", _MISSING_DETAIL_STYLE
+            return label, "no API key", _ERROR_DETAIL_STYLE
         return label, f"API key {mask_api_key(selected.key) or '••••'}", _VALUE_DETAIL_STYLE
 
     def action_close(self) -> None:
@@ -686,6 +725,12 @@ class ConfigScreen(Screen[AppConfig | None]):
         for index, field in enumerate(self._fields):
             widget = self.query_one(f"#field-{field}", Static)
             widget.update(self._render_field(field, cursor=index == self._cursor, width=widget.content_size.width))
+
+        usage_line = self.query_one("#provider-usage", Static)
+        usage_line.display = self._usage is not None
+        if self._usage is not None:
+            usage, style = _describe_usage(self._usage, now=datetime.now().astimezone())
+            usage_line.update(Text(" " * (2 + _LABEL_WIDTH) + usage, style=style, overflow="ellipsis", no_wrap=True))
 
         hint = Text.assemble(("Esc", KEY_HINT), (" Back    ", "dim"))
         field = self._fields[self._cursor]
