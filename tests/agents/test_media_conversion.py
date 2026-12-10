@@ -114,5 +114,5 @@ def test_materialize_inline_media_distinguishes_unsupported_audio(data: bytes) -
     items = inspect_inline_media(data)
     assert items is not None
 
-    with pytest.raises(UnsupportedModelMediaError, match="recognized audio/.+not supported as a model attachment"):
+    with pytest.raises(UnsupportedModelMediaError, match="audio/.+ is not supported as a model attachment"):
         materialize_inline_media(items[0].candidate, max_bytes=1024)

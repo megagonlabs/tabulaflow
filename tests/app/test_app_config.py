@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 
+from tabulaflow.agents.llm import _build_base
+from tabulaflow.agents.runtime import ProviderCredentials, _reset_agent_runtime_for_tests, set_provider_credentials
 from tabulaflow.app.config import (
     SUBAGENT_AUTO,
     APIKeyPreference,
@@ -69,6 +72,27 @@ def test_recommended_models_are_offered_by_their_connection(provider: ProviderSp
     for connection in (None, *provider.connections):
         offered = catalog if connection is None or connection.uses_model_catalog else set(connection.models)
         assert set(provider_recommendations(provider, connection)) <= offered
+
+
+@pytest.fixture
+async def agent_runtime() -> AsyncIterator[None]:
+    await _reset_agent_runtime_for_tests()
+    yield
+    await _reset_agent_runtime_for_tests()
+
+
+@pytest.mark.usefixtures("agent_runtime")
+@pytest.mark.parametrize("provider", [provider for provider in PROVIDER_SPECS if provider.featured], ids=lambda p: p.id)
+def test_recommended_and_partner_models_accept_reasoning_effort(provider: ProviderSpec) -> None:
+    partners = {model for pair in _SUBAGENT_PARTNERS.items() for model in pair if model.startswith(f"{provider.id}:")}
+    for connection in (None, *provider.connections):
+        base_url = connection.base_url if connection is not None else None
+        set_provider_credentials({provider.id: ProviderCredentials(api_key="test-key", base_url=base_url)})
+        models = set(provider_recommendations(provider, connection))
+        if connection is None or connection.uses_model_catalog:
+            models |= partners
+        for model in models:
+            assert _build_base(model).profile.get("supports_thinking"), model
 
 
 def test_chosen_subagent_model_is_kept() -> None:
