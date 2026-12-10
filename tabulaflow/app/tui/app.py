@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -36,6 +37,7 @@ from tabulaflow.app.config import (
     AppConfig,
     save_app_config,
 )
+from tabulaflow.app.chatgpt_usage import UsageLimitReached, describe_reset, usage_limit_reached
 from tabulaflow.app.credentials import activate_connections, mask_api_key
 from tabulaflow.app.model_catalog import ModelCatalog, VLLMModelDiscovery
 from tabulaflow.app.tui.rendering import build_resolved_output_card_views
@@ -195,9 +197,19 @@ def _model_provider_suffix(model: str | None) -> str:
     return f" ({provider})" if separator else ""
 
 
+def _usage_limit_message(limit: UsageLimitReached) -> str:
+    plan = f" ({limit.plan} plan)" if limit.plan else ""
+    message = f"ChatGPT usage limit reached{plan}."
+    if limit.resets_at is not None:
+        message += f" Resets {describe_reset(limit.resets_at, now=datetime.now().astimezone())}."
+    return f"{message} Switch provider in /config."
+
+
 def _format_agent_turn_failure(error: Exception, *, model: str | None = None) -> str:
     """Return a safe, actionable turn failure message."""
     chain = _exception_chain(error)
+    if limit := next(filter(None, map(usage_limit_reached, chain)), None):
+        return _usage_limit_message(limit)
     provider_suffix = _model_provider_suffix(model)
     is_model_failure = _is_model_request_failure(chain)
     status_code = _http_status_code(chain) if is_model_failure else None

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 
+from tabulaflow.app.chatgpt_usage import describe_reset
 from tabulaflow.app.tui.app import LLM_UNAVAILABLE_MESSAGE, _format_agent_turn_failure
 from tabulaflow.agents.llm import model_label
 
@@ -27,6 +30,18 @@ def test_agent_turn_failure_shows_provider_and_http_status() -> None:
 
     assert _format_agent_turn_failure(error, model="openai-responses:gpt-5") == (
         "Model provider (openai-responses) request failed (HTTP 429): Rate limit exceeded. Wait and retry."
+    )
+
+
+def test_agent_turn_failure_explains_a_reached_chatgpt_usage_limit() -> None:
+    resets_at = datetime.now(timezone.utc) + timedelta(days=20)
+    error = ModelHTTPError(
+        429, "gpt-6-luna", {"type": "usage_limit_reached", "plan_type": "free", "resets_at": int(resets_at.timestamp())}
+    )
+    reset = describe_reset(resets_at.replace(microsecond=0), now=datetime.now().astimezone())
+
+    assert _format_agent_turn_failure(error, model="openai-codex:gpt-6-luna") == (
+        f"ChatGPT usage limit reached (Free plan). Resets {reset}. Switch provider in /config."
     )
 
 
