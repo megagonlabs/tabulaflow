@@ -7,11 +7,17 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, ClassVar, Literal, Self
 
-import neo4j
 import pandas as pd
-from neo4j.graph import Graph, Node, Path as GraphPath, Relationship
-from neo4j.time import Date, DateTime, Duration, Time
 from pydantic import ValidationError
+
+from tabulaflow._extras import missing_extra
+
+try:
+    import neo4j
+    from neo4j.graph import Graph, Node, Path as GraphPath, Relationship
+    from neo4j.time import Date, DateTime, Duration, Time
+except ImportError as e:
+    raise missing_extra("neo4j") from e
 
 from tabulaflow.data.config import Neo4jConnectorConfig
 from tabulaflow.core.results import ErrorInfo, ExecResult, GraphResult, GraphResultEdge, GraphResultNode

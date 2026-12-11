@@ -7,7 +7,6 @@ from tabulaflow.research.benchmarks.beaver import BeaverDatasetLoader
 from tabulaflow.research.benchmarks.ambrosia_s import AMBROSIA_DATASET_INSTRUCTIONS, AmbrosiaSDatasetLoader
 from tabulaflow.research.benchmarks.bird_sql import BirdSQLDatasetLoader
 from tabulaflow.research.benchmarks.registry import select_tasks, selected_databases
-from tabulaflow.research.benchmarks import spider2_lite
 from tabulaflow.research.benchmarks.spider2_lite import Spider2LiteDatasetLoader, _DBInfo
 from tabulaflow.research.benchmarks.spider2_snow import Spider2SnowDatasetLoader
 from tabulaflow.research.types import GoldQuery, SimpleNL2QTask
@@ -126,7 +125,7 @@ async def test_spider2_reports_missing_bigquery_credentials(tmp_path: Path, monk
         raise DefaultCredentialsError("missing")  # type: ignore[no-untyped-call]
 
     monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
-    monkeypatch.setattr(spider2_lite, "google_auth_default", missing_credentials)
+    monkeypatch.setattr("google.auth.default", missing_credentials)
     loader = Spider2LiteDatasetLoader(directory=str(tmp_path), google_cloud_project="billing")
     db_info = _DBInfo(backend="bigquery", bq_project_datasets=[("data-project", "dataset")])
 

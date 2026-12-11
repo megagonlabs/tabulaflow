@@ -15,8 +15,7 @@ from pathlib import Path
 from urllib.parse import quote_plus
 from typing import Any, ClassVar, Literal, Optional
 import pandas as pd
-from google.auth import default as google_auth_default
-from google.auth.exceptions import DefaultCredentialsError
+from tabulaflow._extras import missing_extra
 from tabulaflow.core import ExecResult
 from tabulaflow.research.types import GoldQuery
 from tabulaflow.research.types import SimpleNL2QTask, NL2QDataset
@@ -372,6 +371,11 @@ class Spider2LiteDatasetLoader:
             if not os.path.isfile(google_application_credentials):
                 raise ValueError(f"Google application credentials not found: {google_application_credentials}")
         else:
+            try:
+                from google.auth import default as google_auth_default
+                from google.auth.exceptions import DefaultCredentialsError
+            except ImportError as e:
+                raise missing_extra("bigquery") from e
             try:
                 _, default_project = await asyncio.to_thread(google_auth_default)
             except DefaultCredentialsError:

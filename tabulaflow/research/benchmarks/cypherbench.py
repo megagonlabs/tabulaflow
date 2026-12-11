@@ -12,8 +12,14 @@ from pathlib import Path
 from typing import Any, ClassVar, Mapping
 
 from huggingface_hub import snapshot_download
-from neo4j import AsyncGraphDatabase
-from neo4j.exceptions import GqlError
+
+from tabulaflow._extras import missing_extra
+
+try:
+    from neo4j import AsyncGraphDatabase
+    from neo4j.exceptions import GqlError
+except ImportError as e:
+    raise missing_extra("neo4j") from e
 
 from tabulaflow.research.benchmarks.registry import dataset_registry, select_tasks, selected_databases
 from tabulaflow.research.benchmarks.installation import BenchmarkInstallation, ProgressCallback

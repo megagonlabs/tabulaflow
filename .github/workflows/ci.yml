@@ -156,6 +156,23 @@ jobs:
       - run: uv run playwright install --with-deps chromium
       - run: make test
 
+  slim-tests:
+    name: Slim package / Python 3.11
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.11"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      - run: make test-slim
+
   package:
     name: Package
     needs: classify
@@ -169,14 +186,17 @@ jobs:
         with:
           python-version: "3.13"
           enable-cache: true
-      - run: uv build --wheel --sdist
-      - run: uvx twine check dist/*
-      - run: uvx check-wheel-contents dist/*.whl
+      - run: uv build --package tabulaflow-slim --wheel --sdist --out-dir dist/slim
+      - run: uv build --package tabulaflow --wheel --sdist --out-dir dist/full
+      - run: uvx twine check dist/*/*
+      # The tabulaflow wheel holds no code, so only the slim wheel has contents to check.
+      - run: uvx check-wheel-contents dist/slim/*.whl
       - name: Smoke-test installed wheel
         run: |
-          wheel="$GITHUB_WORKSPACE/$(find dist -name '*.whl' -print -quit)"
+          full="$GITHUB_WORKSPACE/$(find dist/full -name '*.whl' -print -quit)"
+          slim="$GITHUB_WORKSPACE/$(find dist/slim -name '*.whl' -print -quit)"
           uv venv "$RUNNER_TEMP/smoke"
-          uv pip install --python "$RUNNER_TEMP/smoke/bin/python" "$wheel"
+          uv pip install --python "$RUNNER_TEMP/smoke/bin/python" "$full" "$slim"
           cd "$RUNNER_TEMP"
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/smoke/bin/python" \
             "$GITHUB_WORKSPACE/scripts/check_installed_package.py"
@@ -184,17 +204,18 @@ jobs:
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/smoke/bin/tabulaflow" benchmark list >/dev/null
       - name: Smoke-test uv tool installation
         run: |
-          wheel="$GITHUB_WORKSPACE/$(find dist -name '*.whl' -print -quit)"
+          full="$GITHUB_WORKSPACE/$(find dist/full -name '*.whl' -print -quit)"
+          slim="$GITHUB_WORKSPACE/$(find dist/slim -name '*.whl' -print -quit)"
           export UV_TOOL_DIR="$RUNNER_TEMP/tools"
           export UV_TOOL_BIN_DIR="$RUNNER_TEMP/tool-bin"
-          uv tool install "$wheel"
+          uv tool install "$full" --with "$slim"
           HOME="$RUNNER_TEMP/home" "$UV_TOOL_BIN_DIR/tabulaflow" --help >/dev/null
           HOME="$RUNNER_TEMP/home" "$UV_TOOL_BIN_DIR/tabulaflow" benchmark list >/dev/null
 
   check:
     name: Check
     if: always()
-    needs: [classify, docs, quality, linux-tests, macos-tests, package]
+    needs: [classify, docs, quality, linux-tests, macos-tests, slim-tests, package]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs
@@ -205,13 +226,14 @@ jobs:
           QUALITY_RESULT: ${{ needs.quality.result }}
           LINUX_RESULT: ${{ needs.linux-tests.result }}
           MACOS_RESULT: ${{ needs.macos-tests.result }}
+          SLIM_RESULT: ${{ needs.slim-tests.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
         run: |
           if [ "$CLASSIFY_RESULT" != success ] || [ "$DOCS_RESULT" != success ]; then
             exit 1
           fi
 
-          for result in "$QUALITY_RESULT" "$LINUX_RESULT" "$MACOS_RESULT" "$PACKAGE_RESULT"; do
+          for result in "$QUALITY_RESULT" "$LINUX_RESULT" "$MACOS_RESULT" "$SLIM_RESULT" "$PACKAGE_RESULT"; do
             if [ "$DOCS_ONLY" = true ]; then
               [ "$result" = success ] || [ "$result" = skipped ] || exit 1
             else
