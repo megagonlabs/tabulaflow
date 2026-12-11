@@ -264,7 +264,7 @@ def build_chart(
     transform/multi-view or an unsupported mark) returns a card directing the
     user to open it in the browser, rather than a misleading approximation.
     """
-    from tabulaflow.agents.tools.render_chart import (
+    from tabulaflow.app.tui.charts import (
         ChartNotRenderable,
         is_plotext_renderable,
         parse_vegalite_spec,
