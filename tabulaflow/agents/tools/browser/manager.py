@@ -7,6 +7,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tabulaflow._extras import missing_extra
+
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Playwright
 
@@ -128,9 +130,7 @@ class WebBrowserManager:
         try:
             from playwright.async_api import async_playwright
         except ImportError as e:
-            raise RuntimeError(
-                "playwright is not installed. Install with: uv add playwright && uv run playwright install chromium"
-            ) from e
+            raise missing_extra("browser") from e
         self._playwright = await async_playwright().start()
         try:
             if not Path(self._playwright.chromium.executable_path).is_file():

@@ -13,6 +13,12 @@ resolution-markers = [
     "python_full_version < '3.11.5'",
 ]
 
+[manifest]
+members = [
+    "tabulaflow",
+    "tabulaflow-slim",
+]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.6.1"
@@ -3835,54 +3841,110 @@ wheels = [
 [[package]]
 name = "tabulaflow"
 version = "0.5.0"
+source = { editable = "packages/tabulaflow" }
+dependencies = [
+    { name = "filelock" },
+    { name = "httpx2" },
+    { name = "markdown-it-py" },
+    { name = "plotext" },
+    { name = "pygments" },
+    { name = "rich" },
+    { name = "socksio" },
+    { name = "tabulaflow-slim", extra = ["anthropic", "bigquery", "browser", "google", "langfuse", "mysql", "neo4j", "openai", "phoenix", "postgres", "research", "snowflake", "xai"] },
+    { name = "textual", extra = ["syntax"] },
+    { name = "typer" },
+    { name = "webbrowser-open" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "filelock", specifier = ">=3.19.1" },
+    { name = "httpx2", specifier = ">=2.12.0" },
+    { name = "markdown-it-py", specifier = ">=4.0.0" },
+    { name = "plotext", specifier = ">=5.3.2,<6" },
+    { name = "pygments", specifier = ">=2.19.2" },
+    { name = "rich", specifier = ">=14.0.0" },
+    { name = "socksio", specifier = ">=1.0" },
+    { name = "tabulaflow-slim", extras = ["openai", "anthropic", "google", "xai", "postgres", "mysql", "snowflake", "bigquery", "neo4j", "browser", "research", "langfuse", "phoenix"], editable = "." },
+    { name = "textual", extras = ["syntax"], specifier = ">=8.2.8" },
+    { name = "typer", specifier = ">=0.15.0" },
+    { name = "webbrowser-open", specifier = ">=0.3.0" },
+]
+
+[[package]]
+name = "tabulaflow-slim"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiolimiter" },
     { name = "aiosqlite" },
-    { name = "arize-phoenix-otel" },
-    { name = "asyncmy" },
-    { name = "asyncpg" },
-    { name = "datasets" },
     { name = "duckdb" },
     { name = "duckdb-sqlalchemy" },
-    { name = "filelock" },
-    { name = "gdown" },
     { name = "genai-prices" },
-    { name = "google-cloud-bigquery-storage" },
     { name = "httpx" },
-    { name = "httpx2" },
-    { name = "huggingface-hub" },
     { name = "jinja2" },
-    { name = "langfuse" },
-    { name = "markdown-it-py" },
-    { name = "neo4j" },
-    { name = "opentelemetry-sdk" },
     { name = "pandas" },
     { name = "pillow" },
-    { name = "playwright" },
-    { name = "plotext" },
     { name = "pyarrow" },
     { name = "pydantic" },
-    { name = "pydantic-ai-slim", extra = ["anthropic", "google", "openai", "xai"] },
+    { name = "pydantic-ai-slim" },
     { name = "pydantic-settings" },
-    { name = "pygments" },
-    { name = "pymysql" },
     { name = "pypdf" },
     { name = "pyyaml" },
-    { name = "rich" },
-    { name = "snowflake-connector-python" },
-    { name = "snowflake-sqlalchemy" },
-    { name = "socksio" },
     { name = "sqlalchemy", extra = ["asyncio"] },
-    { name = "sqlalchemy-bigquery" },
-    { name = "sqlglot" },
     { name = "sqlparse" },
     { name = "tabulate" },
-    { name = "textual", extra = ["syntax"] },
+]
+
+[package.optional-dependencies]
+anthropic = [
+    { name = "pydantic-ai-slim", extra = ["anthropic"] },
+]
+bigquery = [
+    { name = "google-cloud-bigquery-storage" },
+    { name = "sqlalchemy-bigquery" },
+]
+browser = [
+    { name = "playwright" },
+]
+google = [
+    { name = "pydantic-ai-slim", extra = ["google"] },
+]
+langfuse = [
+    { name = "langfuse" },
+]
+mysql = [
+    { name = "asyncmy" },
+    { name = "pymysql" },
+]
+neo4j = [
+    { name = "neo4j" },
+]
+openai = [
+    { name = "pydantic-ai-slim", extra = ["openai"] },
+]
+phoenix = [
+    { name = "arize-phoenix-otel" },
+]
+postgres = [
+    { name = "asyncpg" },
+]
+research = [
+    { name = "datasets" },
+    { name = "gdown" },
+    { name = "huggingface-hub" },
+    { name = "opentelemetry-sdk" },
+    { name = "pydantic-ai-slim", extra = ["openai"] },
+    { name = "sqlglot" },
     { name = "tiktoken" },
     { name = "tqdm" },
-    { name = "typer" },
-    { name = "webbrowser-open" },
+]
+snowflake = [
+    { name = "snowflake-connector-python" },
+    { name = "snowflake-sqlalchemy" },
+]
+xai = [
+    { name = "pydantic-ai-slim", extra = ["xai"] },
 ]
 
 [package.dev-dependencies]
@@ -3893,6 +3955,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
+    { name = "tabulaflow" },
     { name = "types-pyyaml" },
     { name = "types-tabulate" },
 ]
@@ -3901,56 +3964,56 @@ docs = [
     { name = "mkdocs-redirects" },
     { name = "mkdocstrings", extra = ["python"] },
 ]
+test = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "aiolimiter", specifier = ">=1.2.1" },
     { name = "aiosqlite", specifier = ">=0.21.0" },
-    { name = "arize-phoenix-otel", specifier = ">=0.10.1" },
-    { name = "asyncmy", specifier = ">=0.2.11" },
-    { name = "asyncpg", specifier = ">=0.30.0" },
-    { name = "datasets", specifier = ">=4.4.2" },
+    { name = "arize-phoenix-otel", marker = "extra == 'phoenix'", specifier = ">=0.10.1" },
+    { name = "asyncmy", marker = "extra == 'mysql'", specifier = ">=0.2.11" },
+    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.30.0" },
+    { name = "datasets", marker = "extra == 'research'", specifier = ">=4.4.2" },
     { name = "duckdb", specifier = ">=1.5.5" },
     { name = "duckdb-sqlalchemy", specifier = ">=1.5.5.10,<1.6" },
-    { name = "filelock", specifier = ">=3.19.1" },
-    { name = "gdown", specifier = ">=6.1.0" },
+    { name = "gdown", marker = "extra == 'research'", specifier = ">=6.1.0" },
     { name = "genai-prices", specifier = ">=0.1.4,<0.3" },
-    { name = "google-cloud-bigquery-storage", specifier = ">=2.36.2" },
+    { name = "google-cloud-bigquery-storage", marker = "extra == 'bigquery'", specifier = ">=2.36.2" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "httpx2", specifier = ">=2.12.0" },
-    { name = "huggingface-hub", specifier = ">=0.36.0" },
+    { name = "huggingface-hub", marker = "extra == 'research'", specifier = ">=0.36.0" },
     { name = "jinja2", specifier = ">=3.1.6" },
-    { name = "langfuse", specifier = ">=5.1.0,<6" },
-    { name = "markdown-it-py", specifier = ">=4.0.0" },
-    { name = "neo4j", specifier = ">=5.28.0" },
-    { name = "opentelemetry-sdk", specifier = ">=1.45.2" },
+    { name = "langfuse", marker = "extra == 'langfuse'", specifier = ">=5.1.0,<6" },
+    { name = "neo4j", marker = "extra == 'neo4j'", specifier = ">=5.28.0" },
+    { name = "opentelemetry-sdk", marker = "extra == 'research'", specifier = ">=1.45.2" },
     { name = "pandas", specifier = ">=2.2.3" },
     { name = "pillow", specifier = ">=11.3.0" },
-    { name = "playwright", specifier = ">=1.59.0" },
-    { name = "plotext", specifier = ">=5.3.2,<6" },
+    { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.59.0" },
     { name = "pyarrow", specifier = ">=21.0.0" },
     { name = "pydantic", specifier = ">=2.12" },
-    { name = "pydantic-ai-slim", extras = ["anthropic", "google", "openai", "xai"], specifier = ">=2.80.0,<3" },
+    { name = "pydantic-ai-slim", specifier = ">=2.80.0,<3" },
+    { name = "pydantic-ai-slim", extras = ["anthropic"], marker = "extra == 'anthropic'" },
+    { name = "pydantic-ai-slim", extras = ["google"], marker = "extra == 'google'" },
+    { name = "pydantic-ai-slim", extras = ["openai"], marker = "extra == 'openai'" },
+    { name = "pydantic-ai-slim", extras = ["xai"], marker = "extra == 'xai'" },
     { name = "pydantic-settings", specifier = ">=2.11.0" },
-    { name = "pygments", specifier = ">=2.19.2" },
-    { name = "pymysql", specifier = ">=1.1.1" },
+    { name = "pymysql", marker = "extra == 'mysql'", specifier = ">=1.1.1" },
     { name = "pypdf", specifier = ">=6.16.1" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "rich", specifier = ">=14.0.0" },
-    { name = "snowflake-connector-python", specifier = ">=4.7.5" },
-    { name = "snowflake-sqlalchemy", specifier = ">=1.11.0" },
-    { name = "socksio", specifier = ">=1.0" },
+    { name = "snowflake-connector-python", marker = "extra == 'snowflake'", specifier = ">=4.7.5" },
+    { name = "snowflake-sqlalchemy", marker = "extra == 'snowflake'", specifier = ">=1.11.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.45,<2.1" },
-    { name = "sqlalchemy-bigquery", specifier = ">=1.11.0" },
-    { name = "sqlglot", specifier = ">=30.29.0,<31" },
+    { name = "sqlalchemy-bigquery", marker = "extra == 'bigquery'", specifier = ">=1.11.0" },
+    { name = "sqlglot", marker = "extra == 'research'", specifier = ">=30.29.0,<31" },
     { name = "sqlparse", specifier = ">=0.6.0" },
+    { name = "tabulaflow-slim", extras = ["openai"], marker = "extra == 'research'" },
     { name = "tabulate", specifier = ">=0.9.0" },
-    { name = "textual", extras = ["syntax"], specifier = ">=8.2.8" },
-    { name = "tiktoken", specifier = ">=0.12.0" },
-    { name = "tqdm", specifier = ">=4.67.1" },
-    { name = "typer", specifier = ">=0.15.0" },
-    { name = "webbrowser-open", specifier = ">=0.3.0" },
+    { name = "tiktoken", marker = "extra == 'research'", specifier = ">=0.12.0" },
+    { name = "tqdm", marker = "extra == 'research'", specifier = ">=4.67.1" },
 ]
+provides-extras = ["openai", "anthropic", "google", "xai", "postgres", "mysql", "snowflake", "bigquery", "neo4j", "browser", "research", "langfuse", "phoenix"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -3960,6 +4023,7 @@ dev = [
     { name = "pytest", specifier = ">=8.4.0" },
     { name = "pytest-asyncio", specifier = ">=1.0.0" },
     { name = "ruff", specifier = ">=0.11.10,<0.18" },
+    { name = "tabulaflow", editable = "packages/tabulaflow" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20260518" },
     { name = "types-tabulate", specifier = ">=0.9.0" },
 ]
@@ -3967,6 +4031,10 @@ docs = [
     { name = "mkdocs-material", specifier = ">=9.7.7" },
     { name = "mkdocs-redirects", specifier = ">=1.2.2" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=1.0.6" },
+]
+test = [
+    { name = "pytest", specifier = ">=8.4.0" },
+    { name = "pytest-asyncio", specifier = ">=1.0.0" },
 ]
 
 [[package]]

@@ -3,10 +3,10 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tabulaflow"
+name = "tabulaflow-slim"
 authors = [{ name = "Megagon Labs" }]
 version = "0.5.0"
-description = "An interactive data agent, Python library, and text-to-query research toolkit"
+description = "The TabulaFlow Python library and research toolkit, with optional extras"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "LicenseRef-Megagon-BSD-3-Clause-Attribution"
@@ -26,54 +26,50 @@ classifiers = [
 dependencies = [
     "aiolimiter>=1.2.1",
     "aiosqlite>=0.21.0",
-    "arize-phoenix-otel>=0.10.1",
-    "asyncmy>=0.2.11",
-    "asyncpg>=0.30.0",
-    "datasets>=4.4.2",
-    "huggingface-hub>=0.36.0",
+    "duckdb>=1.5.5",
+    "duckdb-sqlalchemy>=1.5.5.10,<1.6",
     "genai-prices>=0.1.4,<0.3",
     "httpx>=0.28.1",
-    "httpx2>=2.12.0",
     "jinja2>=3.1.6",
-    "langfuse>=5.1.0,<6",
     "pandas>=2.2.3",
     "pillow>=11.3.0",
     "pyarrow>=21.0.0",
     "pydantic>=2.12",
-    "pydantic-ai-slim[anthropic,google,openai,xai]>=2.80.0,<3",
+    "pydantic-ai-slim>=2.80.0,<3",
     "pydantic-settings>=2.11.0",
-    "pymysql>=1.1.1",
-    "snowflake-connector-python>=4.7.5",
-    "snowflake-sqlalchemy>=1.11.0",
-    "sqlalchemy[asyncio]>=2.0.45,<2.1",
-    "sqlalchemy-bigquery>=1.11.0",
-    "sqlglot>=30.29.0,<31",
-    "sqlparse>=0.6.0",
-    "socksio>=1.0",
-    "tabulate>=0.9.0",
-    "tqdm>=4.67.1",
-    "google-cloud-bigquery-storage>=2.36.2",
-    "duckdb>=1.5.5",
-    "neo4j>=5.28.0",
-    "duckdb-sqlalchemy>=1.5.5.10,<1.6",
-    "typer>=0.15.0",
-    "rich>=14.0.0",
-    "textual[syntax]>=8.2.8",
-    "plotext>=5.3.2,<6",  # plotext 6 rewrote its API
-    "playwright>=1.59.0",
-    "webbrowser-open>=0.3.0",
-    "pyyaml>=6.0.3",
     "pypdf>=6.16.1",
-    "pygments>=2.19.2",
-    "markdown-it-py>=4.0.0",
-    "tiktoken>=0.12.0",
-    "gdown>=6.1.0",
-    "filelock>=3.19.1",
-    "opentelemetry-sdk>=1.45.2",
+    "pyyaml>=6.0.3",
+    "sqlalchemy[asyncio]>=2.0.45,<2.1",
+    "sqlparse>=0.6.0",
+    "tabulate>=0.9.0",
 ]
 
-[project.scripts]
-tabulaflow = "tabulaflow.cli:main"
+[project.optional-dependencies]
+# Models
+openai = ["pydantic-ai-slim[openai]"]
+anthropic = ["pydantic-ai-slim[anthropic]"]
+google = ["pydantic-ai-slim[google]"]
+xai = ["pydantic-ai-slim[xai]"]
+# Data sources
+postgres = ["asyncpg>=0.30.0"]
+mysql = ["asyncmy>=0.2.11", "pymysql>=1.1.1"]
+snowflake = ["snowflake-connector-python>=4.7.5", "snowflake-sqlalchemy>=1.11.0"]
+bigquery = ["sqlalchemy-bigquery>=1.11.0", "google-cloud-bigquery-storage>=2.36.2"]
+neo4j = ["neo4j>=5.28.0"]
+# Features
+browser = ["playwright>=1.59.0"]
+research = [
+    "tabulaflow-slim[openai]",
+    "datasets>=4.4.2",
+    "gdown>=6.1.0",
+    "huggingface-hub>=0.36.0",
+    "opentelemetry-sdk>=1.45.2",
+    "sqlglot>=30.29.0,<31",
+    "tiktoken>=0.12.0",
+    "tqdm>=4.67.1",
+]
+langfuse = ["langfuse>=5.1.0,<6"]
+phoenix = ["arize-phoenix-otel>=0.10.1"]
 
 [project.urls]
 Homepage = "https://megagonlabs.github.io/tabulaflow/"
@@ -113,11 +109,15 @@ include = ["tabulaflow/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
 select = ["E4", "E7", "E9", "F"]
 
 [dependency-groups]
-dev = [
-    "mypy>=1.15.0",
-    "ruff>=0.11.10,<0.18",
+test = [
     "pytest>=8.4.0",
     "pytest-asyncio>=1.0.0",
+]
+dev = [
+    { include-group = "test" },
+    "tabulaflow",
+    "mypy>=1.15.0",
+    "ruff>=0.11.10,<0.18",
     "ipython",
     "types-tabulate>=0.9.0",
     "types-pyyaml>=6.0.12.20260518",
@@ -128,6 +128,12 @@ docs = [
     "mkdocs-redirects>=1.2.2",
     "mkdocstrings[python]>=1.0.6",
 ]
+
+[tool.uv.workspace]
+members = ["packages/tabulaflow"]
+
+[tool.uv.sources]
+tabulaflow = { workspace = true }
 
 [tool.mypy]
 strict = true

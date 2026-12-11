@@ -11,7 +11,6 @@ import re
 from typing import ClassVar
 
 from tabulaflow.data import DataConnector
-from tabulaflow.data.neo4j import Neo4jConnector
 from tabulaflow.research.metrics.registry import metric_registry
 from tabulaflow.research.metrics.utils import get_final_gold_query, get_final_pred_query
 from tabulaflow.research.types import NL2QTaskOutput, NumericOrNull
@@ -159,6 +158,8 @@ class PSJS:
 
         if pred_cypher == target_cypher:
             return 1.0
+
+        from tabulaflow.data.neo4j import Neo4jConnector
 
         if not isinstance(db_connector, Neo4jConnector):
             raise TypeError(f"PSJS requires a Neo4jConnector, got {type(db_connector)}")

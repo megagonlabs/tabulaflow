@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tabulaflow"
+authors = [{ name = "Megagon Labs" }]
+version = "0.5.0"
+description = "An interactive data agent, Python library, and text-to-query research toolkit"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LicenseRef-Megagon-BSD-3-Clause-Attribution"
+license-files = ["LICENSE"]
+keywords = ["data-agent", "database", "nl2sql", "text-to-query", "text-to-sql"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "tabulaflow-slim[openai,anthropic,google,xai,postgres,mysql,snowflake,bigquery,neo4j,browser,research,langfuse,phoenix]==0.5.0",
+    "filelock>=3.19.1",
+    "httpx2>=2.12.0",
+    "markdown-it-py>=4.0.0",
+    "plotext>=5.3.2,<6",  # plotext 6 rewrote its API
+    "pygments>=2.19.2",
+    "rich>=14.0.0",
+    "socksio>=1.0",
+    "textual[syntax]>=8.2.8",
+    "typer>=0.15.0",
+    "webbrowser-open>=0.3.0",
+]
+
+[project.scripts]
+tabulaflow = "tabulaflow.cli:main"
+
+[project.urls]
+Homepage = "https://megagonlabs.github.io/tabulaflow/"
+Documentation = "https://megagonlabs.github.io/tabulaflow/"
+Repository = "https://github.com/megagonlabs/tabulaflow"
+Issues = "https://github.com/megagonlabs/tabulaflow/issues"
+Changelog = "https://github.com/megagonlabs/tabulaflow/releases"
+
+[tool.setuptools]
+packages = []
+
+[tool.uv.sources]
+tabulaflow-slim = { workspace = true }

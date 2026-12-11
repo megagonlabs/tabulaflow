@@ -37,15 +37,18 @@ jobs:
           import os
           import tomllib
 
-          with open("pyproject.toml", "rb") as file:
-              version = tomllib.load(file)["project"]["version"]
           tag = os.environ["RELEASE_TAG"]
-          if tag != f"v{version}":
-              raise SystemExit(f"Release tag {tag!r} does not match package version {version!r}")
+          for path in ("pyproject.toml", "packages/tabulaflow/pyproject.toml"):
+              with open(path, "rb") as file:
+                  version = tomllib.load(file)["project"]["version"]
+              if tag != f"v{version}":
+                  raise SystemExit(f"Release tag {tag!r} does not match {path} version {version!r}")
           PY
-      - run: uv build --wheel --sdist
-      - run: uvx twine check dist/*
-      - run: uvx check-wheel-contents dist/*.whl
+      - run: uv build --package tabulaflow-slim --wheel --sdist --out-dir dist/slim
+      - run: uv build --package tabulaflow --wheel --sdist --out-dir dist/full
+      - run: uvx twine check dist/*/*
+      # The tabulaflow wheel holds no code, so only the slim wheel has contents to check.
+      - run: uvx check-wheel-contents dist/slim/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-package-distributions
@@ -65,7 +68,13 @@ jobs:
         with:
           name: python-package-distributions
           path: dist/
+      # Publish tabulaflow-slim first so tabulaflow never pins a version missing from PyPI.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/slim/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/full/
 
   docs:
     name: Deploy documentation

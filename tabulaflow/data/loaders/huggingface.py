@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from importlib.util import find_spec
 import json
 import logging
 import os
@@ -362,6 +363,8 @@ async def _load_hf_via_datasets_lib(
     """
     from tabulaflow.data.loaders._runner import run_loader_subprocess
 
+    if find_spec("datasets") is None:
+        raise ImportError(f'Loading {dataset_id!r} requires the "datasets" package: pip install datasets')
     logger.info(
         "Falling back to datasets library for '%s' (not available via datasets-server)",
         dataset_id,

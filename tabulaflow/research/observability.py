@@ -16,6 +16,7 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_ON, Decision, ParentBased, S
 from opentelemetry.trace import Link, SpanKind, TraceState
 from opentelemetry.util.types import AttributeValue
 
+from tabulaflow._extras import missing_extra
 from tabulaflow.agents import instrument_agents
 from tabulaflow.research.types import NL2QTask
 
@@ -82,12 +83,18 @@ def configure_research_observability() -> None:
             return
 
         if os.getenv("PHOENIX_COLLECTOR_ENDPOINT"):
-            from phoenix.otel import register
+            try:
+                from phoenix.otel import register
+            except ImportError as e:
+                raise missing_extra("phoenix") from e
 
             register(project_name="default", sampler=_ResearchSampler())
 
         if os.getenv("LANGFUSE_HOST"):
-            from langfuse import Langfuse
+            try:
+                from langfuse import Langfuse
+            except ImportError as e:
+                raise missing_extra("langfuse") from e
 
             langfuse = Langfuse(should_export_span=_should_export_langfuse_span)
             if langfuse.auth_check():

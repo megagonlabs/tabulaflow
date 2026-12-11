@@ -117,6 +117,7 @@ from sqlalchemy.engine.url import URL as SQLAlchemyURL
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.pool import QueuePool, StaticPool
 from sqlalchemy import create_engine, event, select, func, distinct, inspect, text
+from tabulaflow._extras import missing_extra
 from tabulaflow.core.dataframe import dataframe_to_arrow, normalize_dataframe
 from tabulaflow.core.results import ErrorInfo, ExecResult
 from tabulaflow.core.schema import (
@@ -155,6 +156,17 @@ _SQL_DIALECT_BY_BACKEND: dict[str, str] = {
     "mariadb": "mysql",
     "mssql": "tsql",
     "yugabytedb": "postgresql",
+}
+
+# SQLAlchemy drivers installed by a ``tabulaflow-slim`` extra.
+_DRIVER_EXTRAS: dict[str, str] = {
+    "bigquery": "bigquery",
+    "mariadb+asyncmy": "mysql",
+    "mariadb+pymysql": "mysql",
+    "mysql+asyncmy": "mysql",
+    "mysql+pymysql": "mysql",
+    "postgresql+asyncpg": "postgres",
+    "snowflake": "snowflake",
 }
 
 # Keywords that mark a statement as data-modifying.  Used by the
@@ -1113,6 +1125,8 @@ class ThrottledEngine:
             else:
                 engine = create_engine(url, **engine_kwargs)
         except (ModuleNotFoundError, NoSuchModuleError) as exc:
+            if extra := _DRIVER_EXTRAS.get(url.drivername):
+                raise missing_extra(extra) from exc
             raise RuntimeError(
                 f"SQLAlchemy cannot load a driver for URL scheme {url.drivername!r}; "
                 "install its dialect and DBAPI package, or check the URL scheme"

@@ -28,6 +28,12 @@ lint-arch:
 test:
 	uv run pytest tests/
 
+# Runs in its own environment with only tabulaflow-slim[openai] installed.
+.PHONY: test-slim
+test-slim:
+	UV_PROJECT_ENVIRONMENT=.venv-slim uv run --no-default-groups --group test --extra openai \
+		pytest tests/test_extras.py tests/test_docs_library_guides.py
+
 
 .PHONY: test-bird-direct-prompting
 test-bird-direct-prompting:
