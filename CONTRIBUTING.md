@@ -23,7 +23,14 @@ make lint
 make mypy
 make lint-arch
 make test
+make test-slim
 ```
+
+`make test-slim` checks that `tabulaflow-slim` works without its optional
+extras. The repository builds two packages: `tabulaflow-slim` (the root project,
+which holds the code) and `tabulaflow` (`packages/tabulaflow`, which installs
+`tabulaflow-slim` with every extra plus the application). A release bumps the
+version in both `pyproject.toml` files and in the `tabulaflow-slim==` pin.
 
 Use `make format` to apply Ruff formatting and safe lint fixes. Keep changes
 focused, update documentation for user-visible behavior, and never include API
