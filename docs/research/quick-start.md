@@ -87,6 +87,38 @@ research code:
     pip install tabulaflow
     ```
 
+This is the recommended setup for research: it includes every benchmark's
+dependencies and the `tabulaflow benchmark` commands.
+
+### Install only what you need
+
+`tabulaflow-slim[research]` installs the research toolkit with OpenAI models,
+without the application. Some benchmarks also need a database extra:
+
+=== "uv"
+
+    ```bash
+    uv add "tabulaflow-slim[research,mysql]"
+    ```
+
+=== "pip"
+
+    ```bash
+    pip install "tabulaflow-slim[research,mysql]"
+    ```
+
+| Benchmark | Extras |
+| --- | --- |
+| BIRD-SQL, Spider 2.0 dbt, AMBROSIA, ARCS | `research` |
+| Beaver | `research,mysql` |
+| CypherBench | `research,neo4j` |
+| Spider 2.0 Snow | `research,snowflake` |
+| Spider 2.0 Lite | `research,bigquery,snowflake` |
+
+For the `tabulaflow benchmark` commands, install the CLI separately with
+`uv tool install tabulaflow`. For other models and features, see
+[all extras](../library/quick-start.md#install-only-what-you-need).
+
 ## Explore the toolkit
 
 - [Benchmarks](benchmarks.md): choose, install, and load benchmark tasks.

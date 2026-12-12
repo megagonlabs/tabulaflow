@@ -87,9 +87,31 @@ own code:
     pip install tabulaflow
     ```
 
-The default installation includes the complete dependency set for the Python
-library and the `tabulaflow` data-agent application (Chromium is installed
-separately when web browsing is needed). Advanced library users who manage
-their own dependencies can instead run `uv pip install --no-deps tabulaflow` or
-`pip install --no-deps tabulaflow`, then install the packages required by the
-APIs and connectors they use.
+This installs everything: the Python library, every model provider and data
+connector, and the `tabulaflow` data-agent application.
+
+### Install only what you need
+
+`tabulaflow-slim` is the same library without the application. Choose its
+extras for the models, data sources, and features you use:
+
+=== "uv"
+
+    ```bash
+    uv add "tabulaflow-slim[openai,postgres]"
+    ```
+
+=== "pip"
+
+    ```bash
+    pip install "tabulaflow-slim[openai,postgres]"
+    ```
+
+| Category | Extras |
+| --- | --- |
+| Models | `openai`, `anthropic`, `google`, `xai` |
+| Data sources | `postgres`, `mysql`, `snowflake`, `bigquery`, `neo4j` |
+| Features | `browser`, `research`, `langfuse`, `phoenix` |
+
+Files, SQLite, DuckDB, SPARQL, and Hugging Face datasets need no extra.
+Using a feature without its extra raises an error naming the extra to install.

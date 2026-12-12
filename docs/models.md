@@ -64,6 +64,10 @@ export ANTHROPIC_API_KEY="your-api-key"
     tabulaflow benchmark run bird-sql --split dev --llm anthropic:claude-sonnet-5
     ```
 
+With [`tabulaflow-slim`](library/quick-start.md#install-only-what-you-need), install
+the provider's extra: `openai`, `anthropic`, `google`, or `xai`. The `openai`
+extra also covers OpenAI-compatible providers such as DeepSeek and OpenRouter.
+
 ## Supported providers
 
 | Provider | Connect in the app | Environment variables | Model prefix |
