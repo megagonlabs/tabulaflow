@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tabulaflow-slim"
 authors = [{ name = "Megagon Labs" }]
-version = "0.5.0"
+version = "0.6.0"
 description = "The TabulaFlow Python library and research toolkit, with optional extras"
 readme = "README.md"
 requires-python = ">=3.11"
