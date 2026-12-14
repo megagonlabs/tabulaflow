@@ -16,7 +16,7 @@ from tabulaflow.app.tui.theme import (
     KEY_HINT,
     PK_MARKER,
 )
-from tabulaflow.app.tui.screens.results import DataBrowserScreen
+from tabulaflow.app.tui.screens.results import DATA_BROWSER_PAGE_SIZE, DataBrowserScreen
 
 _NODE_KIND_SOURCE = "source"
 _NODE_KIND_SCHEMA = "schema"
@@ -39,9 +39,23 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from typing import Any
 
+    import pandas as pd
+
     from tabulaflow.data.registry import DataConnectorRegistry
     from tabulaflow.data.protocols import DataConnector
     from tabulaflow.core import SQLTableSchema
+
+
+def _browse_key(table: SQLTableSchema, backend: str) -> tuple[str, ...]:
+    if table.is_view or backend in {"bigquery", "snowflake"}:
+        return ()
+    if table.primary_key and (
+        backend != "sqlite" or all(not col.nullable for col in table.columns if col.name in table.primary_key)
+    ):
+        return tuple(table.primary_key)
+    rowid_aliases = {"duckdb": ("rowid",), "sqlite": ("rowid", "_rowid_", "oid")}.get(backend, ())
+    column_names = {col.name.lower() for col in table.columns}
+    return next(((alias,) for alias in rowid_aliases if alias not in column_names), ())
 
 
 class _NodeData:
@@ -178,11 +192,9 @@ class SchemaBrowserScreen(Screen[None]):
         Binding("escape,ctrl+c", "close_browser", "Back", show=True),
         Binding("left", "collapse_node", "Collapse", show=False, priority=True),
         Binding("right", "expand_node", "Expand", show=False, priority=True),
-        Binding("enter", "open_preview", "Preview table", show=False, priority=True),
+        Binding("enter", "browse_table", "Browse table", show=False, priority=True),
         Binding("r", "refresh_schema", "Refresh", show=True),
     ]
-
-    _PREVIEW_ROW_CAP = 50
 
     def __init__(
         self,
@@ -611,8 +623,8 @@ class SchemaBrowserScreen(Screen[None]):
             label.append(f"  {count:,} rows", style="dim")
         return label
 
-    async def action_open_preview(self) -> None:
-        """Open a live, capped preview of the selected table or view."""
+    async def action_browse_table(self) -> None:
+        """Open the first page of the selected SQL table or view."""
         from textual.widgets import Tree
 
         from tabulaflow.core import SQLSchema
@@ -632,9 +644,6 @@ class SchemaBrowserScreen(Screen[None]):
         assert isinstance(connector, SQLConnector)
         schema = connector.schema
         assert isinstance(schema, SQLSchema)
-        # SQLSchema implies a SQL connector; the live preview path uses
-        # SQLAlchemy ``Executable`` which only ``SQLConnector``
-        # accepts.
         assert node_data.table_name is not None
         table = next(
             (t for t in schema.tables if t.name == node_data.table_name and t.schema_name == node_data.schema_name),
@@ -643,22 +652,52 @@ class SchemaBrowserScreen(Screen[None]):
         if table is None:
             return
 
-        import pandas as pd
         import sqlalchemy
 
-        tbl = sqlalchemy.table(
-            node_data.table_name,
-            schema=node_data.schema_name,
-        )
-        stmt = sqlalchemy.select("*").select_from(tbl).limit(self._PREVIEW_ROW_CAP)
-        self._status.update(Text("Loading preview...", style="dim"))
-        result = await connector.run_query_async(stmt, timeout=30)
-        if result.error is not None:
-            msg = result.error.message.replace("\n", " ").strip()
-            self._status.update(Text.from_markup(f"[{ERROR}]Preview error:[/] {msg}"))
+        tbl = sqlalchemy.table(table.name, schema=table.schema_name)
+        key = _browse_key(table, connector.backend)
+        max_rows = connector.config.max_result_rows or DATA_BROWSER_PAGE_SIZE + 1
+        page_size = min(DATA_BROWSER_PAGE_SIZE, max(1, max_rows - 1))
+        fetch_size = min(page_size + 1, max_rows)
+
+        async def fetch_page(offset: int, column: str | None, reverse: bool) -> tuple[pd.DataFrame, bool]:
+            order: list[sqlalchemy.ColumnElement[Any]] = []
+            if column is not None:
+                sort: sqlalchemy.ColumnElement[Any] = sqlalchemy.column(column)
+                order.append(sort.desc() if reverse else sort.asc())
+            order.extend(sqlalchemy.column(name).asc() for name in key if name != column)
+            if not order and connector.backend == "mssql":
+                order.append(sqlalchemy.literal_column("(SELECT NULL)"))
+            statement = (
+                sqlalchemy.select("*")
+                .select_from(tbl)
+                .order_by(*order)
+                .limit(sqlalchemy.bindparam("page_limit", type_=sqlalchemy.Integer))
+                .offset(sqlalchemy.bindparam("page_offset", type_=sqlalchemy.Integer))
+            )
+
+            async def fetch_rows(start: int) -> pd.DataFrame:
+                result = await connector.run_query_async(
+                    statement, {"page_limit": fetch_size, "page_offset": start}, timeout=30
+                )
+                if result.error is not None:
+                    raise RuntimeError(result.error.message)
+                assert result.df is not None
+                return result.df
+
+            rows = await fetch_rows(offset)
+            has_next = len(rows) > page_size
+            if fetch_size == page_size and len(rows) == page_size:
+                has_next = not (await fetch_rows(offset + page_size)).empty
+            return rows.iloc[:page_size], has_next
+
+        self._status.update(Text("Loading table…", style="dim"))
+        try:
+            df, has_next = await fetch_page(0, None, False)
+        except RuntimeError as exc:
+            self._status.update(Text(f"Could not load table: {' '.join(str(exc).splitlines())}", style=ERROR))
             return
         self._update_status()
-        df = result.df if result.df is not None else pd.DataFrame()
 
         count = self._row_count(node_data.alias, table)
         title = (
@@ -684,7 +723,10 @@ class SchemaBrowserScreen(Screen[None]):
             DataBrowserScreen(
                 title=title,
                 df=df,
-                is_preview=True,
+                page_size=page_size,
+                fetch_page=fetch_page,
+                has_next=has_next,
+                stable_order=bool(key),
                 total_rows=count,
                 count_rows=count_rows if count is None else None,
             )
@@ -768,7 +810,7 @@ class SchemaBrowserScreen(Screen[None]):
         self._update_status()
         self._update_hint()
 
-    def _cursor_has_preview(self) -> bool:
+    def _cursor_has_table(self) -> bool:
         """Return True if the cursor is on a SQL relation."""
         from textual.widgets import Tree
 
@@ -859,10 +901,10 @@ class SchemaBrowserScreen(Screen[None]):
         hint = Text()
         hint.append("Esc", style=KEY_HINT)
         hint.append(" Back", style=hint_fg)
-        if self._cursor_has_preview():
+        if self._cursor_has_table():
             hint.append("    ", style=hint_fg)
             hint.append("↵", style=KEY_HINT)
-            hint.append(" Preview table", style=hint_fg)
+            hint.append(" Browse table", style=hint_fg)
         hint.append("    ", style=hint_fg)
         hint.append("R", style=KEY_HINT)
         hint.append(" Refresh", style=hint_fg)

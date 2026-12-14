@@ -21,6 +21,7 @@ from tabulaflow.app.theme import (
 from tabulaflow.app.tui.theme import (
     ERROR,
     KEY_HINT,
+    KEY_HINT_DIM,
     configure_code_text_area,
 )
 from tabulaflow.app.tui.cells import format_media_cell, normalize_cell_value
@@ -29,10 +30,15 @@ from tabulaflow.core.media import extract_media_bytes
 
 if TYPE_CHECKING:
     import pandas as pd
+    from textual.worker import Worker
+
+
+DATA_BROWSER_PAGE_SIZE = 50
+_FetchPage = Callable[[int, str | None, bool], Awaitable[tuple["pd.DataFrame", bool]]]
 
 
 class DataBrowserScreen(Screen[None]):
-    """Full-screen browser for inspecting query result rows."""
+    """Inspect a materialized result or page through a live SQL table."""
 
     DEFAULT_CSS = """
     DataBrowserScreen {
@@ -136,20 +142,27 @@ class DataBrowserScreen(Screen[None]):
         *,
         title: str,
         df: "pd.DataFrame",
-        page_size: int = 50,
-        is_preview: bool = False,
+        page_size: int = DATA_BROWSER_PAGE_SIZE,
+        fetch_page: _FetchPage | None = None,
+        has_next: bool = False,
+        stable_order: bool = True,
         total_rows: int | None = None,
         count_rows: Callable[[], Awaitable[int | None]] | None = None,
     ) -> None:
         super().__init__()
         self._title = title
         self._df = df
-        self._is_preview = is_preview
+        self._fetch_page = fetch_page
+        self._stable_order = stable_order
         self._total_rows = total_rows
         self._count_rows = count_rows
         self._counting = count_rows is not None
+        self._count_worker: Worker[None] | None = None
         self._page_size = max(1, page_size)
         self._page_index = 0
+        self._has_next = has_next
+        self._loading_page = False
+        self._page_message: Text | None = None
         self._sorted_column: str | None = None
         self._sort_reverse = False
         self._table: DataTable[Text] = DataTable(
@@ -176,7 +189,7 @@ class DataBrowserScreen(Screen[None]):
         self._table.focus()
         self._render_page()
         if self._count_rows is not None:
-            self._load_total_rows()
+            self._count_worker = self._load_total_rows()
 
     @work
     async def _load_total_rows(self) -> None:
@@ -203,16 +216,13 @@ class DataBrowserScreen(Screen[None]):
         if col_idx <= 0:
             return
         df_col = col_idx - 1
-        if df_col >= len(self._df.columns):
+        page_df = self._page_df
+        if df_col >= len(page_df.columns) or row_idx >= len(page_df):
             return
-        start = self._page_index * self._page_size
-        df_row = start + row_idx
-        if df_row >= len(self._df):
-            return
-        col_name = str(self._df.columns[df_col])
-        raw_value = self._df.iloc[df_row, df_col]
-        row_number = df_row + 1
-        dtype_str = self._describe_dtype(self._df[col_name])
+        col_name = str(page_df.columns[df_col])
+        raw_value = page_df.iloc[row_idx, df_col]
+        row_number = self._page_offset + row_idx + 1
+        dtype_str = self._describe_dtype(self._df.iloc[:, df_col])
 
         self._status.update(Text("Loading cell...", style="dim"))
         # Wait until Textual has actually painted the new status before we
@@ -241,6 +251,10 @@ class DataBrowserScreen(Screen[None]):
         )
 
     def action_next_page(self) -> None:
+        if self._fetch_page is not None:
+            if self._has_next:
+                self._request_live_page(self._page_index + 1, self._sorted_column, self._sort_reverse)
+            return
         if self._page_index < self._max_page_index:
             self._page_index += 1
         else:
@@ -248,16 +262,59 @@ class DataBrowserScreen(Screen[None]):
         self._render_page()
 
     def action_prev_page(self) -> None:
+        if self._fetch_page is not None:
+            if self._page_index > 0:
+                self._request_live_page(self._page_index - 1, self._sorted_column, self._sort_reverse)
+            return
         if self._page_index > 0:
             self._page_index -= 1
         else:
             self._page_index = self._max_page_index
         self._render_page()
 
+    def _request_live_page(self, page_index: int, column: str | None, reverse: bool) -> None:
+        if self._loading_page:
+            return
+        if self._counting and self._count_worker is not None:
+            self._count_worker.cancel()
+            self._counting = False
+        self._loading_page = True
+        self._page_message = None
+        self._update_status()
+        self._load_live_page(page_index, column, reverse)
+
+    @work
+    async def _load_live_page(self, page_index: int, column: str | None, reverse: bool) -> None:
+        assert self._fetch_page is not None
+        try:
+            df, has_next = await self._fetch_page(page_index * self._page_size, column, reverse)
+        except RuntimeError as exc:
+            self._page_message = Text(f"Could not load page: {' '.join(str(exc).splitlines())}", style=ERROR)
+        else:
+            if df.empty and page_index > self._page_index:
+                self._has_next = False
+                self._page_message = Text("No more rows; the table may have changed", style="dim")
+            else:
+                self._df = df
+                self._has_next = has_next
+                self._page_index = page_index
+                self._sorted_column = column
+                self._sort_reverse = reverse
+        finally:
+            self._loading_page = False
+
+        if self._page_message is None:
+            self._render_page()
+        else:
+            self._update_status()
+            self._update_hint()
+
     async def action_send_table_to_browser_pane(self) -> None:
         """Render the current DataFrame payload and send it to the browser pane."""
         import asyncio
 
+        df = self._df
+        title = self._title if self._fetch_page is None else f"{self._title} · Page {self._page_index + 1}"
         self._set_status_message(Text("Sending...", style="dim"))
         painted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
@@ -270,7 +327,7 @@ class DataBrowserScreen(Screen[None]):
         from tabulaflow.app.tui.app import TabulaflowApp
 
         app = cast(TabulaflowApp, self.app)
-        if app.show_table_in_browser_pane(self._df, title=self._title):
+        if app.show_table_in_browser_pane(df, title=title):
             self._set_status_message(Text("sent to browser pane", style="dim"))
         else:
             self._set_status_message(Text("browser pane unavailable", style=ERROR))
@@ -284,15 +341,23 @@ class DataBrowserScreen(Screen[None]):
         return len(self._df)
 
     @property
+    def _page_offset(self) -> int:
+        return self._page_index * self._page_size
+
+    @property
+    def _page_df(self) -> "pd.DataFrame":
+        if self._fetch_page is not None:
+            return self._df
+        return self._df.iloc[self._page_offset : self._page_offset + self._page_size]
+
+    @property
     def _max_page_index(self) -> int:
         if self._num_rows == 0:
             return 0
         return (self._num_rows - 1) // self._page_size
 
     def _render_page(self) -> None:
-        start = self._page_index * self._page_size
-        end = min(start + self._page_size, self._num_rows)
-        page_df = self._df.iloc[start:end]
+        page_df = self._page_df
 
         header_labels = ["#"]
         for col in page_df.columns:
@@ -307,7 +372,7 @@ class DataBrowserScreen(Screen[None]):
         self._table.add_columns(*header_labels)
 
         for local_idx, row in enumerate(page_df.itertuples(index=False, name=None), start=1):
-            row_number = start + local_idx
+            row_number = self._page_offset + local_idx
             row_label = Text(f"{row_number:,}", justify="right")
             cells = [row_label] + [self._format_cell(v) for v in row]
             self._table.add_row(*cells)
@@ -320,18 +385,15 @@ class DataBrowserScreen(Screen[None]):
         summary = self._row_summary()
         num_columns = len(self._df.columns)
         summary += f" · {num_columns} {'column' if num_columns == 1 else 'columns'}"
-        if self._is_preview:
-            if self._counting:
-                summary += " · counting…"
-            elif self._total_rows is None:
-                summary += " · total unavailable"
-
+        if self._counting:
+            summary += " · counting…"
         parts = [self._title, summary]
-        if self._max_page_index > 0:
-            start = self._page_index * self._page_size
-            end = min(start + self._page_size, self._num_rows)
-            row_label = "Preview rows" if self._is_preview else "Rows"
-            parts.append(f"{row_label} {start + 1:,}–{end:,} of {self._num_rows:,}")
+        if self._fetch_page is not None:
+            if not self._stable_order and (self._has_next or self._page_index > 0):
+                parts.append("Order not guaranteed")
+        elif self._max_page_index > 0:
+            end = min(self._page_offset + self._page_size, self._num_rows)
+            parts.append(f"Rows {self._page_offset + 1:,}–{end:,} of {self._num_rows:,}")
             parts.append(f"Page {self._page_index + 1}/{self._max_page_index + 1}")
 
         col_index = self._table.cursor_coordinate.column - 1
@@ -340,18 +402,27 @@ class DataBrowserScreen(Screen[None]):
             col_dtype = self._describe_dtype(self._df[col_name])
             parts.append(f"{col_name} ({col_dtype})")
 
-        self._status.update(Text("  |  ".join(parts), style="dim"))
+        status = Text("  |  ".join(parts), style="dim")
+        if self._loading_page:
+            status.append("  |  Loading page…")
+        elif self._page_message is not None:
+            status.append("  |  ")
+            status.append_text(self._page_message)
+        self._status.update(status)
 
     def _row_summary(self) -> str:
         if self._num_rows == 0:
             return "No rows returned"
-        row_label = "row" if self._num_rows == 1 else "rows"
-        if not self._is_preview:
-            return f"{self._num_rows:,} {row_label}"
-        if self._total_rows is None:
-            return f"Showing {self._num_rows:,} {row_label}"
-        total_label = "row" if self._total_rows == 1 else "rows"
-        return f"Showing {self._num_rows:,} of {self._total_rows:,} {total_label}"
+        if self._fetch_page is None:
+            return f"{self._num_rows:,} {'row' if self._num_rows == 1 else 'rows'}"
+        start = self._page_offset + 1
+        end = self._page_offset + self._num_rows
+        summary = f"Rows {start:,}–{end:,}" if start < end else f"Row {end:,}"
+        if self._total_rows is not None and (
+            (self._has_next and self._total_rows > end) or (not self._has_next and self._total_rows == end)
+        ):
+            return f"{summary} of {self._total_rows:,}"
+        return summary
 
     def _update_hint(self) -> None:
         hint_fg = "dim"
@@ -361,16 +432,21 @@ class DataBrowserScreen(Screen[None]):
             ("↵", KEY_HINT),
             (" Inspect cell    ", hint_fg),
         ]
-        if self._max_page_index > 0:
+        if self._fetch_page is not None:
+            has_prev, has_next = self._page_index > 0, self._has_next
+        else:
+            has_prev = has_next = self._max_page_index > 0
+        if has_prev or has_next:
             hint_segments.extend(
                 [
-                    ("[", KEY_HINT),
+                    ("[", KEY_HINT if has_prev else KEY_HINT_DIM),
                     ("/", hint_fg),
-                    ("]", KEY_HINT),
+                    ("]", KEY_HINT if has_next else KEY_HINT_DIM),
                     (" Prev/Next page    ", hint_fg),
                 ]
             )
-        hint_segments.extend([("B", KEY_HINT), (" Open in browser", hint_fg)])
+        browser_hint = " Open page in browser" if self._fetch_page is not None else " Open in browser"
+        hint_segments.extend([("B", KEY_HINT), (browser_hint, hint_fg)])
         hint = Text()
         for text, style in hint_segments:
             hint.append(text, style=style)
@@ -400,11 +476,12 @@ class DataBrowserScreen(Screen[None]):
         if col_pos < 0 or col_pos >= len(self._df.columns):
             return
         column = str(self._df.columns[col_pos])
-        if self._sorted_column == column:
-            self._sort_reverse = not self._sort_reverse
-        else:
-            self._sorted_column = column
-            self._sort_reverse = False
+        reverse = self._sorted_column == column and not self._sort_reverse
+        if self._fetch_page is not None:
+            self._request_live_page(0, column, reverse)
+            return
+        self._sorted_column = column
+        self._sort_reverse = reverse
         self._df = self._df.sort_values(
             by=column,
             ascending=not self._sort_reverse,
