@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tabulaflow"
 authors = [{ name = "Megagon Labs" }]
-version = "0.5.0"
+version = "0.6.0"
 description = "An interactive data agent, Python library, and text-to-query research toolkit"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "tabulaflow-slim[openai,anthropic,google,xai,postgres,mysql,snowflake,bigquery,neo4j,browser,research,langfuse,phoenix]==0.5.0",
+    "tabulaflow-slim[openai,anthropic,google,xai,postgres,mysql,snowflake,bigquery,neo4j,browser,research,langfuse,phoenix]==0.6.0",
     "filelock>=3.19.1",
     "httpx2>=2.12.0",
     "markdown-it-py>=4.0.0",

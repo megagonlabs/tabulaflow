@@ -35,6 +35,14 @@ For enrichment that needs web information, enable browser tools directly:
 enricher = DataFrameEnricher(enable_browser_tools=True)
 ```
 
+Browser tools need Chromium. With
+[`tabulaflow-slim`](quick-start.md#install-only-what-you-need), also install the
+`browser` extra.
+
+```bash
+uv tool run --from playwright playwright install chromium
+```
+
 Each row agent gets its own browser tools, which are closed when the row finishes
 or is cancelled. To query registered data sources, pass a `DataConnectorRegistry`
 as `registry` and set `enable_run_query_tool=True`.

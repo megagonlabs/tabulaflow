@@ -113,3 +113,6 @@ configure_research_observability()
 
 Built-in agents group predictions by task QID. Local trajectories are also
 available in saved run reports.
+
+With [`tabulaflow-slim`](../library/quick-start.md#install-only-what-you-need),
+install the `phoenix` or `langfuse` extra.

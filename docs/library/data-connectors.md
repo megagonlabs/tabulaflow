@@ -86,6 +86,10 @@ Files and Hugging Face datasets become queryable DuckDB tables. Use
 `SQLConnector`, `Neo4jConnector`, or `SPARQLConnector` directly for backend-specific
 options. See [opening sources](api/data.md#opening-sources).
 
+With [`tabulaflow-slim`](quick-start.md#install-only-what-you-need), install the
+extra for your database: `postgres`, `mysql` (also MariaDB), `snowflake`,
+`bigquery`, or `neo4j`.
+
 ## Control query execution
 
 Set execution limits when opening a database:
