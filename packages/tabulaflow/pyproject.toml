@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "tabulaflow-slim[openai,anthropic,google,xai,postgres,mysql,snowflake,bigquery,neo4j,browser,research,langfuse,phoenix]==0.6.0",
+    "tabulaflow-slim[openai,anthropic,google,xai,groq,mistral,bedrock,postgres,mysql,snowflake,bigquery,neo4j,browser,research,langfuse,phoenix]==0.6.0",
     "filelock>=3.19.1",
     "httpx2>=2.12.0",
     "markdown-it-py>=4.0.0",

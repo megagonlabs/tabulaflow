@@ -109,7 +109,7 @@ extras for the models, data sources, and features you use:
 
 | Category | Extras |
 | --- | --- |
-| Models | `openai`, `anthropic`, `google`, `xai` |
+| Models | `openai`, `anthropic`, `google`, `xai`, `groq`, `mistral`, `bedrock` |
 | Data sources | `postgres`, `mysql`, `snowflake`, `bigquery`, `neo4j` |
 | Features | `browser`, `research`, `langfuse`, `phoenix` |
 
