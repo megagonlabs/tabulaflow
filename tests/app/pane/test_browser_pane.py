@@ -39,6 +39,9 @@ from tabulaflow.output.specs import (
 from tabulaflow.output.store import OutputStore, ResultMetadata, MaterializedResult
 
 
+_open_pane_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+
 @contextlib.contextmanager
 def _bound_loopback_port() -> Iterator[int]:
     sock = socket.socket()
@@ -160,7 +163,7 @@ def test_browser_pane_serves_text_only_turn(tmp_path: Path) -> None:
         )
 
         assert pane.url is not None
-        with urllib.request.urlopen(f"{pane.url}events", timeout=2) as response:
+        with _open_pane_url(f"{pane.url}events", timeout=2) as response:
             data_line = ""
             for raw_line in response:
                 line = raw_line.decode("utf-8").strip()
@@ -189,7 +192,7 @@ def test_browser_pane_replays_only_missed_turns(tmp_path: Path) -> None:
 
         assert pane.url is not None
         request = urllib.request.Request(f"{pane.url}events", headers={"Last-Event-ID": "0"})
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with _open_pane_url(request, timeout=2) as response:
             data_line = ""
             for raw_line in response:
                 line = raw_line.decode("utf-8").strip()
@@ -336,7 +339,7 @@ def test_browser_pane_page_displays_runtime_session_id(tmp_path: Path) -> None:
     pane.start()
     try:
         assert pane.url is not None
-        with urllib.request.urlopen(pane.url, timeout=2) as response:
+        with _open_pane_url(pane.url, timeout=2) as response:
             body = response.read().decode("utf-8")
 
         assert '<span id="session-id" title="Session id">session <code>k3x9qe</code></span>' in body
@@ -360,7 +363,7 @@ def test_browser_pane_wildcard_bind_uses_loopback_browser_url(tmp_path: Path) ->
     try:
         assert pane.bind_host == "0.0.0.0"
         assert pane.url == f"http://127.0.0.1:{available_port}/{pane.token}/"
-        with urllib.request.urlopen(pane.url, timeout=2) as response:
+        with _open_pane_url(pane.url, timeout=2) as response:
             assert response.status == 200
     finally:
         pane.stop()
@@ -383,7 +386,7 @@ def test_browser_pane_public_url_gets_token_path(tmp_path: Path) -> None:
     pane.start()
     try:
         assert pane.url == f"http://127.0.0.1:{available_port}/tf/{pane.token}/"
-        with urllib.request.urlopen(pane.url, timeout=2) as response:
+        with _open_pane_url(pane.url, timeout=2) as response:
             assert response.status == 200
     finally:
         pane.stop()
@@ -397,7 +400,7 @@ def test_browser_pane_rejects_missing_or_wrong_token(tmp_path: Path) -> None:
         origin = _origin_url(pane.url)
         for path in ("", "events", "wrong/events"):
             try:
-                urllib.request.urlopen(f"{origin}{path}", timeout=2)
+                _open_pane_url(f"{origin}{path}", timeout=2)
                 rejected = False
             except urllib.error.HTTPError as exc:
                 rejected = exc.code == 404
@@ -1129,7 +1132,7 @@ async def test_browser_pane_http_resolve_runs_on_app_loop(tmp_path: Path) -> Non
         )
 
         def post_resolve() -> dict[str, Any]:
-            with urllib.request.urlopen(request, timeout=3) as response:
+            with _open_pane_url(request, timeout=3) as response:
                 return cast(dict[str, Any], json.load(response))
 
         payload = await asyncio.to_thread(post_resolve)
@@ -1153,12 +1156,12 @@ def test_browser_pane_serves_card_data_only_under_token(tmp_path: Path) -> None:
     pane.start()
     try:
         assert pane.url is not None
-        with urllib.request.urlopen(f"{pane.url}{card['id']}.data.json", timeout=2) as resp:
+        with _open_pane_url(f"{pane.url}{card['id']}.data.json", timeout=2) as resp:
             payload = json.loads(resp.read())
         assert payload["dataset"]["rows"] == [{"c0": "a", "c1": 3}]
 
         try:
-            urllib.request.urlopen(f"{_origin_url(pane.url)}{card['id']}.data.json", timeout=2)
+            _open_pane_url(f"{_origin_url(pane.url)}{card['id']}.data.json", timeout=2)
             rejected = False
         except urllib.error.HTTPError as exc:
             rejected = exc.code == 404
@@ -1172,7 +1175,7 @@ def test_pane_serves_bundled_assets_with_expected_cache_policy(tmp_path: Path) -
     pane.start()
     try:
         assert pane.url is not None
-        with urllib.request.urlopen(pane.url, timeout=2) as response:
+        with _open_pane_url(pane.url, timeout=2) as response:
             assert response.headers["Cache-Control"] == "no-store"
             assert response.headers["Referrer-Policy"] == "no-referrer"
             assert b"/assets/fonts/figtree/Figtree-Variable.woff2" in response.read()
@@ -1187,14 +1190,14 @@ def test_pane_serves_bundled_assets_with_expected_cache_policy(tmp_path: Path) -
             ("assets/fonts/figtree/Figtree-Variable.woff2", "max-age=31536000, immutable", "font/woff2"),
         ]
         for relative, cache_control, content_type in cases:
-            with urllib.request.urlopen(f"{origin}{relative}", timeout=2) as response:
+            with _open_pane_url(f"{origin}{relative}", timeout=2) as response:
                 assert response.headers["Cache-Control"] == cache_control
                 assert response.headers["Content-Type"].startswith(content_type)
                 assert response.read()
 
         for relative in ("assets/does-not-exist.js", "assets/ui/pane-render.js"):
             with pytest.raises(urllib.error.HTTPError) as error:
-                urllib.request.urlopen(f"{origin}{relative}", timeout=2)
+                _open_pane_url(f"{origin}{relative}", timeout=2)
             assert error.value.code == 404
     finally:
         pane.stop()
