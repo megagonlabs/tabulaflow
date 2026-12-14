@@ -16,9 +16,9 @@ from textual.style import Style
 from textual.widgets import Tree
 
 from tabulaflow.app.tui.screens.results import CellBrowserScreen, DataBrowserScreen
-from tabulaflow.app.tui.screens.schema import ExplorerState, SchemaBrowserScreen
+from tabulaflow.app.tui.screens.schema import ExplorerState, SchemaBrowserScreen, _browse_key
 from tabulaflow.app.tui.theme import KEY_HINT, KEY_HINT_DIM
-from tabulaflow.core import ErrorInfo, ExecResult
+from tabulaflow.core import ErrorInfo, ExecResult, SQLColumnSchema, SQLTableSchema
 from tabulaflow.data import DataConnectorRegistry, SQLConnector
 from tabulaflow.data.config import SQLConnectorConfig
 
@@ -61,6 +61,48 @@ def table_node(screen: SchemaBrowserScreen, name: str = "items") -> Any:
     )
 
 
+async def wait_for_table_open(screen: SchemaBrowserScreen) -> None:
+    assert screen._opening_table is not None
+    await screen._opening_table[1].wait()
+
+
+async def browse_table(screen: SchemaBrowserScreen, name: str | None = None) -> None:
+    if name is not None:
+        screen.query_one(Tree).select_node(table_node(screen, name))
+    screen.action_browse_table()
+    await wait_for_table_open(screen)
+
+
+async def test_escape_cancels_slow_table_open(connector: SQLConnector) -> None:
+    registry = DataConnectorRegistry()
+    registry.register("data", connector)
+    app: App[None] = App()
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def slow_query(*args: Any, **kwargs: Any) -> ExecResult:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+            raise AssertionError("The first page should be cancelled")
+        finally:
+            cancelled.set()
+
+    with patch.object(connector, "run_query_async", side_effect=slow_query) as query:
+        async with app.run_test() as pilot:
+            previous = app.screen
+            explorer = SchemaBrowserScreen(registry=registry)
+            await app.push_screen(explorer)
+            explorer.query_one(Tree).select_node(table_node(explorer))
+            await asyncio.wait_for(pilot.press("enter"), 5)
+            await asyncio.wait_for(started.wait(), 5)
+            assert "Loading table" in str(explorer._status.render())
+            await pilot.press("enter")
+            query.assert_awaited_once()
+            await pilot.press("escape")
+            await asyncio.wait_for(cancelled.wait(), 5)
+            assert app.screen is previous
+
+
 async def test_count_starts_on_browse_and_is_cached_across_reopening(connector: SQLConnector) -> None:
     state = ExplorerState()
     with patch.object(connector, "run_query_async", wraps=connector.run_query_async) as query:
@@ -73,14 +115,14 @@ async def test_count_starts_on_browse_and_is_cached_across_reopening(connector: 
             assert "rows" not in str(screen._status.render())
             assert "Count rows" not in str(screen._hint.render())
             query.assert_not_called()
-            await screen.action_browse_table()
+            await browse_table(screen)
             await app.workers.wait_for_complete()
             await pilot.press("escape")
             assert node.label.plain == "items  75 rows"
             assert "75 rows" in str(screen._status.render())
             assert "last counted" not in str(screen._status.render())
             assert connector.schema.tables[0].num_rows is None
-            await screen.action_browse_table()
+            await browse_table(screen)
             await app.workers.wait_for_complete()
             await pilot.press("escape")
         async with make_app(connector, state).run_test() as reopened:
@@ -94,7 +136,7 @@ async def test_refresh_invalidates_count(connector: SQLConnector) -> None:
     async with app.run_test() as pilot:
         screen = app.query_one(SchemaBrowserScreen)
         screen.query_one(Tree).select_node(table_node(screen))
-        await screen.action_browse_table()
+        await browse_table(screen)
         await app.workers.wait_for_complete()
         await pilot.press("escape")
         await screen.action_refresh_schema()
@@ -114,7 +156,7 @@ async def test_browser_shows_range_and_total(connector: SQLConnector, total: int
         screen.query_one(Tree).select_node(table_node(screen))
         await pilot.pause()
         assert "Browse table" in str(screen._hint.render())
-        await screen.action_browse_table()
+        await browse_table(screen)
         await app.workers.wait_for_complete()
         await pilot.pause()
         preview = app.screen
@@ -140,7 +182,7 @@ async def test_cached_total_does_not_trigger_count(connector: SQLConnector) -> N
         async with app.run_test():
             screen = app.query_one(SchemaBrowserScreen)
             screen.query_one(Tree).select_node(table_node(screen))
-            await screen.action_browse_table()
+            await browse_table(screen)
             await app.workers.wait_for_complete()
             preview = app.screen
             assert isinstance(preview, DataBrowserScreen)
@@ -158,7 +200,7 @@ async def test_count_failure_does_not_disable_paging(connector: SQLConnector) ->
         async with app.run_test() as pilot:
             screen = app.query_one(SchemaBrowserScreen)
             screen.query_one(Tree).select_node(table_node(screen))
-            await screen.action_browse_table()
+            await browse_table(screen)
             await app.workers.wait_for_complete()
             preview = app.screen
             assert isinstance(preview, DataBrowserScreen)
@@ -194,7 +236,7 @@ async def test_count_cancels_when_paging_or_closing(connector: SQLConnector, key
         async with app.run_test() as pilot:
             screen = app.query_one(SchemaBrowserScreen)
             screen.query_one(Tree).select_node(table_node(screen))
-            await screen.action_browse_table()
+            await browse_table(screen)
             await asyncio.wait_for(started.wait(), 5)
             preview = app.screen
             assert isinstance(preview, DataBrowserScreen)
@@ -218,7 +260,7 @@ async def test_count_supports_read_only_views_with_quoted_names(connector: SQLCo
         screen = app.query_one(SchemaBrowserScreen)
         node = table_node(screen, "items view")
         screen.query_one(Tree).select_node(node)
-        await screen.action_browse_table()
+        await browse_table(screen)
         await app.workers.wait_for_complete()
         preview = app.screen
         assert isinstance(preview, DataBrowserScreen)
@@ -250,7 +292,7 @@ async def test_count_finishing_after_refresh_is_discarded(connector: SQLConnecto
         async with app.run_test():
             screen = app.query_one(SchemaBrowserScreen)
             screen.query_one(Tree).select_node(table_node(screen))
-            await screen.action_browse_table()
+            await browse_table(screen)
             await asyncio.wait_for(started.wait(), 5)
             await screen.action_refresh_schema()
             finish.set()
@@ -291,7 +333,10 @@ async def test_live_navigation_uses_current_page_for_inspection_and_browser(
     connector.config = connector.config.model_copy(update={"sql_query_cache_mode": "read_write", "cache_dir": tmp_path})
     app = make_app(connector)
     async with app.run_test() as pilot:
+        explorer = app.query_one(SchemaBrowserScreen)
+        explorer.query_one(Tree).select_node(table_node(explorer))
         await pilot.press("enter")
+        await wait_for_table_open(explorer)
         screen = app.screen
         assert isinstance(screen, DataBrowserScreen)
         assert screen._df["value"].tolist() == list(range(50))
@@ -346,7 +391,7 @@ async def test_sort_applies_to_whole_table_with_composite_key_tiebreaker(connect
     async with app.run_test() as pilot:
         schema = app.query_one(SchemaBrowserScreen)
         schema.query_one(Tree).select_node(table_node(schema, "keyed"))
-        await schema.action_browse_table()
+        await browse_table(schema)
         await app.workers.wait_for_complete()
         screen = app.screen
         assert isinstance(screen, DataBrowserScreen)
@@ -381,7 +426,7 @@ async def test_sqlite_uses_unshadowed_rowid(connector: SQLConnector) -> None:
         app = make_app(sqlite)
         with patch.object(sqlite, "run_query_async", wraps=sqlite.run_query_async) as query:
             async with app.run_test() as pilot:
-                await pilot.press("enter")
+                await browse_table(app.query_one(SchemaBrowserScreen), "items")
                 await app.workers.wait_for_complete()
                 screen = app.screen
                 assert isinstance(screen, DataBrowserScreen)
@@ -395,13 +440,55 @@ async def test_sqlite_uses_unshadowed_rowid(connector: SQLConnector) -> None:
         await sqlite.close_async()
 
 
+@pytest.mark.parametrize(
+    ("backend", "ddl"),
+    [
+        ("duckdb", "CREATE TABLE items (id VARCHAR COLLATE NOCASE PRIMARY KEY)"),
+        ("sqlite", "CREATE TABLE items (id TEXT COLLATE NOCASE, PRIMARY KEY (id COLLATE BINARY)) WITHOUT ROWID"),
+    ],
+)
+async def test_collated_primary_key_has_stable_order_across_pages(backend: str, ddl: str) -> None:
+    connector = await SQLConnector.from_url_async(f"{backend}:///:memory:", read_only=False)
+    try:
+        result = await connector.run_query_async(ddl)
+        assert result.error is None
+        keys = [f"x{i:02}" for i in range(49)]
+        values = ", ".join(f"('{key}')" for key in [*keys, "y", "Y"])
+        result = await connector.run_query_async(f"INSERT INTO items VALUES {values}")
+        assert result.error is None
+        await connector.refresh_schema_async()
+        app = make_app(connector)
+        async with app.run_test() as pilot:
+            await browse_table(app.query_one(SchemaBrowserScreen), "items")
+            screen = app.screen
+            assert isinstance(screen, DataBrowserScreen)
+            assert screen._df["id"].tolist() == [*keys, "Y"]
+            await pilot.press("]")
+            await app.workers.wait_for_complete()
+            assert screen._df["id"].tolist() == ["y"]
+    finally:
+        await connector.close_async()
+
+
+@pytest.mark.parametrize("backend", ["bigquery", "snowflake", "redshift", "databricks"])
+def test_advisory_primary_key_is_not_used_for_default_order(backend: str) -> None:
+    table = SQLTableSchema(
+        name="items",
+        is_view=False,
+        columns=[SQLColumnSchema(name="id", dtype="BIGINT", nullable=False, examples=[])],
+        primary_key=["id"],
+        foreign_keys=[],
+    )
+    assert _browse_key(table, backend) == ()
+
+
 @pytest.mark.parametrize("limit", [1, 50])
 async def test_page_lookahead_respects_connector_row_limit(connector: SQLConnector, limit: int) -> None:
     connector.config = connector.config.model_copy(update={"max_result_rows": limit})
     first_page_size = max(1, limit - 1)
     app = make_app(connector)
     async with app.run_test() as pilot:
-        await pilot.press("enter")
+        await browse_table(app.query_one(SchemaBrowserScreen), "items")
         screen = app.screen
         assert isinstance(screen, DataBrowserScreen)
         assert screen._df["value"].tolist() == list(range(first_page_size))
@@ -436,7 +523,8 @@ async def test_slow_page_can_be_retried_on_error_or_cancelled_on_close(connector
     with patch.object(connector, "run_query_async", new=query):
         async with app.run_test() as pilot:
             explorer_screen = app.screen
-            await pilot.press("enter", "]")
+            await browse_table(app.query_one(SchemaBrowserScreen), "items")
+            await pilot.press("]")
             await asyncio.wait_for(started.wait(), 5)
             screen = app.screen
             assert isinstance(screen, DataBrowserScreen)

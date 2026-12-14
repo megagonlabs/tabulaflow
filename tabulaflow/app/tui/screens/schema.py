@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from rich.text import Text
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
     from typing import Any
 
     import pandas as pd
+    from textual.widgets.tree import TreeNode
+    from textual.worker import Worker
 
     from tabulaflow.data.registry import DataConnectorRegistry
     from tabulaflow.data.protocols import DataConnector
@@ -47,15 +50,27 @@ if TYPE_CHECKING:
 
 
 def _browse_key(table: SQLTableSchema, backend: str) -> tuple[str, ...]:
-    if table.is_view or backend in {"bigquery", "snowflake"}:
+    if table.is_view or backend not in {"duckdb", "sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"}:
         return ()
+    columns = {col.name: col for col in table.columns}
     if table.primary_key and (
-        backend != "sqlite" or all(not col.nullable for col in table.columns if col.name in table.primary_key)
+        backend != "sqlite" or all(name in columns and not columns[name].nullable for name in table.primary_key)
     ):
         return tuple(table.primary_key)
     rowid_aliases = {"duckdb": ("rowid",), "sqlite": ("rowid", "_rowid_", "oid")}.get(backend, ())
-    column_names = {col.name.lower() for col in table.columns}
+    column_names = {name.lower() for name in columns}
     return next(((alias,) for alias in rowid_aliases if alias not in column_names), ())
+
+
+def _binary_tie_breakers(table: SQLTableSchema, backend: str, key: tuple[str, ...]) -> tuple[str, ...]:
+    if not key or key != tuple(table.primary_key):
+        return ()
+    if backend == "sqlite":
+        return key
+    if backend == "duckdb":
+        text_columns = {col.name for col in table.columns if col.native_dtype == "VARCHAR"}
+        return tuple(name for name in key if name in text_columns)
+    return ()
 
 
 class _NodeData:
@@ -208,6 +223,7 @@ class SchemaBrowserScreen(Screen[None]):
         self._filter_alias = alias
         self._state = state if state is not None else ExplorerState()
         self._refreshing = False
+        self._opening_table: tuple[TreeNode[_NodeData], Worker[None]] | None = None
         self._status = Static(classes="schema-browser-status")
         self._gap = Static(classes="schema-browser-gap")
         self._hint = Static(id="browse-hint")
@@ -623,20 +639,34 @@ class SchemaBrowserScreen(Screen[None]):
             label.append(f"  {count:,} rows", style="dim")
         return label
 
-    async def action_browse_table(self) -> None:
-        """Open the first page of the selected SQL table or view."""
+    def action_browse_table(self) -> None:
         from textual.widgets import Tree
 
-        from tabulaflow.core import SQLSchema
-
-        tree = self.query_one("#browse-tree", Tree)
-        try:
-            node = tree._tree_lines[tree.cursor_line].path[-1]
-        except (IndexError, AttributeError):
+        if self._refreshing:
+            return
+        node = self.query_one("#browse-tree", Tree).cursor_node
+        if node is None:
             return
         node_data: _NodeData | None = node.data
         if node_data is None or node_data.kind != _NODE_KIND_TABLE:
             return
+        if self._opening_table is not None:
+            opening_node, worker = self._opening_table
+            if opening_node is node and not worker.is_finished:
+                return
+            self._cancel_table_open()
+        self._opening_table = node, self._open_table(node, node_data)
+
+    def _cancel_table_open(self) -> None:
+        if self._opening_table is not None:
+            _, worker = self._opening_table
+            if not worker.is_finished:
+                worker.cancel()
+            self._opening_table = None
+
+    @work
+    async def _open_table(self, node: TreeNode[_NodeData], node_data: _NodeData) -> None:
+        from tabulaflow.core import SQLSchema
 
         connector = self._registry.get(node_data.alias)
         from tabulaflow.data.sql import SQLConnector
@@ -655,7 +685,9 @@ class SchemaBrowserScreen(Screen[None]):
         import sqlalchemy
 
         tbl = sqlalchemy.table(table.name, schema=table.schema_name)
-        key = _browse_key(table, connector.backend)
+        backend = connector.backend
+        key = _browse_key(table, backend)
+        binary_keys = _binary_tie_breakers(table, backend, key)
         max_rows = connector.config.max_result_rows or DATA_BROWSER_PAGE_SIZE + 1
         page_size = min(DATA_BROWSER_PAGE_SIZE, max(1, max_rows - 1))
         fetch_size = min(page_size + 1, max_rows)
@@ -666,7 +698,8 @@ class SchemaBrowserScreen(Screen[None]):
                 sort: sqlalchemy.ColumnElement[Any] = sqlalchemy.column(column)
                 order.append(sort.desc() if reverse else sort.asc())
             order.extend(sqlalchemy.column(name).asc() for name in key if name != column)
-            if not order and connector.backend == "mssql":
+            order.extend(sqlalchemy.column(name).collate("BINARY").asc() for name in binary_keys)
+            if not order and backend == "mssql":
                 order.append(sqlalchemy.literal_column("(SELECT NULL)"))
             statement = (
                 sqlalchemy.select("*")
@@ -733,6 +766,7 @@ class SchemaBrowserScreen(Screen[None]):
         )
 
     def action_close_browser(self) -> None:
+        self._cancel_table_open()
         self.dismiss()
 
     async def action_refresh_schema(self) -> None:
@@ -748,6 +782,7 @@ class SchemaBrowserScreen(Screen[None]):
 
         if self._refreshing:
             return
+        self._cancel_table_open()
         self._refreshing = True
         # Snapshot before clearing: ``tree.clear()`` moves the cursor and
         # fires ``on_tree_node_highlighted``, which would overwrite
@@ -806,6 +841,8 @@ class SchemaBrowserScreen(Screen[None]):
 
     def on_tree_node_highlighted(self, event: "Any") -> None:
         """Update hint/status bars and record cursor position in state."""
+        if self._opening_table is not None and self._opening_table[0] is not event.control.cursor_node:
+            self._cancel_table_open()
         self._state.cursor = self._node_path(event.node.data)
         self._update_status()
         self._update_hint()
