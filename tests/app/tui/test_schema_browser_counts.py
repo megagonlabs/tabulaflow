@@ -240,7 +240,9 @@ async def test_count_cancels_when_paging_or_closing(connector: SQLConnector, key
             await asyncio.wait_for(started.wait(), 5)
             preview = app.screen
             assert isinstance(preview, DataBrowserScreen)
-            assert "Rows 1–50 · 1 column · counting…" in str(preview._status.render())
+            status = str(preview._status.render())
+            assert "Rows 1–50 · 1 column" in status
+            assert "counting" not in status
             await pilot.press("down")
             assert preview._table.cursor_coordinate.row == 1
             await pilot.press(key)
@@ -265,13 +267,13 @@ async def test_count_supports_read_only_views_with_quoted_names(connector: SQLCo
         preview = app.screen
         assert isinstance(preview, DataBrowserScreen)
         assert "Rows 1–50 of 75" in str(preview._status.render())
-        assert "Order not guaranteed" in str(preview._status.render())
         assert isinstance(node.label, Text)
         assert node.label.plain == "items view  view  75 rows"
         await pilot.press("]")
         await app.workers.wait_for_complete()
-        assert "Rows 51–75 of 75" in str(preview._status.render())
-        assert "Order not guaranteed" in str(preview._status.render())
+        status = str(preview._status.render())
+        assert "Rows 51–75 of 75" in status
+        assert "Order not guaranteed" not in status
 
 
 async def test_count_finishing_after_refresh_is_discarded(connector: SQLConnector) -> None:
@@ -341,7 +343,6 @@ async def test_live_navigation_uses_current_page_for_inspection_and_browser(
         assert isinstance(screen, DataBrowserScreen)
         assert screen._df["value"].tolist() == list(range(50))
         assert "Rows 1–50 · 1 column" in str(screen._status.render())
-        assert "Order not guaranteed" not in str(screen._status.render())
         first_hint = screen._hint.render()
         assert isinstance(first_hint, Content)
         prev_key = first_hint.plain.index("[/] Prev/Next page")
@@ -431,7 +432,6 @@ async def test_sqlite_uses_unshadowed_rowid(connector: SQLConnector) -> None:
                 screen = app.screen
                 assert isinstance(screen, DataBrowserScreen)
                 assert "ORDER BY _rowid_" in str(query.call_args_list[0].args[0])
-                assert "Order not guaranteed" not in str(screen._status.render())
                 assert screen._df["value"].tolist() == list(range(74, 24, -1))
                 await pilot.press("]")
                 await app.workers.wait_for_complete()

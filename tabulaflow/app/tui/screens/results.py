@@ -145,7 +145,6 @@ class DataBrowserScreen(Screen[None]):
         page_size: int = DATA_BROWSER_PAGE_SIZE,
         fetch_page: _FetchPage | None = None,
         has_next: bool = False,
-        stable_order: bool = True,
         total_rows: int | None = None,
         count_rows: Callable[[], Awaitable[int | None]] | None = None,
     ) -> None:
@@ -153,10 +152,8 @@ class DataBrowserScreen(Screen[None]):
         self._title = title
         self._df = df
         self._fetch_page = fetch_page
-        self._stable_order = stable_order
         self._total_rows = total_rows
         self._count_rows = count_rows
-        self._counting = count_rows is not None
         self._count_worker: Worker[None] | None = None
         self._page_size = max(1, page_size)
         self._page_index = 0
@@ -195,7 +192,7 @@ class DataBrowserScreen(Screen[None]):
     async def _load_total_rows(self) -> None:
         assert self._count_rows is not None
         self._total_rows = await self._count_rows()
-        self._counting = False
+        self._count_worker = None
         self._update_status()
 
     def action_close_browser(self) -> None:
@@ -275,9 +272,9 @@ class DataBrowserScreen(Screen[None]):
     def _request_live_page(self, page_index: int, column: str | None, reverse: bool) -> None:
         if self._loading_page:
             return
-        if self._counting and self._count_worker is not None:
+        if self._count_worker is not None:
             self._count_worker.cancel()
-            self._counting = False
+            self._count_worker = None
         self._loading_page = True
         self._page_message = None
         self._update_status()
@@ -385,13 +382,8 @@ class DataBrowserScreen(Screen[None]):
         summary = self._row_summary()
         num_columns = len(self._df.columns)
         summary += f" · {num_columns} {'column' if num_columns == 1 else 'columns'}"
-        if self._counting:
-            summary += " · counting…"
         parts = [self._title, summary]
-        if self._fetch_page is not None:
-            if not self._stable_order and (self._has_next or self._page_index > 0):
-                parts.append("Order not guaranteed")
-        elif self._max_page_index > 0:
+        if self._fetch_page is None and self._max_page_index > 0:
             end = min(self._page_offset + self._page_size, self._num_rows)
             parts.append(f"Rows {self._page_offset + 1:,}–{end:,} of {self._num_rows:,}")
             parts.append(f"Page {self._page_index + 1}/{self._max_page_index + 1}")

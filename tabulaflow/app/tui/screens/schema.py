@@ -759,7 +759,6 @@ class SchemaBrowserScreen(Screen[None]):
                 page_size=page_size,
                 fetch_page=fetch_page,
                 has_next=has_next,
-                stable_order=bool(key),
                 total_rows=count,
                 count_rows=count_rows if count is None else None,
             )
