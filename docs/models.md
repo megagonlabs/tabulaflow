@@ -18,6 +18,26 @@ Without a model, you can still connect data and browse it in the
 [Data Explorer](app/connecting-data.md): choose **No model**. Run `/config`
 later to connect one.
 
+### Connect through a proxy
+
+If your network requires a proxy, set `HTTP_PROXY` and `HTTPS_PROXY` before
+launching TabulaFlow. On macOS, model requests can use the system proxy even
+when these variables are unset.
+
+To connect directly to local model servers, set `NO_PROXY` alongside the proxy
+variables:
+
+```bash
+HTTP_PROXY=http://proxy.example.com:3128 \
+HTTPS_PROXY=http://proxy.example.com:3128 \
+NO_PROXY=localhost,127.0.0.1,::1 \
+tabulaflow
+```
+
+On macOS, setting `NO_PROXY` alone can stop TabulaFlow from using the system
+proxy. To bypass proxies for one launch, use `NO_PROXY='*' tabulaflow` if your
+model provider honors `NO_PROXY`.
+
 ## Choose models
 
 Run `/config` to change the models and how they run:
@@ -65,8 +85,10 @@ export ANTHROPIC_API_KEY="your-api-key"
     ```
 
 With [`tabulaflow-slim`](library/quick-start.md#install-only-what-you-need), install
-the provider's extra: `openai`, `anthropic`, `google`, or `xai`. The `openai`
-extra also covers OpenAI-compatible providers such as DeepSeek and OpenRouter.
+the provider's extra: `openai`, `anthropic`, `google`, `xai`, `groq`, `mistral`,
+or `bedrock`. The `openai` extra also covers OpenAI-compatible providers such
+as DeepSeek and OpenRouter. Use `google` for Gemini on Google Cloud, and both
+`openai` and `bedrock` for Bedrock Mantle.
 
 ## Supported providers
 
@@ -77,7 +99,6 @@ extra also covers OpenAI-compatible providers such as DeepSeek and OpenRouter.
 | [Anthropic](https://pydantic.dev/docs/ai/models/anthropic/) | API key | `ANTHROPIC_API_KEY` | `anthropic:` |
 | [Azure OpenAI](https://pydantic.dev/docs/ai/models/openai/#azure-ai-foundry) | Environment variables only | `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT`; `OPENAI_API_VERSION` for versioned endpoints | `azure:` |
 | [Cerebras](https://pydantic.dev/docs/ai/models/cerebras/) | API key | `CEREBRAS_API_KEY` | `cerebras:` |
-| [Cohere](https://pydantic.dev/docs/ai/models/cohere/) | API key | `CO_API_KEY` | `cohere:` |
 | [Crusoe](https://pydantic.dev/docs/ai/models/crusoe/) | API key | `CRUSOE_API_KEY` | `crusoe:` |
 | [DeepSeek](https://pydantic.dev/docs/ai/models/openai/#deepseek) | API key | `DEEPSEEK_API_KEY` | `deepseek:` |
 | [Fireworks AI](https://pydantic.dev/docs/ai/models/openai/#fireworks-ai) | API key | `FIREWORKS_API_KEY` | `fireworks:` |
@@ -85,7 +106,6 @@ extra also covers OpenAI-compatible providers such as DeepSeek and OpenRouter.
 | [Google Cloud](https://pydantic.dev/docs/ai/models/google/) | Environment variables only | Application Default Credentials with `GOOGLE_CLOUD_PROJECT` and optional `GOOGLE_CLOUD_LOCATION`, or `GOOGLE_API_KEY` for Vertex AI Express Mode | `google-cloud:` |
 | [Google Gemini](https://pydantic.dev/docs/ai/models/google/) | API key | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | `google:` |
 | [Groq](https://pydantic.dev/docs/ai/models/groq/) | API key | `GROQ_API_KEY` | `groq:` |
-| [Hugging Face](https://pydantic.dev/docs/ai/models/huggingface/) | API key | `HF_TOKEN` | `huggingface:` |
 | [Kimi (Moonshot AI)](https://www.kimi.com/code/docs/en/kimi-code/membership.html) | Subscription or API key | `MOONSHOTAI_API_KEY`; optional `MOONSHOTAI_BASE_URL` | `moonshotai:` |
 | [Mistral](https://pydantic.dev/docs/ai/models/mistral/) | API key | `MISTRAL_API_KEY` | `mistral:` |
 | [Nebius AI Studio](https://pydantic.dev/docs/ai/models/openai/#nebius-ai-studio) | API key | `NEBIUS_API_KEY` | `nebius:` |

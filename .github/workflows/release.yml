@@ -55,9 +55,15 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  macos-tests:
+    needs: build
+    uses: ./.github/workflows/macos.yml
+    with:
+      source_sha: ${{ needs.build.outputs.source_sha }}
+
   publish:
     name: Publish to PyPI
-    needs: build
+    needs: [build, macos-tests]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -83,6 +89,6 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    uses: $/.github/workflows/deploy-docs.yml
+    uses: ./.github/workflows/deploy-docs.yml
     with:
       source_sha: ${{ needs.build.outputs.source_sha }}
