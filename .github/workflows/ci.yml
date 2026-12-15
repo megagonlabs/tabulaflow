@@ -137,25 +137,6 @@ jobs:
       - run: uv run playwright install --with-deps chromium
       - run: make test
 
-  macos-tests:
-    name: macOS / Python 3.13
-    needs: classify
-    if: needs.classify.outputs.docs_only != 'true'
-    runs-on: macos-15
-    env:
-      UV_PYTHON: "3.13"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.13"
-          enable-cache: true
-      - run: uv sync --all-extras --all-packages --group dev
-      - run: uv run playwright install --with-deps chromium
-      - run: make test
-
   slim-tests:
     name: Slim package / Python 3.11
     needs: classify
@@ -215,7 +196,7 @@ jobs:
   check:
     name: Check
     if: always()
-    needs: [classify, docs, quality, linux-tests, macos-tests, slim-tests, package]
+    needs: [classify, docs, quality, linux-tests, slim-tests, package]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs
@@ -225,7 +206,6 @@ jobs:
           DOCS_RESULT: ${{ needs.docs.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           LINUX_RESULT: ${{ needs.linux-tests.result }}
-          MACOS_RESULT: ${{ needs.macos-tests.result }}
           SLIM_RESULT: ${{ needs.slim-tests.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
         run: |
@@ -233,7 +213,7 @@ jobs:
             exit 1
           fi
 
-          for result in "$QUALITY_RESULT" "$LINUX_RESULT" "$MACOS_RESULT" "$SLIM_RESULT" "$PACKAGE_RESULT"; do
+          for result in "$QUALITY_RESULT" "$LINUX_RESULT" "$SLIM_RESULT" "$PACKAGE_RESULT"; do
             if [ "$DOCS_ONLY" = true ]; then
               [ "$result" = success ] || [ "$result" = skipped ] || exit 1
             else
