@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import NoReturn
 
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
@@ -37,12 +37,7 @@ from tabulaflow.output.specs import (
     ArtifactSource,
     ArtifactSourceId,
     canonical_selection_key,
-    default_selection,
-    validate_parameter_value,
 )
-
-if TYPE_CHECKING:
-    from tabulaflow.data.registry import DataConnectorRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -203,8 +198,6 @@ class OutputStore:
         max_in_memory: Number of result DataFrames to keep in RAM.
         spill_dir: Directory used to persist result DataFrames as Parquet files.
             Without one, DataFrames remain in memory.
-        registry: Connector registry used to materialize parameterized artifact sources
-            on cache misses.
 
     Raises:
         ValueError: If ``max_in_memory`` is less than one.
@@ -215,7 +208,6 @@ class OutputStore:
         *,
         max_in_memory: int = 5,
         spill_dir: Path | None = None,
-        registry: DataConnectorRegistry | None = None,
     ) -> None:
         if max_in_memory < 1:
             raise ValueError("max_in_memory must be >= 1")
@@ -228,7 +220,6 @@ class OutputStore:
         self._next_artifact_source_id = 1
         self._next_artifact_ids: dict[str, int] = {}
         self._results = _ResultDataFrameStore(max_in_memory=max_in_memory, spill_dir=spill_dir)
-        self._registry = registry
 
     async def add_fixed_artifact_source(
         self,
@@ -359,54 +350,9 @@ class OutputStore:
         except KeyError:
             raise KeyError(f"No source with id {source_id}") from None
 
-    async def resolve_artifact_source(
-        self,
-        source_id: str,
-        selection: Mapping[str, object] | None = None,
-    ) -> MaterializedResult:
-        """Resolve an artifact source to a materialized result.
-
-        Fixed sources return their stored result. Parameterized sources project
-        relevant values from ``selection``, fill omitted values from declared
-        defaults, validate them, and materialize cache misses.
-
-        Args:
-            source_id: Registered output source ID.
-            selection: Global or source-local parameter values.
-
-        Returns:
-            The materialized result.
-        """
-        source = self.get_artifact_source(source_id)
-        if isinstance(source, FixedArtifactSource):
-            return await self.get_result(source.result_id)
-        if not isinstance(source, ParameterizedArtifactSource):
-            raise TypeError(f"unsupported source {type(source).__name__}")
-        parameters = self.artifact_source_parameters(source.id)
-        projected_selection = default_selection(parameters)
-        if selection is not None:
-            for parameter in parameters:
-                if parameter.id in selection:
-                    projected_selection[parameter.id] = validate_parameter_value(parameter, selection[parameter.id])
-        selection_key = canonical_selection_key(projected_selection)
-        result_id = self._artifact_source_cache.get((source.id, selection_key))
-        if result_id is None:
-            result_id = await self._materialize_parameterized_artifact_source(source, projected_selection)
-        return await self.get_result(result_id)
-
-    async def _materialize_parameterized_artifact_source(
-        self,
-        source: ParameterizedArtifactSource,
-        selection: Selection,
-    ) -> ResultId:
-        query = render_parameterized_query(source.query_template, selection)
-        if self._registry is None:
-            raise ArtifactSourceResolutionError(
-                f"source {source.id!r} has no result for selection {canonical_selection_key(selection)}"
-            )
-        connector = self._registry.get(source.connector_alias)
-        exec_result = await connector.run_query_async(query)
-        return await self.cache_parameterized_result(source.id, connector.language, selection, query, exec_result)
+    def cached_result_id(self, source_id: ArtifactSourceId, selection: Selection) -> ResultId | None:
+        """Look up a materialization by its complete source-local selection."""
+        return self._artifact_source_cache.get((source_id, canonical_selection_key(selection)))
 
     async def _get_result_entry(self, result_id: str) -> _StoredResultEntry:
         """Return the stored entry for a materialized result."""

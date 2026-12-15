@@ -34,7 +34,7 @@ from tabulaflow.output.resolver import (
     ResolvedTableArtifact,
 )
 from tabulaflow.output.specs import GraphArtifactSpec, NumberParameter, OutputSpec
-from tabulaflow.output.store import MaterializedResult, OutputStore
+from tabulaflow.output.store import MaterializedResult
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -246,9 +246,9 @@ async def test_structured_outputs_resolve_lazily_and_reuse_results(
     resolutions: list[ResolvedOutput] = []
     source_results: list[MaterializedResult] = []
     original_resolve = OutputResolver.resolve
-    original_resolve_source = OutputStore.resolve_artifact_source
+    original_resolve_source = OutputResolver.resolve_artifact_source
 
-    async def record_source(self: OutputStore, source_id: str, selection: Any = None) -> MaterializedResult:
+    async def record_source(self: OutputResolver, source_id: str, selection: Any = None) -> MaterializedResult:
         result = await original_resolve_source(self, source_id, selection)
         source_results.append(result)
         return result
@@ -269,7 +269,7 @@ async def test_structured_outputs_resolve_lazily_and_reuse_results(
         return resolved
 
     monkeypatch.setattr(OutputResolver, "resolve", record_resolution)
-    monkeypatch.setattr(OutputStore, "resolve_artifact_source", record_source)
+    monkeypatch.setattr(OutputResolver, "resolve_artifact_source", record_source)
     example = runpy.run_path(str(EXAMPLES / "structured_outputs.py"))
     await example["main"]()
 

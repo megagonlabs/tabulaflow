@@ -124,6 +124,7 @@ class AppSession:
     ) -> None:
         from tabulaflow.data.registry import DataConnectorRegistry
         from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS
+        from tabulaflow.output.store import OutputStore
 
         self._runtime_paths = runtime_paths
         self._selected_llm_config = llm_config
@@ -137,6 +138,7 @@ class AppSession:
         self.registry: DataConnectorRegistry = DataConnectorRegistry()
         if workspace is not None:
             self.registry.register(WORKSPACE_ALIAS, workspace)
+        self.output_store = OutputStore(spill_dir=runtime_paths.scratch_dir / "result_dataframes")
         self._chat_session: ChatSession | None = None
         self._activation_lock = threading.Lock()
         self._closed = False
@@ -183,6 +185,7 @@ class AppSession:
 
         return ChatSession(
             registry=self.registry,
+            output_store=self.output_store,
             model=config.main.model,
             reasoning=config.main.effort,
             service_tier=self._llm_service_tier,
@@ -253,11 +256,9 @@ class AppSession:
 
     def turn_output(self, output: OutputSpec) -> TurnOutput:
         """Bind an output specification to this session's result store."""
-        if self._chat_session is None:
-            raise RuntimeError("Chat session is not initialized")
         from tabulaflow.app.turn import TurnOutput
 
-        return TurnOutput(output, self._chat_session.output_store)
+        return TurnOutput(output, self.output_store, self.registry)
 
     async def disconnect_source(self, alias: str) -> bool:
         """Disconnect ``alias`` and notify the active conversation."""
