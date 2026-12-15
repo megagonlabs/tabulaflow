@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from pydantic_ai.models import infer_model
 
 from tabulaflow.agents.llm import _build_base
 from tabulaflow.agents.runtime import ProviderCredentials, _reset_agent_runtime_for_tests, set_provider_credentials
@@ -64,6 +65,32 @@ def test_automatic_subagent_partners_are_catalog_models_of_the_same_provider() -
     for main, partner in _SUBAGENT_PARTNERS.items():
         assert {main, partner} <= catalog
         assert main.partition(":")[0] == partner.partition(":")[0]
+
+
+@pytest.mark.parametrize("provider", PROVIDER_SPECS, ids=lambda p: p.id)
+def test_picker_provider_model_can_be_built(provider: ProviderSpec, monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in provider.api_key_vars:
+        monkeypatch.setenv(variable, "test-key")
+    extra_env = {
+        "azure": {
+            "AZURE_OPENAI_API_KEY": "test-key",
+            "AZURE_OPENAI_ENDPOINT": "https://azure.example",
+            "OPENAI_API_VERSION": "2025-01-01-preview",
+        },
+        "bedrock": {"AWS_BEARER_TOKEN_BEDROCK": "test-key", "AWS_DEFAULT_REGION": "us-east-1"},
+        "github-copilot": {"GITHUB_COPILOT_API_KEY": "test-key"},
+        "google-cloud": {"GOOGLE_API_KEY": "test-key"},
+        "ollama": {"OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1"},
+        "snowflake": {"SNOWFLAKE_ACCOUNT": "test-account", "SNOWFLAKE_TOKEN": "test-key"},
+        "vercel": {"VERCEL_AI_GATEWAY_API_KEY": "test-key"},
+        "vllm": {"VLLM_BASE_URL": "http://127.0.0.1:8000/v1"},
+    }
+    for variable, value in extra_env.get(provider.id, {}).items():
+        monkeypatch.setenv(variable, value)
+    if provider.id == "google-cloud":
+        monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    model_name = "openai/some-model" if provider.id == "openrouter" else "some-model"
+    infer_model(f"{provider.id}:{model_name}")
 
 
 @pytest.mark.parametrize("provider", [provider for provider in PROVIDER_SPECS if provider.featured], ids=lambda p: p.id)
