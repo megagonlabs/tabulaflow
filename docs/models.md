@@ -18,6 +18,26 @@ Without a model, you can still connect data and browse it in the
 [Data Explorer](app/connecting-data.md): choose **No model**. Run `/config`
 later to connect one.
 
+### Connect through a proxy
+
+If your network requires a proxy, set `HTTP_PROXY` and `HTTPS_PROXY` before
+launching TabulaFlow. On macOS, model requests can use the system proxy even
+when these variables are unset.
+
+To connect directly to local model servers, set `NO_PROXY` alongside the proxy
+variables:
+
+```bash
+HTTP_PROXY=http://proxy.example.com:3128 \
+HTTPS_PROXY=http://proxy.example.com:3128 \
+NO_PROXY=localhost,127.0.0.1,::1 \
+tabulaflow
+```
+
+On macOS, setting `NO_PROXY` alone can stop TabulaFlow from using the system
+proxy. To bypass proxies for one launch, use `NO_PROXY='*' tabulaflow` if your
+model provider honors `NO_PROXY`.
+
 ## Choose models
 
 Run `/config` to change the models and how they run:
