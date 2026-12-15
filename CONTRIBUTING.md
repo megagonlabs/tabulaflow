@@ -39,6 +39,10 @@ keys, credentials, private data, caches, or experiment outputs.
 Submit changes from a short-lived branch into `main`. Describe the motivation,
 behavioral changes, and verification in the pull request.
 
+Pull requests run CI on Linux. To test a branch on macOS, select it under
+**Actions → macOS tests → Run workflow**. PyPI publication requires the full
+macOS suite to pass on the release commit.
+
 ## Documentation
 
 Preview the documentation with the optional `docs` dependency group:
