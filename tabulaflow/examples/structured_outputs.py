@@ -46,13 +46,13 @@ async def main() -> None:
     # --8<-- [end:connect]
     # --8<-- [start:registry]
     registry = DataConnectorRegistry()
-    # Make the connector available to the output store.
+    # Make the connector available to the resolver.
     registry.register("logistics", logistics)
     # --8<-- [end:registry]
     async with registry:
         await load_sample_data(logistics)
         # --8<-- [start:store]
-        store = OutputStore(registry=registry)
+        store = OutputStore()
         # --8<-- [end:store]
 
         # --8<-- [start:source]
@@ -93,7 +93,7 @@ async def main() -> None:
         # --8<-- [end:artifacts]
 
         # --8<-- [start:resolve]
-        resolver = OutputResolver(store)
+        resolver = OutputResolver(store, registry=registry)
         for threshold in (100, 300, 100):
             resolved = await resolver.resolve(output, {"min_units": threshold})
             print("Selection:", resolved.selection)

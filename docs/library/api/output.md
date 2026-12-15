@@ -73,7 +73,7 @@ under application control and use validated parameters instead of unchecked inpu
 ## Result storage
 
 `OutputStore` assigns result and source IDs, retains query provenance, and
-materializes parameterized sources. Configure `spill_dir` to persist result
+stores materialized results. Configure `spill_dir` to persist result
 DataFrames; otherwise they remain in memory.
 
 Declaring a parameterized source does not execute its query. Results are
@@ -95,6 +95,8 @@ refreshed when the underlying database changes.
 ## Resolving outputs
 
 `OutputResolver.resolve(...)` returns data and specifications for a frontend.
+`OutputResolver(store)` only reads stored results. Pass `registry=registry` to
+allow queries for selections that haven't been materialized yet.
 Invalid output structure raises `OutputResolutionError`; expected failures
 of individual artifacts become `UnavailableArtifact` entries. Browser
 rendering belongs to the application layer.

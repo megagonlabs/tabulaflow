@@ -6,6 +6,7 @@ import pandas as pd
 
 from tabulaflow.agents import ChatSession
 from tabulaflow.data import DataConnectorRegistry, SQLConnector
+from tabulaflow.output.resolver import OutputResolver
 from tabulaflow.output.specs import ChartArtifactSpec, TableArtifactSpec
 
 
@@ -60,9 +61,10 @@ async def main() -> None:
             )
             print("Answer:", result.text)
 
+            resolver = OutputResolver(session.output_store)
             for artifact in result.output.artifacts:
                 if isinstance(artifact, (TableArtifactSpec, ChartArtifactSpec)):
-                    data = await session.output_store.resolve_artifact_source(artifact.source_id)
+                    data = await resolver.resolve_artifact_source(artifact.source_id)
                     print("\n" + "-" * 72)
                     print("Artifact:", artifact.label)
                     print("Source:", data.metadata.connector_alias)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 import pandas as pd
 
@@ -22,6 +22,9 @@ from tabulaflow.output.specs import (
     ParameterId,
     ParameterizedArtifactSource,
     Selection,
+    ResultId,
+    canonical_selection_key,
+    default_selection,
     ArtifactSourceId,
     ArtifactSource,
     TableArtifactSpec,
@@ -35,7 +38,11 @@ from tabulaflow.output.store import (
     MaterializedResult,
     ArtifactSourceNotApplicable,
     ArtifactSourceResolutionError,
+    render_parameterized_query,
 )
+
+if TYPE_CHECKING:
+    from tabulaflow.data.registry import DataConnectorRegistry
 
 __all__ = [
     "OutputResolutionError",
@@ -120,9 +127,15 @@ class ResolvedOutput:
 
 
 class OutputResolver:
-    """Resolve an OutputSpec under a selection to display-ready artifacts."""
+    """Resolve stored outputs, optionally executing uncached parameter selections.
 
-    def __init__(self, output_store: OutputStore) -> None:
+    Args:
+        output_store: Results and source definitions to read.
+        registry: Allow queries on cache misses using these connectors. Omit for stored results only.
+    """
+
+    def __init__(self, output_store: OutputStore, *, registry: DataConnectorRegistry | None = None) -> None:
+        self._registry = registry
         self._output_store = output_store
 
     async def resolve(
@@ -190,8 +203,61 @@ class OutputResolver:
         if isinstance(source, FixedArtifactSource):
             return await self._output_store.get_result(source.result_id)
         if isinstance(source, ParameterizedArtifactSource):
-            return await self._output_store.resolve_artifact_source(source.id, selection)
+            return await self.resolve_artifact_source(source.id, selection)
         raise TypeError(f"unsupported source {type(source).__name__}")
+
+    async def resolve_artifact_source(
+        self,
+        source_id: str,
+        selection: Mapping[str, object] | None = None,
+    ) -> MaterializedResult:
+        """Resolve an artifact source to a materialized result.
+
+        Fixed sources return their stored result. Parameterized sources project
+        relevant values from ``selection``, fill omitted values from declared
+        defaults, validate them, and materialize cache misses only with a registry.
+
+        Args:
+            source_id: Registered output source ID.
+            selection: Global or source-local parameter values.
+
+        Returns:
+            The materialized result.
+        """
+        source = self._output_store.get_artifact_source(source_id)
+        if isinstance(source, FixedArtifactSource):
+            return await self._output_store.get_result(source.result_id)
+        if not isinstance(source, ParameterizedArtifactSource):
+            raise TypeError(f"unsupported source {type(source).__name__}")
+        parameters = self._output_store.artifact_source_parameters(source.id)
+        projected_selection = default_selection(parameters)
+        if selection is not None:
+            for parameter in parameters:
+                if parameter.id in selection:
+                    projected_selection[parameter.id] = validate_parameter_value(parameter, selection[parameter.id])
+        result_id = self._output_store.cached_result_id(source.id, projected_selection)
+        if result_id is None:
+            result_id = await self._materialize_parameterized_artifact_source(source, projected_selection)
+        return await self._output_store.get_result(result_id)
+
+    async def _materialize_parameterized_artifact_source(
+        self,
+        source: ParameterizedArtifactSource,
+        selection: Selection,
+    ) -> ResultId:
+        query = render_parameterized_query(source.query_template, selection)
+        if self._registry is None:
+            raise ArtifactSourceResolutionError(
+                f"source {source.id!r} has no result for selection {canonical_selection_key(selection)}"
+            )
+        try:
+            connector = self._registry.get(source.connector_alias)
+        except ValueError as exc:
+            raise ArtifactSourceResolutionError(str(exc)) from exc
+        exec_result = await connector.run_query_async(query)
+        return await self._output_store.cache_parameterized_result(
+            source.id, connector.language, selection, query, exec_result
+        )
 
 
 def _normalize_selection(

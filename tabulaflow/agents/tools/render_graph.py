@@ -14,6 +14,7 @@ from tabulaflow.output.graphs import (
     referenced_source_ids,
     validate_graph_size,
 )
+from tabulaflow.output.resolver import OutputResolver
 from tabulaflow.output.store import OutputStore, ArtifactSourceNotApplicable, ArtifactSourceResolutionError
 
 
@@ -98,7 +99,7 @@ class RenderGraphTool:
         sources: dict[str, pd.DataFrame] = {}
         for rid in source_ids:
             try:
-                payload = await self._output_store.resolve_artifact_source(rid)
+                payload = await OutputResolver(self._output_store).resolve_artifact_source(rid)
             except KeyError:
                 return f"(error: unknown source_id {rid!r})"
             except (ArtifactSourceNotApplicable, ArtifactSourceResolutionError) as e:

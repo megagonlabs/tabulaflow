@@ -12,6 +12,7 @@ from tabulaflow.output.charts import (
     chart_type_label,
     validate_chart_spec,
 )
+from tabulaflow.output.resolver import OutputResolver
 from tabulaflow.output.store import OutputStore, ArtifactSourceNotApplicable, ArtifactSourceResolutionError
 
 
@@ -80,7 +81,7 @@ class RenderChartTool:
             return "(error: spec must be a JSON object)"
 
         try:
-            payload = await self._output_store.resolve_artifact_source(source_id)
+            payload = await OutputResolver(self._output_store).resolve_artifact_source(source_id)
         except KeyError:
             return f"(error: unknown source_id {source_id!r})"
         except (ArtifactSourceNotApplicable, ArtifactSourceResolutionError) as e:

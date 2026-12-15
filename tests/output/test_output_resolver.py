@@ -612,10 +612,8 @@ async def test_artifact_wrapper_and_nested_source_ids_must_match() -> None:
 
 
 async def test_source_failure_is_reused_across_artifacts() -> None:
-    class FailingOutputStore(OutputStore):
-        def __init__(self) -> None:
-            super().__init__()
-            self.resolve_count = 0
+    class FailingResolver(OutputResolver):
+        resolve_count = 0
 
         async def resolve_artifact_source(
             self, source_id: str, selection: Mapping[str, object] | None = None
@@ -623,7 +621,8 @@ async def test_source_failure_is_reused_across_artifacts() -> None:
             self.resolve_count += 1
             raise ArtifactSourceResolutionError("query failed")
 
-    output_store = FailingOutputStore()
+    output_store = OutputStore()
+    resolver = FailingResolver(output_store)
     source = output_store.add_parameterized_artifact_source("workspace", [], "SELECT 1")
     output = OutputSpec(
         sources=[source],
@@ -633,22 +632,22 @@ async def test_source_failure_is_reused_across_artifacts() -> None:
         ],
     )
 
-    resolved = await OutputResolver(output_store).resolve(output)
+    resolved = await resolver.resolve(output)
 
-    assert output_store.resolve_count == 1
+    assert resolver.resolve_count == 1
     assert all(isinstance(artifact, UnavailableArtifact) for artifact in resolved.artifacts)
 
 
 async def test_unexpected_source_value_error_is_not_hidden() -> None:
-    class BrokenOutputStore(OutputStore):
+    class BrokenResolver(OutputResolver):
         async def resolve_artifact_source(
             self, source_id: str, selection: Mapping[str, object] | None = None
         ) -> MaterializedResult:
             raise ValueError("programming bug")
 
-    output_store = BrokenOutputStore()
+    output_store = OutputStore()
     source = output_store.add_parameterized_artifact_source("workspace", [], "SELECT 1")
     output = OutputSpec(sources=[source], artifacts=[TableArtifactSpec(id="table", source_id=source.id)])
 
     with pytest.raises(ValueError, match="programming bug"):
-        await OutputResolver(output_store).resolve(output)
+        await BrokenResolver(output_store).resolve(output)

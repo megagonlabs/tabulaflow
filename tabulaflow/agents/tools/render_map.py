@@ -12,6 +12,7 @@ from tabulaflow.output.maps import (
     parse_map_spec,
     referenced_source_ids,
 )
+from tabulaflow.output.resolver import OutputResolver
 from tabulaflow.output.store import OutputStore, ArtifactSourceNotApplicable, ArtifactSourceResolutionError
 
 
@@ -112,7 +113,7 @@ class RenderMapTool:
         row_counts: dict[str, int] = {}
         for rid in source_ids:
             try:
-                payload = await self._output_store.resolve_artifact_source(rid)
+                payload = await OutputResolver(self._output_store).resolve_artifact_source(rid)
             except KeyError:
                 return f"(error: unknown source_id {rid!r})"
             except (ArtifactSourceNotApplicable, ArtifactSourceResolutionError) as e:

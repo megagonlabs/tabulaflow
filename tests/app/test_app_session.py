@@ -12,8 +12,11 @@ from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.app.config import LLMConfig, LLMRoleConfig, SubagentConfig
 from tabulaflow.app.runtime_paths import RuntimePaths
 from tabulaflow.app.session import AppSession, _app_connector_configs, _create_workspace_connector
+from tabulaflow.core import ExecResult
 from tabulaflow.data.config import SQLConnectorConfig
 from tabulaflow.data.sql import SQLConnector
+from tabulaflow.output.resolver import ResolvedTableArtifact, UnavailableArtifact
+from tabulaflow.output.specs import NumberParameter, OutputSpec, TableArtifactSpec
 
 if TYPE_CHECKING:
     from tabulaflow.agents.chat import ChatSession
@@ -146,6 +149,54 @@ def test_app_can_explicitly_enable_schema_cache(monkeypatch: pytest.MonkeyPatch)
     assert configs.neo4j.schema_cache_mode == "read_write"
 
 
+async def test_turn_output_resolves_without_llm(tmp_path: Path) -> None:
+    session = _session(llm_config=None, tmp_path=tmp_path)
+    df = pd.DataFrame({"value": [42]})
+    source = await session.output_store.add_fixed_artifact_source(
+        "workspace", "duckdb", "SELECT 42 AS value", ExecResult(df=df)
+    )
+    output = OutputSpec(sources=[source], artifacts=[TableArtifactSpec(id="table", source_id=source.id)])
+
+    resolved = await session.turn_output(output).resolve()
+
+    artifact = resolved.artifacts[0]
+    assert isinstance(artifact, ResolvedTableArtifact)
+    pd.testing.assert_frame_equal(artifact.result.df, df)
+
+
+async def test_turn_only_queries_for_explicit_selections(tmp_path: Path) -> None:
+    session = _session(llm_config=None, tmp_path=tmp_path)
+    workspace = await _create_workspace_connector(tmp_path / "workspace.duckdb")
+    session.registry.register("workspace", workspace)
+    parameter = NumberParameter(id="n", label="Value", min=0, max=10, step=1, default=1)
+    source = session.output_store.add_parameterized_artifact_source("workspace", [parameter], "SELECT {{ n }} AS n")
+    output = OutputSpec(
+        parameters=[parameter], sources=[source], artifacts=[TableArtifactSpec(id="table", source_id=source.id)]
+    )
+    turn = session.turn_output(output)
+    try:
+        assert isinstance((await turn.resolve()).artifacts[0], UnavailableArtifact)
+        assert isinstance((await turn.resolve({})).artifacts[0], UnavailableArtifact)
+        original = (await turn.resolve({"n": 1})).artifacts[0]
+        explored = (await turn.resolve({"n": 2})).artifacts[0]
+        assert isinstance(original, ResolvedTableArtifact)
+        assert isinstance(explored, ResolvedTableArtifact)
+        assert original.result.metadata.id != explored.result.metadata.id
+        await session.disconnect_source("workspace")
+        reopened = session.turn_output(output)
+        default = (await reopened.resolve()).artifacts[0]
+        revisited = (await reopened.resolve({"n": 2})).artifacts[0]
+        assert isinstance(default, ResolvedTableArtifact)
+        assert isinstance(revisited, ResolvedTableArtifact)
+        assert default.result.metadata.id == original.result.metadata.id
+        assert revisited.result.metadata.id == explored.result.metadata.id
+        missing = (await reopened.resolve({"n": 3})).artifacts[0]
+        assert isinstance(missing, UnavailableArtifact)
+        assert "workspace" in missing.reason
+    finally:
+        await session.close()
+
+
 def test_reset_conversation_preserves_session_environment(tmp_path: Path) -> None:
     session = _session(
         llm_config=_llm_config(),
@@ -153,7 +204,7 @@ def test_reset_conversation_preserves_session_environment(tmp_path: Path) -> Non
     )
     agent = _activate_selected(session)
     initial_history = list(agent._context_messages)
-    output_store = agent.output_store
+    output_store = session.output_store
     agent.note_event("old conversation detail")
 
     session.reset_conversation()
@@ -296,7 +347,7 @@ def test_switching_llm_config_preserves_live_chat_session_state(
     agent = _activate_selected(session)
     agent.note_event("remember this")
     message_history = agent._context_messages
-    output_store = agent.output_store
+    output_store = session.output_store
 
     selected_llm_config = _llm_config(
         model="openai:gpt-5.4-mini",

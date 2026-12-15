@@ -42,7 +42,7 @@ async def registry(tmp_path: Path) -> DataConnectorRegistry:
 async def test_create_parameterized_source_registers_parameters_and_warms_choice_grid(
     registry: DataConnectorRegistry,
 ) -> None:
-    output_store = OutputStore(registry=registry)
+    output_store = OutputStore()
     result = await CreateParameterizedArtifactSourceTool(registry, output_store)(
         "workspace",
         [
@@ -86,7 +86,7 @@ async def test_create_parameterized_source_registers_parameters_and_warms_choice
 
 
 async def test_create_parameterized_source_reports_empty_parameters(registry: DataConnectorRegistry) -> None:
-    output_store = OutputStore(registry=registry)
+    output_store = OutputStore()
 
     result = await CreateParameterizedArtifactSourceTool(registry, output_store)("workspace", [], "SELECT 1")
 
@@ -96,7 +96,7 @@ async def test_create_parameterized_source_reports_empty_parameters(registry: Da
 async def test_create_parameterized_source_batches_warm_errors_and_registers_nothing(
     registry: DataConnectorRegistry,
 ) -> None:
-    output_store = OutputStore(registry=registry)
+    output_store = OutputStore()
 
     result = await CreateParameterizedArtifactSourceTool(registry, output_store)(
         "workspace",
@@ -121,7 +121,7 @@ async def test_create_parameterized_source_batches_warm_errors_and_registers_not
 
 
 async def test_number_parameter_materializes_lazy_selection(registry: DataConnectorRegistry) -> None:
-    output_store = OutputStore(registry=registry)
+    output_store = OutputStore()
     result = await CreateParameterizedArtifactSourceTool(registry, output_store)(
         "workspace",
         [NumberParameter(id="min_net", label="Minimum net", min=0, max=20, step=1, default=8)],
@@ -130,7 +130,7 @@ async def test_number_parameter_materializes_lazy_selection(registry: DataConnec
     assert "other selections will materialize lazily" in _text(result)
     source = output_store.get_artifact_source("S1")
 
-    resolved = await OutputResolver(output_store).resolve(
+    resolved = await OutputResolver(output_store, registry=registry).resolve(
         OutputSpec(
             parameters=output_store.artifact_source_parameters(source.id),
             sources=[source],
@@ -148,7 +148,7 @@ async def test_number_parameter_materializes_lazy_selection(registry: DataConnec
 
 
 async def test_mixed_choice_and_number_warms_choice_grid_at_number_default(registry: DataConnectorRegistry) -> None:
-    output_store = OutputStore(registry=registry)
+    output_store = OutputStore()
     result = await CreateParameterizedArtifactSourceTool(registry, output_store)(
         "workspace",
         [
@@ -171,14 +171,14 @@ async def test_mixed_choice_and_number_warms_choice_grid_at_number_default(regis
     assert "metric=gross;min_value=8 (1 row) — first row: value=21" in text
     assert "-> R" not in text
     assert "other selections will materialize lazily" not in text
-    payload = await output_store.resolve_artifact_source("S1", {"metric": "gross"})
+    payload = await OutputResolver(output_store).resolve_artifact_source("S1", {"metric": "gross"})
     assert payload.metadata.parameter_selection == {"metric": "gross", "min_value": 8}
     assert payload.df is not None
     assert payload.df.to_dict("records") == [{"value": 21}]
 
 
 async def test_create_parameterized_source_warms_not_applicable_selection(registry: DataConnectorRegistry) -> None:
-    output_store = OutputStore(registry=registry)
+    output_store = OutputStore()
     result = await CreateParameterizedArtifactSourceTool(registry, output_store)(
         "workspace",
         [

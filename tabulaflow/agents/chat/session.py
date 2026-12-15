@@ -108,7 +108,7 @@ def _shorten_stored_input(value: str | list[str | BinaryContent], message_id: st
 class ChatSession:
     """Stateful runtime for one interactive data conversation.
 
-    A session owns conversation history, tools, outputs, and model state and runs
+    A session owns conversation history, tools, and model state and runs
     one turn at a time. Call :meth:`aclose` when the session is no longer needed.
 
     Args:
@@ -122,6 +122,8 @@ class ChatSession:
         extra_instructions: Instructions appended to the fixed baseline prompt.
         trajectory_log_dir: Optional directory for conversation trajectories.
         workspace: Writable SQL scratch database for derived data and message spill.
+        output_store: Existing store for results and artifacts. If omitted, a new store
+            spills results under ``scratch_dir`` when configured.
         project_dir: Host project directory; enables filesystem tools.
         scratch_dir: Transient directory exposed to shell workflows.
         data_dir: Directory where connected file sources are materialized.
@@ -143,6 +145,7 @@ class ChatSession:
         extra_instructions: str | None = None,
         trajectory_log_dir: Path | None = None,
         workspace: SQLConnector | None = None,
+        output_store: OutputStore | None = None,
         project_dir: Path | None = None,
         scratch_dir: Path | None = None,
         data_dir: Path | None = None,
@@ -182,10 +185,10 @@ class ChatSession:
         from tabulaflow.agents.tools.protocols import ProgressReportingTool
         from tabulaflow.output.store import OutputStore
 
-        self._output_store: OutputStore = OutputStore(
-            spill_dir=scratch_dir / "result_dataframes" if scratch_dir is not None else None,
-            registry=registry,
-        )
+        if output_store is None:
+            spill_dir = scratch_dir / "result_dataframes" if scratch_dir is not None else None
+            output_store = OutputStore(spill_dir=spill_dir)
+        self._output_store = output_store
         self._message_store = MessageStore(workspace)
         self._main_scope = self._message_store.scoped("main")
         subagent_dir = trajectory_log_dir / "subagents" if trajectory_log_dir is not None else None
