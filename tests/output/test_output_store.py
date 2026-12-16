@@ -91,7 +91,7 @@ class TestNoSpillDirectory:
         for _ in range(5):
             await h.add_fixed_artifact_source("db", "duckdb", *_make_execution())
         assert h._results.in_memory_count == 5
-        assert all(h._results.has_in_memory(r.metadata.id) for r in h._results_by_id.values())
+        assert all(h._results.has_in_memory(f"R{i}") for i in range(1, 6))
 
     async def test_get(self) -> None:
         h = OutputStore()
@@ -149,9 +149,8 @@ class TestWithSpillDirectory:
         assert not h._results.has_in_memory("R1")
         assert not h._results.has_in_memory("R2")
         assert h._results.has_in_memory("R3")
-        assert h._results.is_persisted("R1")
         assert (spill_dir / "R1.parquet").is_file()
-        assert h._results_by_id["R1"].has_dataframe
+        assert (await h.get_result("R1")).df is not None
 
     async def test_eviction_does_not_mutate_caller_owned_pred_query(self, spill_dir: Path) -> None:
         h = OutputStore(max_in_memory=1, spill_dir=spill_dir)
@@ -162,7 +161,7 @@ class TestWithSpillDirectory:
 
         assert exec_result.df is not None
         assert not h._results.has_in_memory("R1")
-        assert h._results_by_id["R1"].has_dataframe
+        pd.testing.assert_frame_equal((await h.get_result("R1")).df, exec_result.df)
 
     async def test_get_dataframe_loads_evicted_result(self, spill_dir: Path) -> None:
         h = OutputStore(max_in_memory=2, spill_dir=spill_dir)
