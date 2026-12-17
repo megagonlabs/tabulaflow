@@ -107,34 +107,36 @@ See [result storage](api/output.md#result-storage) for persistence and cache beh
 ## Reopen stored results
 
 Pass a persistent store to `ChatSession` to keep results and visualizations
-after Python exits. Create it in a new directory and keep the answer's
-`OutputSpec` alongside it to preserve card order, labels and defaults.
+after Python exits. Each turn with cards saves its output automatically,
+including card order, labels and defaults. Text-only turns don't add an output.
 
 ```python
-from pathlib import Path
-
 from tabulaflow.agents import ChatSession
 from tabulaflow.output.store import OutputStore
 
 with OutputStore.create("analysis") as store:
     async with ChatSession(registry, model=model, reasoning="medium", output_store=store) as session:
         result = await session.run("Show sales by month as a bar chart.")
-        Path("answer.json").write_text(result.output.model_dump_json(), encoding="utf-8")
+        print(result.output_id)
 ```
 
-In a later process, read the answer without a model or a database connection:
+In a later process, discover and resolve the saved cards without a model or a database connection:
 
 ```python
-from pathlib import Path
-
 from tabulaflow.output.resolver import OutputResolver
-from tabulaflow.output.specs import OutputSpec
 from tabulaflow.output.store import OutputStore
 
-output = OutputSpec.model_validate_json(Path("answer.json").read_text(encoding="utf-8"))
 with OutputStore.open("analysis") as store:
-    resolved = await OutputResolver(store).resolve(output)
+    resolver = OutputResolver(store)
+    for output in store.list_outputs():
+        resolved = await resolver.resolve(output)
+        print([card.label for card in resolved.artifacts])
 ```
+
+Use `store.get_output(output_id)` for a specific output, or `store.add_output(output)`
+to save a specification you built yourself. `list_artifacts()`, `list_sources()`
+and `list_results()` also include exploratory work that wasn't presented.
+The store doesn't contain conversation text.
 
 Keep the whole directory together. It contains query text and result data,
 including previously explored parameter selections. Pass `registry=registry`

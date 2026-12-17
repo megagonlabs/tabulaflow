@@ -15,6 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 from tabulaflow.output.specs import (
     ArtifactSpec,
     FixedArtifactSource,
+    OutputSpec,
     ParameterizedArtifactSource,
     ParameterSpec,
     Selection,
@@ -103,6 +104,28 @@ class Catalog:
 
     def get_parameter(self, key: str) -> ParameterSpec:
         return _PARAMETER.validate_json(self.get("parameter", key))
+
+    def payloads(self, kind: str) -> list[str]:
+        with self._lock:
+            rows = self._db.execute("SELECT payload FROM resources WHERE kind = ? ORDER BY rowid", (kind,))
+            return [row[0] for row in rows]
+
+    def result_metadata(self) -> list[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT json_extract(payload, '$.metadata') FROM resources WHERE kind = 'result' ORDER BY rowid"
+            )
+            return [row[0] for row in rows]
+
+    def register_output(self, output_id: str, output: OutputSpec) -> None:
+        with self._transaction():
+            for source in output.sources:
+                if isinstance(source, FixedArtifactSource):
+                    if self._lookup("result", source.result_id) is None:
+                        raise ValueError(f"Unknown result {source.result_id!r}")
+                elif self._lookup("source", source.id) != source.model_dump_json():
+                    raise ValueError(f"Parameterized source {source.id!r} does not match the store")
+            self._insert("output", output_id, output)
 
     def register_fixed_source(self, source: FixedArtifactSource, entry: _StoredResultEntry) -> None:
         with self._transaction():

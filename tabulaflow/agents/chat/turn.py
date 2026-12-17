@@ -42,6 +42,7 @@ async def _build_chat_result(
     return ChatResult(
         text=_strip_answer_prefix(answer_text),
         output=output,
+        output_id=output_store.add_output(output) if output.artifacts else None,
     )
 
 

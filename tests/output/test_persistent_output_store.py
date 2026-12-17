@@ -115,9 +115,9 @@ async def test_materializations_reopen_without_execution(tmp_path: Path, damage:
             await store.cache_parameterized_result(
                 source.id, "duckdb", {"n": value}, f"SELECT {value} AS n", ExecResult(df=pd.DataFrame({"n": [value]}))
             )
-        output = OutputSpec(
-            parameters=[n], sources=[source], artifacts=[TableArtifactSpec(id="table", source_id=source.id)]
-        ).model_dump_json()
+        output_id = store.add_output(
+            OutputSpec(parameters=[n], sources=[source], artifacts=[TableArtifactSpec(id="table", source_id=source.id)])
+        )
     file = path / "results" / "R2.parquet"
     if damage == "missing":
         file.unlink()
@@ -126,7 +126,7 @@ async def test_materializations_reopen_without_execution(tmp_path: Path, damage:
     with OutputStore.open(path) as store:
         assert store.artifact_source_parameters(source.id) == [n]
         resolver = OutputResolver(store, registry=DataConnectorRegistry())
-        spec = OutputSpec.model_validate_json(output)
+        spec = store.get_output(output_id)
         default = (await resolver.resolve(spec)).artifacts[0]
         assert isinstance(default, ResolvedTableArtifact)
         assert default.result.metadata.id == "R1"
@@ -137,6 +137,30 @@ async def test_materializations_reopen_without_execution(tmp_path: Path, damage:
         else:
             assert isinstance(artifact, ResolvedTableArtifact)
             assert artifact.result.metadata.id == "R2"
+
+
+async def test_discover_outputs_without_loading_data(tmp_path: Path) -> None:
+    path = tmp_path / "analysis"
+    with OutputStore.create(path) as store:
+        source = await store.add_fixed_artifact_source(
+            "db", "duckdb", "SELECT 1", ExecResult(df=pd.DataFrame({"n": [1]}))
+        )
+        chart = store.add_chart_artifact(source.id, {"mark": "bar"})
+        unused = store.add_chart_artifact(source.id, {"mark": "point"})
+        table = TableArtifactSpec(id="rows", label="Sales", source_id=source.id)
+        first = OutputSpec(sources=[source], artifacts=[table, chart])
+        second = OutputSpec(sources=[source], artifacts=[chart])
+        store.add_output(first)
+        store.add_output(second)
+    with OutputStore.open(path) as store:
+        assert store.list_outputs() == [first, second]
+        assert store.list_sources() == [source]
+        assert store.list_artifacts() == [chart, unused]
+        assert [result.id for result in store.list_results()] == [source.result_id]
+        assert store._results.in_memory_count == 0
+        assert store.add_output(second) == "OUT3"
+        resolved = await OutputResolver(store).resolve(store.list_outputs()[0])
+        assert [card.label for card in resolved.artifacts] == ["Sales", None]
 
 
 async def test_concurrent_handles_reserve_distinct_payloads(tmp_path: Path) -> None:

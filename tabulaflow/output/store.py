@@ -31,6 +31,7 @@ from tabulaflow.output.specs import (
     FixedArtifactSource,
     GraphArtifactSpec,
     MapArtifactSpec,
+    OutputSpec,
     ParameterSpec,
     ParameterizedArtifactSource,
     ResultId,
@@ -322,6 +323,32 @@ class OutputStore:
             latency_seconds=exec_result.latency_seconds,
         )
         return _StoredResultEntry(metadata=metadata, has_dataframe=df is not None, graph=exec_result.graph)
+
+    def list_results(self) -> list[ResultMetadata]:
+        """List result metadata in registration order without loading DataFrames or graphs."""
+        return [ResultMetadata.model_validate_json(payload) for payload in self._catalog.result_metadata()]
+
+    def list_sources(self) -> list[ArtifactSource]:
+        """List fixed and parameterized sources in registration order."""
+        return [_SOURCE.validate_json(payload) for payload in self._catalog.payloads("source")]
+
+    def list_artifacts(self) -> list[ArtifactSpec]:
+        """List registered visualizations, including those not shown in any output."""
+        return [_ARTIFACT.validate_json(payload) for payload in self._catalog.payloads("artifact")]
+
+    def add_output(self, output: OutputSpec) -> str:
+        """Save an output's cards, labels and defaults and return its store-local ID."""
+        output_id = self._catalog.reserve_id("OUT")
+        self._catalog.register_output(output_id, output)
+        return output_id
+
+    def get_output(self, output_id: str) -> OutputSpec:
+        """Retrieve an output specification by ID without resolving its data."""
+        return OutputSpec.model_validate_json(self._catalog.get("output", output_id))
+
+    def list_outputs(self) -> list[OutputSpec]:
+        """List complete saved output specifications in registration order."""
+        return [OutputSpec.model_validate_json(payload) for payload in self._catalog.payloads("output")]
 
     def get_artifact_source(self, source_id: str) -> ArtifactSource:
         """Return a previously stored artifact source."""
