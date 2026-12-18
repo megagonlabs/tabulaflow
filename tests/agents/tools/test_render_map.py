@@ -341,7 +341,8 @@ class TestRenderMapTool:
         spec = {"layers": [{"type": "points", "lat": "lat", "lng": "lng"}]}
         msg = await RenderMapTool(output_store=output_store)(map_spec=json.dumps(spec))
         assert "source_id" in msg
-        assert output_store._artifacts == {}
+        with pytest.raises(KeyError):
+            output_store.get_artifact("MAP1")
 
     async def test_points_map_created(self) -> None:
         output_store = await _output_store_with(pd.DataFrame({"lat": [37.7], "lng": [-122.4], "name": ["SF"]}))
@@ -393,21 +394,24 @@ class TestRenderMapTool:
         spec = {"layers": [{"type": "points", "source_id": "S9", "lat": "lat", "lng": "lng"}]}
         msg = await RenderMapTool(output_store=output_store)(map_spec=json.dumps(spec))
         assert "unknown source_id" in msg
-        assert output_store._artifacts == {}
+        with pytest.raises(KeyError):
+            output_store.get_artifact("MAP1")
 
     async def test_unknown_column_errors_without_creating(self) -> None:
         output_store = await _output_store_with(pd.DataFrame({"lat": [37.7], "lng": [-122.4]}))
         spec = {"layers": [{"type": "points", "source_id": "S1", "lat": "lat", "lng": "missing"}]}
         msg = await RenderMapTool(output_store=output_store)(map_spec=json.dumps(spec))
         assert "field not found" in msg and "missing" in msg
-        assert output_store._artifacts == {}
+        with pytest.raises(KeyError):
+            output_store.get_artifact("MAP1")
 
     async def test_invalid_coordinates_error_without_creating(self) -> None:
         output_store = await _output_store_with(pd.DataFrame({"lat": [4_547_675], "lng": [-13_627_665]}))
         spec = {"layers": [{"type": "points", "source_id": "S1", "lat": "lat", "lng": "lng"}]}
         msg = await RenderMapTool(output_store=output_store)(map_spec=json.dumps(spec))
         assert "no valid latitude/longitude" in msg
-        assert output_store._artifacts == {}
+        with pytest.raises(KeyError):
+            output_store.get_artifact("MAP1")
 
     async def test_too_many_rows_error_without_creating(self) -> None:
         output_store = await _output_store_with(
@@ -422,4 +426,5 @@ class TestRenderMapTool:
         msg = await RenderMapTool(output_store=output_store)(map_spec=json.dumps(spec))
         assert "too large to map directly" in msg
         assert "max 50,000 rows" in msg
-        assert output_store._artifacts == {}
+        with pytest.raises(KeyError):
+            output_store.get_artifact("MAP1")

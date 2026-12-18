@@ -39,10 +39,9 @@ async def _build_chat_result(
     output_store: OutputStore,
 ) -> ChatResult:
     output = _output_spec_from_bundle(bundle, output_store) if bundle is not None else OutputSpec()
-    return ChatResult(
-        text=_strip_answer_prefix(answer_text),
-        output=output,
-    )
+    if output.artifacts:
+        output = output_store.add_output(output)
+    return ChatResult(text=_strip_answer_prefix(answer_text), output=output)
 
 
 def _output_spec_from_bundle(bundle: "ArtifactBundle", output_store: OutputStore) -> OutputSpec:

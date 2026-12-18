@@ -102,4 +102,31 @@ example without a database server or API key:
 tabulaflow examples run structured-outputs
 ```
 
-See [result storage](api/output.md#result-storage) for persistence and cache behavior.
+## Revisit an analysis
+
+To revisit the transfer table and graph offline, replace `OutputStore()` above
+with `OutputStore.create("./transfer_analysis")`. This creates a new directory
+in your working directory. After exploring both thresholds, save the output:
+
+```python
+saved = store.add_output(output)
+print(saved.id)  # OUT1
+store.close()
+```
+
+In a new Python process, see which routes carried at least 300 units without rerunning the query:
+
+```python
+from tabulaflow.output.resolver import OutputResolver, ResolvedTableArtifact
+from tabulaflow.output.store import OutputStore
+
+with OutputStore.open("./transfer_analysis") as store:
+    output = store.get_output("OUT1")
+    resolved = await OutputResolver(store).resolve(output, {"min_units": 300})
+    table, graph = resolved.artifacts
+    if isinstance(table, ResolvedTableArtifact):
+        print(table.result.df)
+```
+
+Both 100 and 300 are available offline. To try a new threshold, reconnect to
+the database and use `OutputResolver(store, registry=registry)`.

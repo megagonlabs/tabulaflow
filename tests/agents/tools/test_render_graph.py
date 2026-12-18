@@ -361,4 +361,5 @@ class TestRenderGraphTool:
         msg = await RenderGraphTool(output_store=output_store)(graph_spec=json.dumps(spec))
         assert "too large" in msg
         assert "nodes" in msg
-        assert output_store._artifacts == {}
+        with pytest.raises(KeyError):
+            output_store.get_artifact("GRAPH1")

@@ -106,10 +106,14 @@ async def test_build_chat_result_resolves_the_declared_bundle() -> None:
 
     assert result.text == "There is 1 row."
     assert [artifact.id for artifact in result.output.artifacts] == ["S1"]
+    assert result.output.id == "OUT1"
+    assert output_store.get_output(result.output.id) == result.output
     assert result.output.sources[0].kind == "fixed"
 
     without = await _build_chat_result("ANSWER:\nNothing to show.", None, output_store)
     assert without.output.artifacts == []
+    assert without.output.id is None
+    assert output_store.list_outputs() == [result.output]
 
 
 async def test_build_chat_result_resolves_a_panel(tmp_path: Path) -> None:

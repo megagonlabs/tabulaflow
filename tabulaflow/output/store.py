@@ -3,43 +3,46 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+import os
 import tempfile
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 from pathlib import Path
-from typing import NoReturn
+from types import TracebackType
+from typing import NoReturn, Self
 
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 import tabulaflow.output.graphs as graphs
 import tabulaflow.output.maps as maps
 from tabulaflow.core.dataframe import deserialize_dataframe, serialize_dataframe
 from tabulaflow.core.results import ExecResult, GraphResult
 from tabulaflow.core.schema import QueryLanguage
+from tabulaflow.output._catalog import Catalog
 from tabulaflow.output.specs import (
-    ArtifactId,
     ArtifactSpec,
     ArtifactSpecError,
     ChartArtifactSpec,
     FixedArtifactSource,
     GraphArtifactSpec,
     MapArtifactSpec,
+    OutputId,
+    OutputSpec,
     ParameterSpec,
     ParameterizedArtifactSource,
     ResultId,
     Selection,
     ArtifactSource,
     ArtifactSourceId,
-    canonical_selection_key,
 )
 
-logger = logging.getLogger(__name__)
+_SOURCE: TypeAdapter[ArtifactSource] = TypeAdapter(ArtifactSource)
+_ARTIFACT: TypeAdapter[ArtifactSpec] = TypeAdapter(ArtifactSpec)
 
 __all__ = [
     "OutputStore",
@@ -83,8 +86,7 @@ _JINJA_ENV = SandboxedEnvironment(undefined=jinja2.StrictUndefined, trim_blocks=
 _JINJA_ENV.globals["not_applicable"] = _not_applicable
 
 
-@dataclass
-class _StoredResultEntry:
+class _StoredResultEntry(BaseModel):
     """Internal metadata and storage pointers for one materialized result."""
 
     metadata: ResultMetadata
@@ -116,28 +118,30 @@ class _ResultDataFrameStore:
         self._max_in_memory = max_in_memory
         self._spill_dir = spill_dir
         self._cache: OrderedDict[str, pd.DataFrame] = OrderedDict()
-        self._persisted: set[str] = set()
 
     async def put_dataframe(self, storage_key: str, df: pd.DataFrame) -> str:
         if self._spill_dir is not None:
             await self._persist(storage_key, df)
-            self._persisted.add(storage_key)
         self._cache[storage_key] = df
         self._cache.move_to_end(storage_key)
         self._evict()
         return storage_key
 
+    def discard(self, storage_key: str) -> None:
+        self._cache.pop(storage_key, None)
+        if self._spill_dir is not None:
+            self._path(storage_key).unlink(missing_ok=True)
+
     async def get_result_dataframe(self, storage_key: str) -> pd.DataFrame:
         if storage_key in self._cache:
             self._cache.move_to_end(storage_key)
             return self._cache[storage_key]
-        if storage_key not in self._persisted or self._spill_dir is None:
-            raise KeyError(f"No stored result for {storage_key}")
+        if self._spill_dir is None:
+            raise ArtifactSourceResolutionError(f"No stored result for {storage_key}")
         try:
             df = await asyncio.to_thread(self._read, self._path(storage_key))
-        except (OSError, ValueError):
-            logger.warning("Failed to load persisted result %s", storage_key, exc_info=True)
-            raise KeyError(f"No stored result for {storage_key}")
+        except (OSError, ValueError) as exc:
+            raise ArtifactSourceResolutionError(f"Cannot load stored result {storage_key}: {exc}") from exc
         self._cache[storage_key] = df
         self._cache.move_to_end(storage_key)
         self._evict()
@@ -145,9 +149,6 @@ class _ResultDataFrameStore:
 
     def has_in_memory(self, storage_key: str) -> bool:
         return storage_key in self._cache
-
-    def is_persisted(self, storage_key: str) -> bool:
-        return storage_key in self._persisted
 
     @property
     def in_memory_count(self) -> int:
@@ -165,10 +166,13 @@ class _ResultDataFrameStore:
     def _write(path: Path, df: pd.DataFrame) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = serialize_dataframe(df)
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as file:
-            temporary = Path(file.name)
-            file.write(payload)
+        file = tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False)
+        temporary = Path(file.name)
         try:
+            with file:
+                file.write(payload)
+                file.flush()
+                os.fsync(file.fileno())
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -180,46 +184,57 @@ class _ResultDataFrameStore:
         if self._spill_dir is None:
             return
         while len(self._cache) > self._max_in_memory:
-            evictable = next((storage_key for storage_key in self._cache if storage_key in self._persisted), None)
-            if evictable is None:
-                return
-            self._cache.pop(evictable)
+            self._cache.popitem(last=False)
 
 
 class OutputStore:
-    """Output store with write-through Parquet result storage.
+    """Store analytical results, sources and artifacts.
 
-    Every successful result DataFrame is persisted under ``spill_dir`` when
-    configured. The most recent ``max_in_memory`` DataFrames are
-    cached in RAM; older cached DataFrames are reloaded explicitly through
-    ``get_result()``.
+    Use ``create`` or ``open`` for a durable directory. The default constructor
+    keeps the catalog in memory even when spilling DataFrames to disk.
 
     Args:
-        max_in_memory: Number of result DataFrames to keep in RAM.
-        spill_dir: Directory used to persist result DataFrames as Parquet files.
-            Without one, DataFrames remain in memory.
-
-    Raises:
-        ValueError: If ``max_in_memory`` is less than one.
+        max_in_memory: Maximum cached DataFrames when backed by disk.
+        spill_dir: Optional temporary Parquet directory, not a reopenable store.
     """
 
-    def __init__(
-        self,
-        *,
-        max_in_memory: int = 5,
-        spill_dir: Path | None = None,
-    ) -> None:
+    def __init__(self, *, max_in_memory: int = 5, spill_dir: Path | None = None) -> None:
+        self._initialize(None, max_in_memory, spill_dir, create=True)
+
+    @classmethod
+    def create(cls, path: str | Path, *, max_in_memory: int = 5) -> Self:
+        """Create a persistent store in a new directory, failing if it already exists."""
+        return cls._from_directory(path, max_in_memory, create=True)
+
+    @classmethod
+    def open(cls, path: str | Path, *, max_in_memory: int = 5) -> Self:
+        """Open an existing store without loading its DataFrames or executing queries."""
+        return cls._from_directory(path, max_in_memory, create=False)
+
+    @classmethod
+    def _from_directory(cls, path: str | Path, max_in_memory: int, *, create: bool) -> Self:
+        directory = Path(path).resolve()
+        store = cls.__new__(cls)
+        store._initialize(directory, max_in_memory, directory / "results", create=create)
+        return store
+
+    def _initialize(self, directory: Path | None, max_in_memory: int, spill_dir: Path | None, *, create: bool) -> None:
         if max_in_memory < 1:
             raise ValueError("max_in_memory must be >= 1")
-        self._results_by_id: dict[str, _StoredResultEntry] = {}
-        self._parameters: dict[str, ParameterSpec] = {}
-        self._artifact_sources: dict[str, ArtifactSource] = {}
-        self._artifact_source_cache: dict[tuple[str, str], str] = {}
-        self._artifacts: dict[str, ArtifactSpec] = {}
-        self._next_result_id = 1
-        self._next_artifact_source_id = 1
-        self._next_artifact_ids: dict[str, int] = {}
+        self._catalog = Catalog(directory, create=create)
         self._results = _ResultDataFrameStore(max_in_memory=max_in_memory, spill_dir=spill_dir)
+
+    def close(self) -> None:
+        """Release the catalog connection. Successful writes are already committed."""
+        self._catalog.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.close()
 
     async def add_fixed_artifact_source(
         self,
@@ -229,35 +244,19 @@ class OutputStore:
         exec_result: ExecResult,
     ) -> FixedArtifactSource:
         """Store a query result and create a fixed artifact source for it."""
-        result_id = self._next_result_id_value()
-        source_id = self._next_artifact_source_id_value()
-        await self._store(result_id, connector_alias, query_language, query, exec_result)
+        result_id = self._catalog.reserve_id("R")
+        source_id = self._catalog.reserve_id("S")
+        entry = await self._prepare_result(result_id, connector_alias, query_language, query, exec_result)
         source = FixedArtifactSource(id=source_id, result_id=result_id)
-        self._artifact_sources[source_id] = source
+        self._catalog.register_fixed_source(source, entry)
         return source
-
-    def _register_parameter(self, parameter: ParameterSpec) -> None:
-        """Register one output parameter, rejecting conflicting reuse."""
-        existing = self._parameters.get(parameter.id)
-        if existing is None:
-            self._parameters[parameter.id] = parameter
-            return
-        if existing != parameter:
-            raise ValueError(f"parameter {parameter.id!r} already exists with a different definition")
-
-    def _get_parameter(self, parameter_id: str) -> ParameterSpec:
-        """Return a registered parameter definition."""
-        try:
-            return self._parameters[parameter_id]
-        except KeyError:
-            raise KeyError(f"No parameter with id {parameter_id}") from None
 
     def artifact_source_parameters(self, source_id: str) -> list[ParameterSpec]:
         """Return the parameter definitions required by ``source_id``."""
         source = self.get_artifact_source(source_id)
         if not isinstance(source, ParameterizedArtifactSource):
             return []
-        return [self._get_parameter(parameter_id) for parameter_id in source.parameter_ids]
+        return [self._catalog.get_parameter(parameter_id) for parameter_id in source.parameter_ids]
 
     def add_parameterized_artifact_source(
         self,
@@ -266,16 +265,14 @@ class OutputStore:
         query_template: str,
     ) -> ParameterizedArtifactSource:
         """Create a parameterized artifact source from parameters and a query template."""
-        source_id = self._next_artifact_source_id_value()
-        for parameter in parameters:
-            self._register_parameter(parameter)
+        source_id = self._catalog.reserve_id("S")
         source = ParameterizedArtifactSource(
             id=source_id,
             parameter_ids=[parameter.id for parameter in parameters],
             connector_alias=connector_alias,
             query_template=query_template,
         )
-        self._artifact_sources[source_id] = source
+        self._catalog.register_parameterized_source(source, parameters)
         return source
 
     async def cache_parameterized_result(
@@ -286,26 +283,23 @@ class OutputStore:
         query: str,
         exec_result: ExecResult,
     ) -> ResultId:
-        """Cache one materialization for a parameterized artifact source."""
+        """Return the first result registered for this source and selection."""
         source = self.get_artifact_source(source_id)
         if not isinstance(source, ParameterizedArtifactSource):
             raise ValueError(f"source {source_id!r} is not parameterized")
-        result_id = self._next_result_id_value()
-        await self._store(result_id, source.connector_alias, query_language, query, exec_result, selection=selection)
-        self._artifact_source_cache[(source.id, canonical_selection_key(selection))] = result_id
-        return result_id
+        existing = self.cached_result_id(source_id, selection)
+        if existing is not None:
+            return existing
+        result_id = self._catalog.reserve_id("R")
+        entry = await self._prepare_result(
+            result_id, source.connector_alias, query_language, query, exec_result, selection=selection
+        )
+        registered = self._catalog.register_materialization(source.id, entry)
+        if registered != result_id and entry.has_dataframe:
+            self._results.discard(result_id)
+        return registered
 
-    def _next_result_id_value(self) -> str:
-        result_id = f"R{self._next_result_id}"
-        self._next_result_id += 1
-        return result_id
-
-    def _next_artifact_source_id_value(self) -> str:
-        source_id = f"S{self._next_artifact_source_id}"
-        self._next_artifact_source_id += 1
-        return source_id
-
-    async def _store(
+    async def _prepare_result(
         self,
         result_id: str,
         connector_alias: str,
@@ -339,43 +333,50 @@ class OutputStore:
             affected_rows=exec_result.affected_rows,
             latency_seconds=exec_result.latency_seconds,
         )
-        stored = _StoredResultEntry(metadata=metadata, has_dataframe=df is not None, graph=exec_result.graph)
-        self._results_by_id[result_id] = stored
-        return stored
+        return _StoredResultEntry(metadata=metadata, has_dataframe=df is not None, graph=exec_result.graph)
+
+    def list_results(self) -> list[ResultMetadata]:
+        """List result metadata in registration order without loading DataFrames or graphs."""
+        return [ResultMetadata.model_validate_json(payload) for payload in self._catalog.result_metadata()]
+
+    def list_artifact_sources(self) -> list[ArtifactSource]:
+        """List fixed and parameterized sources in registration order."""
+        return [_SOURCE.validate_json(payload) for payload in self._catalog.payloads("source")]
+
+    def list_artifacts(self) -> list[ArtifactSpec]:
+        """List registered visualizations, including those not shown in any output."""
+        return [_ARTIFACT.validate_json(payload) for payload in self._catalog.payloads("artifact")]
+
+    def add_output(self, output: OutputSpec) -> OutputSpec:
+        """Save a copy with a fresh store-local ID, leaving the input unchanged."""
+        saved = output.model_copy(deep=True, update={"id": self._catalog.reserve_id("OUT")})
+        self._catalog.register_output(saved)
+        return saved
+
+    def get_output(self, output_id: OutputId) -> OutputSpec:
+        """Retrieve an output specification by ID without resolving its data."""
+        return OutputSpec.model_validate_json(self._catalog.get("output", output_id))
+
+    def list_outputs(self) -> list[OutputSpec]:
+        """List saved outputs with their store-local IDs in registration order."""
+        return [OutputSpec.model_validate_json(payload) for payload in self._catalog.payloads("output")]
 
     def get_artifact_source(self, source_id: str) -> ArtifactSource:
         """Return a previously stored artifact source."""
-        try:
-            return self._artifact_sources[source_id]
-        except KeyError:
-            raise KeyError(f"No source with id {source_id}") from None
+        return _SOURCE.validate_json(self._catalog.get("source", source_id))
 
     def cached_result_id(self, source_id: ArtifactSourceId, selection: Selection) -> ResultId | None:
         """Look up a materialization by its complete source-local selection."""
-        return self._artifact_source_cache.get((source_id, canonical_selection_key(selection)))
-
-    async def _get_result_entry(self, result_id: str) -> _StoredResultEntry:
-        """Return the stored entry for a materialized result."""
-        try:
-            return self._results_by_id[result_id]
-        except KeyError:
-            raise ArtifactSourceResolutionError(f"No result with id {result_id}") from None
-
-    async def _get_dataframe(self, result_id: str) -> pd.DataFrame:
-        """Return the DataFrame for a tabular query result."""
-        stored = await self._get_result_entry(result_id)
-        if not stored.has_dataframe:
-            raise ValueError(f"query {result_id} returned no data")
-        return await self._results.get_result_dataframe(result_id)
+        return self._catalog.cached_result_id(source_id, selection)
 
     async def get_result(self, result_id: ResultId) -> MaterializedResult:
-        """Return a materialized result by ID."""
-        entry = await self._get_result_entry(result_id)
-        df = None
+        """Return a materialized result by ID, loading its data only when needed."""
         try:
-            df = await self._get_dataframe(result_id)
-        except ValueError:
-            pass
+            payload = self._catalog.get("result", result_id)
+        except KeyError:
+            raise ArtifactSourceResolutionError(f"No result with id {result_id}") from None
+        entry = _StoredResultEntry.model_validate_json(payload)
+        df = await self._results.get_result_dataframe(result_id) if entry.has_dataframe else None
         return MaterializedResult(metadata=entry.metadata, df=df, graph=entry.graph)
 
     def add_chart_artifact(
@@ -383,9 +384,9 @@ class OutputStore:
     ) -> ChartArtifactSpec:
         """Store a chart artifact under a ``CHART<n>`` id."""
         self.get_artifact_source(source_id)
-        artifact_id = self._next_artifact_id("CHART")
+        artifact_id = self._catalog.reserve_id("CHART")
         artifact = ChartArtifactSpec(id=artifact_id, label=label, source_id=source_id, spec=dict(spec))
-        self._store_artifact(artifact)
+        self._catalog.register_artifact(artifact)
         return artifact
 
     def add_map_artifact(
@@ -393,9 +394,9 @@ class OutputStore:
     ) -> MapArtifactSpec:
         """Store a map artifact under a ``MAP<n>`` id."""
         self._validate_map_sources(source_ids, spec)
-        artifact_id = self._next_artifact_id("MAP")
+        artifact_id = self._catalog.reserve_id("MAP")
         artifact = MapArtifactSpec(id=artifact_id, label=label, source_ids=source_ids, spec=dict(spec))
-        self._store_artifact(artifact)
+        self._catalog.register_artifact(artifact)
         return artifact
 
     def add_graph_artifact(
@@ -403,21 +404,10 @@ class OutputStore:
     ) -> GraphArtifactSpec:
         """Store a graph artifact under a ``GRAPH<n>`` id."""
         self._validate_graph_sources(source_ids, spec)
-        artifact_id = self._next_artifact_id("GRAPH")
+        artifact_id = self._catalog.reserve_id("GRAPH")
         artifact = GraphArtifactSpec(id=artifact_id, label=label, source_ids=source_ids, spec=dict(spec))
-        self._store_artifact(artifact)
+        self._catalog.register_artifact(artifact)
         return artifact
-
-    def _next_artifact_id(self, prefix: str) -> ArtifactId:
-        if not prefix or not prefix.isidentifier() or prefix != prefix.upper():
-            raise ValueError(f"artifact prefix must be uppercase identifier text, got {prefix!r}")
-        next_id = self._next_artifact_ids.get(prefix, 1)
-        artifact_id: ArtifactId = f"{prefix}{next_id}"
-        self._next_artifact_ids[prefix] = next_id + 1
-        return artifact_id
-
-    def _store_artifact(self, artifact: ArtifactSpec) -> None:
-        self._artifacts[artifact.id] = artifact
 
     def _validate_map_sources(self, source_ids: list[ArtifactSourceId], spec: Mapping[str, object]) -> None:
         parsed = maps.parse_map_spec(spec)
@@ -453,10 +443,7 @@ class OutputStore:
 
     def get_artifact(self, artifact_id: str) -> ArtifactSpec:
         """Return a previously stored chart, map, or graph artifact definition."""
-        try:
-            return self._artifacts[artifact_id]
-        except KeyError:
-            raise KeyError(f"No artifact with id {artifact_id}") from None
+        return _ARTIFACT.validate_json(self._catalog.get("artifact", artifact_id))
 
 
 def render_parameterized_query(query_template: str, selection: Selection) -> str:
