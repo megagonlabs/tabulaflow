@@ -102,42 +102,29 @@ example without a database server or API key:
 tabulaflow examples run structured-outputs
 ```
 
-See [result storage](api/output.md#result-storage) for persistence and cache behavior.
+## Revisit an analysis
 
-## Reopen stored results
-
-Pass a persistent store to `ChatSession` to keep results and visualizations
-after Python exits. Each turn with cards saves its output automatically,
-including card order, labels and defaults. Text-only turns don't add an output.
+To revisit the transfer table and graph offline, replace `OutputStore()` above
+with `OutputStore.create("transfers")`. After exploring both thresholds, save the output:
 
 ```python
-from tabulaflow.agents import ChatSession
-from tabulaflow.output.store import OutputStore
-
-with OutputStore.create("analysis") as store:
-    async with ChatSession(registry, model=model, reasoning="medium", output_store=store) as session:
-        result = await session.run("Show sales by month as a bar chart.")
-        print(result.output_id)
+print(store.add_output(output))  # OUT1
+store.close()
 ```
 
-In a later process, discover and resolve the saved cards without a model or a database connection:
+In a new Python process, see which routes carried at least 300 units without rerunning the query:
 
 ```python
-from tabulaflow.output.resolver import OutputResolver
+from tabulaflow.output.resolver import OutputResolver, ResolvedTableArtifact
 from tabulaflow.output.store import OutputStore
 
-with OutputStore.open("analysis") as store:
-    resolver = OutputResolver(store)
-    for output_id, output in store.list_outputs().items():
-        resolved = await resolver.resolve(output)
-        print(output_id, [card.label for card in resolved.artifacts])
+with OutputStore.open("transfers") as store:
+    output = store.get_output("OUT1")
+    resolved = await OutputResolver(store).resolve(output, {"min_units": 300})
+    table, graph = resolved.artifacts
+    if isinstance(table, ResolvedTableArtifact):
+        print(table.result.df)
 ```
 
-Use `store.get_output(output_id)` for a specific output, or `store.add_output(output)`
-to save a specification you built yourself. `list_artifacts()`, `list_sources()`
-and `list_results()` also include exploratory work that wasn't presented.
-The store doesn't contain conversation text.
-
-Keep the whole directory together. It contains query text and result data,
-including previously explored parameter selections. Pass `registry=registry`
-to `OutputResolver` only if you want to run queries for new selections.
+Both 100 and 300 are available offline. To try a new threshold, reconnect to
+the database and use `OutputResolver(store, registry=registry)`.

@@ -75,7 +75,15 @@ under application control and use validated parameters instead of unchecked inpu
 `OutputStore` assigns result and source IDs, retains query provenance, and
 stores materialized results. `OutputStore()` keeps everything in memory.
 Use `spill_dir` to limit memory use for temporary work, or
-`OutputStore.create(path)` to [reopen results later](../structured-outputs.md#reopen-stored-results).
+`OutputStore.create(path)` to [revisit an analysis](../structured-outputs.md#revisit-an-analysis).
+
+`create` requires a new directory. Keep the directory together and use
+`OutputStore.open(path)` to reopen it. It contains query text and result data,
+not conversation history.
+
+`list_outputs()` maps saved output IDs to specifications in registration order.
+`list_artifacts()`, `list_sources()` and `list_results()` also include exploratory
+work that wasn't presented.
 
 Declaring a parameterized source does not execute its query. Results are
 cached by selection and reused across artifacts. They are not automatically
