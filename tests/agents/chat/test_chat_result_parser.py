@@ -113,7 +113,7 @@ async def test_build_chat_result_resolves_the_declared_bundle() -> None:
     without = await _build_chat_result("ANSWER:\nNothing to show.", None, output_store)
     assert without.output.artifacts == []
     assert without.output_id is None
-    assert output_store.list_outputs() == [result.output]
+    assert output_store.list_outputs() == {result.output_id: result.output}
 
 
 async def test_build_chat_result_resolves_a_panel(tmp_path: Path) -> None:

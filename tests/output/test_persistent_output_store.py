@@ -105,6 +105,52 @@ async def test_artifacts_and_native_graph_round_trip(tmp_path: Path) -> None:
         pd.testing.assert_frame_equal(result.df, df)
 
 
+def test_output_rejects_incompatible_parameter_definitions(tmp_path: Path) -> None:
+    with OutputStore.create(tmp_path / "analysis") as store:
+        n = NumberParameter(id="n", label="N", min=1, max=3, step=1, default=1)
+        source = store.add_parameterized_artifact_source("db", [n], "SELECT {{ n }}")
+        output = OutputSpec(
+            parameters=[n.model_copy(update={"max": 4.0})],
+            sources=[source],
+            artifacts=[TableArtifactSpec(id="table", source_id=source.id)],
+        )
+        with pytest.raises(ValueError, match="Parameter 'n' does not match"):
+            store.add_output(output)
+        assert not store.list_outputs()
+
+
+async def test_first_materialization_survives_concurrent_and_repeated_registration(tmp_path: Path) -> None:
+    path = tmp_path / "analysis"
+    n = NumberParameter(id="n", label="N", min=1, max=3, step=1, default=1)
+    with OutputStore.create(path) as first, OutputStore.open(path) as second:
+        source = first.add_parameterized_artifact_source("db", [n], "SELECT value FROM t WHERE id={{ n }}")
+
+        async def register(store: OutputStore, value: int) -> str:
+            return await store.cache_parameterized_result(
+                source.id,
+                "duckdb",
+                {"n": 1},
+                "SELECT value FROM t WHERE id=1",
+                ExecResult(df=pd.DataFrame({"v": [value]})),
+            )
+
+        left, right = await asyncio.gather(register(first, 10), register(second, 20))
+        assert left == right
+        original = await first.get_result(left)
+        output_id = first.add_output(
+            OutputSpec(parameters=[n], sources=[source], artifacts=[TableArtifactSpec(id="table", source_id=source.id)])
+        )
+        assert await register(second, 30) == left
+    with OutputStore.open(path) as reopened:
+        assert [row.id for row in reopened.list_results()] == [left]
+        assert list((path / "results").glob("*.parquet")) == [path / "results" / f"{left}.parquet"]
+        resolved = await OutputResolver(reopened).resolve(reopened.get_output(output_id))
+        card = resolved.artifacts[0]
+        assert isinstance(card, ResolvedTableArtifact)
+        assert card.result.metadata.id == left
+        pd.testing.assert_frame_equal(card.result.df, original.df)
+
+
 @pytest.mark.parametrize("damage", [None, "missing", "corrupt"])
 async def test_materializations_reopen_without_execution(tmp_path: Path, damage: str | None) -> None:
     path = tmp_path / "analysis"
@@ -153,13 +199,13 @@ async def test_discover_outputs_without_loading_data(tmp_path: Path) -> None:
         store.add_output(first)
         store.add_output(second)
     with OutputStore.open(path) as store:
-        assert store.list_outputs() == [first, second]
+        assert list(store.list_outputs().items()) == [("OUT1", first), ("OUT2", second)]
         assert store.list_sources() == [source]
         assert store.list_artifacts() == [chart, unused]
         assert [result.id for result in store.list_results()] == [source.result_id]
         assert store._results.in_memory_count == 0
         assert store.add_output(second) == "OUT3"
-        resolved = await OutputResolver(store).resolve(store.list_outputs()[0])
+        resolved = await OutputResolver(store).resolve(store.get_output("OUT1"))
         assert [card.label for card in resolved.artifacts] == ["Sales", None]
 
 

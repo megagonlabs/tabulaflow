@@ -126,6 +126,11 @@ class _ResultDataFrameStore:
         self._evict()
         return storage_key
 
+    def discard(self, storage_key: str) -> None:
+        self._cache.pop(storage_key, None)
+        if self._spill_dir is not None:
+            self._path(storage_key).unlink(missing_ok=True)
+
     async def get_result_dataframe(self, storage_key: str) -> pd.DataFrame:
         if storage_key in self._cache:
             self._cache.move_to_end(storage_key)
@@ -277,16 +282,21 @@ class OutputStore:
         query: str,
         exec_result: ExecResult,
     ) -> ResultId:
-        """Cache one materialization for a parameterized artifact source."""
+        """Return the first result registered for this source and selection."""
         source = self.get_artifact_source(source_id)
         if not isinstance(source, ParameterizedArtifactSource):
             raise ValueError(f"source {source_id!r} is not parameterized")
+        existing = self.cached_result_id(source_id, selection)
+        if existing is not None:
+            return existing
         result_id = self._catalog.reserve_id("R")
         entry = await self._prepare_result(
             result_id, source.connector_alias, query_language, query, exec_result, selection=selection
         )
-        self._catalog.register_materialization(source.id, entry)
-        return result_id
+        registered = self._catalog.register_materialization(source.id, entry)
+        if registered != result_id and entry.has_dataframe:
+            self._results.discard(result_id)
+        return registered
 
     async def _prepare_result(
         self,
@@ -330,11 +340,11 @@ class OutputStore:
 
     def list_sources(self) -> list[ArtifactSource]:
         """List fixed and parameterized sources in registration order."""
-        return [_SOURCE.validate_json(payload) for payload in self._catalog.payloads("source")]
+        return [_SOURCE.validate_json(payload) for _, payload in self._catalog.resources("source")]
 
     def list_artifacts(self) -> list[ArtifactSpec]:
         """List registered visualizations, including those not shown in any output."""
-        return [_ARTIFACT.validate_json(payload) for payload in self._catalog.payloads("artifact")]
+        return [_ARTIFACT.validate_json(payload) for _, payload in self._catalog.resources("artifact")]
 
     def add_output(self, output: OutputSpec) -> str:
         """Save an output's cards, labels and defaults and return its store-local ID."""
@@ -346,9 +356,9 @@ class OutputStore:
         """Retrieve an output specification by ID without resolving its data."""
         return OutputSpec.model_validate_json(self._catalog.get("output", output_id))
 
-    def list_outputs(self) -> list[OutputSpec]:
-        """List complete saved output specifications in registration order."""
-        return [OutputSpec.model_validate_json(payload) for payload in self._catalog.payloads("output")]
+    def list_outputs(self) -> dict[str, OutputSpec]:
+        """Map store-local IDs to saved output specifications in registration order."""
+        return {key: OutputSpec.model_validate_json(payload) for key, payload in self._catalog.resources("output")}
 
     def get_artifact_source(self, source_id: str) -> ArtifactSource:
         """Return a previously stored artifact source."""

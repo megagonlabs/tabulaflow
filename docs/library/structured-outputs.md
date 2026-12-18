@@ -128,9 +128,9 @@ from tabulaflow.output.store import OutputStore
 
 with OutputStore.open("analysis") as store:
     resolver = OutputResolver(store)
-    for output in store.list_outputs():
+    for output_id, output in store.list_outputs().items():
         resolved = await resolver.resolve(output)
-        print([card.label for card in resolved.artifacts])
+        print(output_id, [card.label for card in resolved.artifacts])
 ```
 
 Use `store.get_output(output_id)` for a specific output, or `store.add_output(output)`

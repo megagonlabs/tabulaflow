@@ -105,10 +105,10 @@ class Catalog:
     def get_parameter(self, key: str) -> ParameterSpec:
         return _PARAMETER.validate_json(self.get("parameter", key))
 
-    def payloads(self, kind: str) -> list[str]:
+    def resources(self, kind: str) -> list[tuple[str, str]]:
         with self._lock:
-            rows = self._db.execute("SELECT payload FROM resources WHERE kind = ? ORDER BY rowid", (kind,))
-            return [row[0] for row in rows]
+            rows = self._db.execute("SELECT id, payload FROM resources WHERE kind = ? ORDER BY rowid", (kind,))
+            return rows.fetchall()
 
     def result_metadata(self) -> list[str]:
         with self._lock:
@@ -118,13 +118,20 @@ class Catalog:
             return [row[0] for row in rows]
 
     def register_output(self, output_id: str, output: OutputSpec) -> None:
+        parameters = {parameter.id: parameter for parameter in output.parameters}
         with self._transaction():
             for source in output.sources:
                 if isinstance(source, FixedArtifactSource):
                     if self._lookup("result", source.result_id) is None:
                         raise ValueError(f"Unknown result {source.result_id!r}")
-                elif self._lookup("source", source.id) != source.model_dump_json():
+                    continue
+                stored = self._lookup("source", source.id)
+                if stored is None or ParameterizedArtifactSource.model_validate_json(stored) != source:
                     raise ValueError(f"Parameterized source {source.id!r} does not match the store")
+                for key in source.parameter_ids:
+                    definition = self._lookup("parameter", key)
+                    if definition is None or _PARAMETER.validate_json(definition) != parameters[key]:
+                        raise ValueError(f"Parameter {key!r} does not match the store")
             self._insert("output", output_id, output)
 
     def register_fixed_source(self, source: FixedArtifactSource, entry: _StoredResultEntry) -> None:
@@ -148,18 +155,22 @@ class Catalog:
         with self._transaction():
             self._insert("artifact", artifact.id, artifact)
 
-    def register_materialization(self, source_id: str, entry: _StoredResultEntry) -> None:
+    def register_materialization(self, source_id: str, entry: _StoredResultEntry) -> str:
         selection = canonical_selection_key(entry.metadata.parameter_selection)
         with self._transaction():
+            existing = self._lookup_materialization(source_id, selection)
+            if existing is not None:
+                return existing
             self._insert("result", entry.metadata.id, entry)
-            self._db.execute(
-                "INSERT OR REPLACE INTO materializations VALUES (?, ?, ?)", (source_id, selection, entry.metadata.id)
-            )
+            self._db.execute("INSERT INTO materializations VALUES (?, ?, ?)", (source_id, selection, entry.metadata.id))
+            return entry.metadata.id
 
     def cached_result_id(self, source_id: str, selection: Selection) -> str | None:
         with self._lock:
-            row = self._db.execute(
-                "SELECT result_id FROM materializations WHERE source_id = ? AND selection = ?",
-                (source_id, canonical_selection_key(selection)),
-            ).fetchone()
+            return self._lookup_materialization(source_id, canonical_selection_key(selection))
+
+    def _lookup_materialization(self, source_id: str, selection: str) -> str | None:
+        row = self._db.execute(
+            "SELECT result_id FROM materializations WHERE source_id = ? AND selection = ?", (source_id, selection)
+        ).fetchone()
         return None if row is None else row[0]
