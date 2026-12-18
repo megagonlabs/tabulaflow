@@ -105,10 +105,10 @@ class Catalog:
     def get_parameter(self, key: str) -> ParameterSpec:
         return _PARAMETER.validate_json(self.get("parameter", key))
 
-    def resources(self, kind: str) -> list[tuple[str, str]]:
+    def payloads(self, kind: str) -> list[str]:
         with self._lock:
-            rows = self._db.execute("SELECT id, payload FROM resources WHERE kind = ? ORDER BY rowid", (kind,))
-            return rows.fetchall()
+            rows = self._db.execute("SELECT payload FROM resources WHERE kind = ? ORDER BY rowid", (kind,))
+            return [row[0] for row in rows]
 
     def result_metadata(self) -> list[str]:
         with self._lock:
@@ -117,7 +117,9 @@ class Catalog:
             )
             return [row[0] for row in rows]
 
-    def register_output(self, output_id: str, output: OutputSpec) -> None:
+    def register_output(self, output: OutputSpec) -> None:
+        if output.id is None:
+            raise ValueError("A registered output requires an ID")
         parameters = {parameter.id: parameter for parameter in output.parameters}
         with self._transaction():
             for source in output.sources:
@@ -132,7 +134,7 @@ class Catalog:
                     definition = self._lookup("parameter", key)
                     if definition is None or _PARAMETER.validate_json(definition) != parameters[key]:
                         raise ValueError(f"Parameter {key!r} does not match the store")
-            self._insert("output", output_id, output)
+            self._insert("output", output.id, output)
 
     def register_fixed_source(self, source: FixedArtifactSource, entry: _StoredResultEntry) -> None:
         with self._transaction():

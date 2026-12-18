@@ -105,10 +105,12 @@ tabulaflow examples run structured-outputs
 ## Revisit an analysis
 
 To revisit the transfer table and graph offline, replace `OutputStore()` above
-with `OutputStore.create("transfers")`. After exploring both thresholds, save the output:
+with `OutputStore.create("./transfer_analysis")`. This creates a new directory
+in your working directory. After exploring both thresholds, save the output:
 
 ```python
-print(store.add_output(output))  # OUT1
+saved = store.add_output(output)
+print(saved.id)  # OUT1
 store.close()
 ```
 
@@ -118,7 +120,7 @@ In a new Python process, see which routes carried at least 300 units without rer
 from tabulaflow.output.resolver import OutputResolver, ResolvedTableArtifact
 from tabulaflow.output.store import OutputStore
 
-with OutputStore.open("transfers") as store:
+with OutputStore.open("./transfer_analysis") as store:
     output = store.get_output("OUT1")
     resolved = await OutputResolver(store).resolve(output, {"min_units": 300})
     table, graph = resolved.artifacts

@@ -49,7 +49,7 @@ is enabled by default; pass `compaction=None` to disable it.
 These types are also available from `tabulaflow.agents.chat`.
 
 `ChatSession` automatically saves the output of each turn that includes artifacts.
-`ChatResult.output_id` identifies the saved output and is `None` for text-only
+`result.output.id` identifies the saved output and is `None` for text-only
 turns. Pass a [persistent output store](../structured-outputs.md#revisit-an-analysis)
 as `output_store` to revisit the artifacts after Python exits.
 

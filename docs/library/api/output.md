@@ -81,8 +81,9 @@ Use `spill_dir` to limit memory use for temporary work, or
 `OutputStore.open(path)` to reopen it. It contains query text and result data,
 not conversation history.
 
-`list_outputs()` maps saved output IDs to specifications in registration order.
-`list_artifacts()`, `list_sources()` and `list_results()` also include exploratory
+`add_output()` returns a copy with a new store-local ID. Use `get_output(id)`
+to retrieve it or `list_outputs()` to see all saved outputs in registration order.
+`list_artifacts()`, `list_artifact_sources()` and `list_results()` also include exploratory
 work that wasn't presented.
 
 Declaring a parameterized source does not execute its query. Results are

@@ -133,7 +133,6 @@ class ChatResult(BaseModel):
 
     text: str
     output: OutputSpec = Field(default_factory=OutputSpec)
-    output_id: str | None = None
     usage: Usage | None = None
 
 

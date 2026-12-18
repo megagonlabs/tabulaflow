@@ -24,6 +24,7 @@ __all__ = [
     "GraphArtifactSpec",
     "MapArtifactSpec",
     "NumberParameter",
+    "OutputId",
     "OutputSpec",
     "ParameterId",
     "ParameterSpec",
@@ -46,6 +47,7 @@ SelectionValue: TypeAlias = str | int | float | bool
 ParameterId: TypeAlias = str
 ArtifactSourceId: TypeAlias = str
 ArtifactId: TypeAlias = str
+OutputId: TypeAlias = str
 ResultId: TypeAlias = str
 Selection: TypeAlias = dict[ParameterId, SelectionValue]
 
@@ -188,6 +190,7 @@ ArtifactSpec: TypeAlias = Annotated[
 class OutputSpec(BaseModel):
     """Complete declarative contract for an interactive output.
 
+    The optional ID identifies a saved output within its store.
     Parameter, artifact-source, and artifact ids must be unique, and all references must
     resolve within the declaration. Missing parameter defaults are derived from
     their definitions and merged into ``default_selection`` during validation.
@@ -195,6 +198,7 @@ class OutputSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    id: OutputId | None = Field(default=None, exclude_if=lambda value: value is None)
     parameters: list[ParameterSpec] = Field(default_factory=list)
     sources: list[ArtifactSource] = Field(default_factory=list)
     artifacts: list[ArtifactSpec] = Field(default_factory=list)
