@@ -140,7 +140,7 @@ async def test_chat_session_file_tools_are_unrestricted(tmp_path: Path, monkeypa
         model="test",
         reasoning="medium",
         project_dir=project,
-        scratch_dir=tmp_path / "scratch",
+        session_dir=tmp_path,
     )
 
     assert agent._tools.view is not None
@@ -341,7 +341,7 @@ def test_session_facts_are_history_not_system_instructions(tmp_path: Path, monke
         model="test",
         reasoning="medium",
         project_dir=project_dir,
-        scratch_dir=scratch_dir,
+        session_dir=tmp_path,
     )
 
     assert "Project directory:" not in agent._system_prompt

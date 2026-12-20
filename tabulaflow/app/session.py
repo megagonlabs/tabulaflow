@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from tabulaflow.app.config import LLMConfig, fanout_concurrency_for_rpm, model_supports_apply_patch
-from tabulaflow.app.runtime_paths import RuntimePaths
+from tabulaflow._paths import SessionPaths, prepare_session_dirs
 
 if TYPE_CHECKING:
     from tabulaflow.agents.chat import ChatEvent, ChatInput, ChatSession
@@ -25,6 +25,17 @@ if TYPE_CHECKING:
 
 WORKSPACE_ALIAS = "workspace"
 logger = logging.getLogger(__name__)
+
+
+def discard_runtime(paths: SessionPaths) -> None:
+    """Remove disposable files after the runtime has stopped."""
+    shutil.rmtree(paths.runtime_dir, ignore_errors=True)
+
+
+def discard_working_files(paths: SessionPaths) -> None:
+    """Discard working files only for non-resumable CLI sessions."""
+    for directory in (paths.scratch_dir, paths.bash_logs_dir):
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _app_connector_configs(*, enable_schema_cache: bool = False) -> DataSourceConnectorConfigs:
@@ -67,28 +78,40 @@ class AppSession:
     """Owns data sources and agent state for one interactive app session."""
 
     @classmethod
-    async def create(
+    async def start(
         cls,
         *,
         llm_config: LLMConfig | None,
-        runtime_paths: RuntimePaths,
+        session_paths: SessionPaths,
         project_dir: Path,
+        workspace_mode: Literal["create", "open"],
         llm_service_tier: ServiceTier = "default",
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         enable_schema_cache: bool = False,
     ) -> AppSession:
-        """Create a ready session with its workspace and optional sample data."""
+        """Start a fresh runtime over a new or existing workspace, without restoring chat history."""
         import asyncio
 
+        path = session_paths.workspace_db_path
+        if workspace_mode == "open":
+            if not path.is_file():
+                raise FileNotFoundError(path)
+        elif workspace_mode == "create":
+            if path.exists():
+                raise FileExistsError(path)
+        else:
+            raise ValueError(f"Unknown workspace mode: {workspace_mode}")
         await asyncio.to_thread(_warm_connector_imports)
-        runtime_paths.scratch_dir.mkdir(parents=True, exist_ok=True)
         connector_configs = _app_connector_configs(enable_schema_cache=enable_schema_cache)
         workspace: SQLConnector | None = None
         try:
-            workspace = await _create_workspace_connector(runtime_paths.workspace_db_path, connector_configs.sql)
+            workspace = await _create_workspace_connector(path, connector_configs.sql)
+            if workspace_mode == "open":
+                discard_runtime(session_paths)
+            prepare_session_dirs(session_paths)
             session = cls(
                 llm_config=llm_config,
-                runtime_paths=runtime_paths,
+                session_paths=session_paths,
                 workspace=workspace,
                 llm_service_tier=llm_service_tier,
                 project_dir=project_dir,
@@ -101,8 +124,10 @@ class AppSession:
                     await workspace.close_async()
                 except Exception:
                     logger.debug("workspace cleanup failed during session creation", exc_info=True)
-            shutil.rmtree(runtime_paths.scratch_dir, ignore_errors=True)
             raise
+
+        if workspace_mode == "open":
+            return session
 
         from tabulaflow.app.sample_data import autoconnect_sample
 
@@ -115,7 +140,7 @@ class AppSession:
     def __init__(
         self,
         llm_config: LLMConfig | None,
-        runtime_paths: RuntimePaths,
+        session_paths: SessionPaths,
         workspace: SQLConnector | None,
         llm_service_tier: ServiceTier = "default",
         project_dir: Path | None = None,
@@ -126,7 +151,7 @@ class AppSession:
         from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS
         from tabulaflow.output.store import OutputStore
 
-        self._runtime_paths = runtime_paths
+        self._session_paths = session_paths
         self._selected_llm_config = llm_config
         self._llm_service_tier = llm_service_tier
         self._workspace = workspace
@@ -138,15 +163,15 @@ class AppSession:
         self.registry: DataConnectorRegistry = DataConnectorRegistry()
         if workspace is not None:
             self.registry.register(WORKSPACE_ALIAS, workspace)
-        self.output_store = OutputStore(spill_dir=runtime_paths.scratch_dir / "result_dataframes")
+        self.output_store = OutputStore(spill_dir=session_paths.result_spill_dir)
         self._chat_session: ChatSession | None = None
         self._activation_lock = threading.Lock()
         self._closed = False
 
     @property
     def data_dir(self) -> Path:
-        """Directory for session-local data caches."""
-        return self._runtime_paths.data_dir
+        """Directory for loader-owned source materializations."""
+        return self._session_paths.data_dir
 
     @property
     def selected_llm_config(self) -> LLMConfig | None:
@@ -190,13 +215,13 @@ class AppSession:
             reasoning=config.main.effort,
             service_tier=self._llm_service_tier,
             workspace=self._workspace,
-            trajectory_log_dir=self._runtime_paths.trajectories_dir,
+            record_trajectories=True,
+            allow_new_connections=True,
             subagent_model=config.subagent.model,
             subagent_reasoning=config.subagent.effort,
             fanout_concurrency=fanout_concurrency_for_rpm(config.requests_per_minute),
             project_dir=self.project_dir,
-            scratch_dir=self._runtime_paths.scratch_dir,
-            data_dir=self.data_dir,
+            session_dir=self._session_paths.root,
             use_apply_patch=model_supports_apply_patch(config.main.model),
             data_source_definitions=self.data_source_definitions,
             data_source_connector_configs=self.connector_configs,
@@ -279,8 +304,8 @@ class AppSession:
             try:
                 await self.registry.close_all_async()
             finally:
-                shutil.rmtree(self._runtime_paths.scratch_dir, ignore_errors=True)
-                shutil.rmtree(self.data_dir, ignore_errors=True)
+                self.output_store.close()
+                discard_runtime(self._session_paths)
 
 
 def _warm_connector_imports() -> None:

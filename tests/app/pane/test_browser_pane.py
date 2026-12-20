@@ -18,6 +18,7 @@ from typing import Any, cast
 import pandas as pd
 import pytest
 
+from tabulaflow.app.paths import session_paths_for_id
 from tabulaflow.app.config import AppConfig
 from tabulaflow.app.pane.cards import (
     ResultCardInput,
@@ -25,7 +26,7 @@ from tabulaflow.app.pane.cards import (
 )
 from tabulaflow.app.pane.contract import PaneCard, PanePanel, PaneTurn, turn_payload
 from tabulaflow.app.pane.server import BrowserPane, BrowserPanePortError
-from tabulaflow.app.runtime_paths import RuntimePaths
+from tabulaflow._paths import SessionPaths
 from tabulaflow.app.tui import TabulaflowApp
 from tabulaflow.app.turn import TurnOutput
 from tabulaflow.agents.chat import ChatResult
@@ -71,8 +72,8 @@ def _open_browser_pane(page: Any, url: str) -> None:
     assert response.value.ok
 
 
-def _runtime_paths(root: Path) -> RuntimePaths:
-    return RuntimePaths.for_session("test-session", home_dir=root)
+def _session_paths(root: Path) -> SessionPaths:
+    return session_paths_for_id("test-session", home_dir=root)
 
 
 def _renderer_module(tmp_path: Path, *files_to_copy: str) -> tuple[str, str]:
@@ -423,17 +424,17 @@ def test_manual_table_send_includes_data_view_meta(tmp_path: Path) -> None:
             pushed.append(turn)
 
     df = pd.DataFrame({"sample_id": ["ex-0001", "ex-0002"], "answer": ["A", "B"]})
-    runtime_paths = _runtime_paths(tmp_path)
+    session_paths = _session_paths(tmp_path)
     app = TabulaflowApp(
         app_config=AppConfig(llm_enabled=False),
-        runtime_paths=runtime_paths,
+        session_paths=session_paths,
         project_dir=tmp_path,
     )
     app._browser_pane = FakePane()  # type: ignore[assignment]  # noqa: SLF001
 
     assert app.show_table_in_browser_pane(df, title="manual_table")
 
-    path = next(runtime_paths.pane_dir.glob("card_*.data.json"))
+    path = next((session_paths.runtime_dir / "pane").glob("card_*.data.json"))
     payload = json.loads(path.read_text())
     assert payload["table"]["meta"] == "2 rows · 2 columns"
     assert pushed[0]["title"] == "manual_table"
@@ -1019,7 +1020,7 @@ def test_view_card_in_browser_pane_marks_turn_as_manual(tmp_path: Path) -> None:
 
     app = TabulaflowApp(
         app_config=AppConfig(llm_enabled=False),
-        runtime_paths=_runtime_paths(tmp_path),
+        session_paths=_session_paths(tmp_path),
         project_dir=tmp_path,
     )
     app._browser_pane = FakePane()  # type: ignore[assignment]  # noqa: SLF001

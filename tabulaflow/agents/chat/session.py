@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import date
 from importlib.resources import files
 import logging
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Final, Self
 
@@ -28,6 +29,7 @@ from tabulaflow.agents.tools.browser.tool import (
     SNAPSHOT_SNIPPET_THRESHOLD_CHARS,
     snapshot_snippet,
 )
+from tabulaflow._paths import SessionPaths, prepare_session_dirs
 from tabulaflow.output.formatting import format_connector_summary
 from tabulaflow.agents.llm import ReasoningLevel, ServiceTier, make_agent, make_model_settings, model_label
 from tabulaflow.agents.chat.events import (
@@ -120,13 +122,14 @@ class ChatSession:
         subagent_reasoning: Reasoning level for helper models.
         use_apply_patch: Use ``apply_patch`` instead of ``edit_file`` when filesystem tools are available.
         extra_instructions: Instructions appended to the fixed baseline prompt.
-        trajectory_log_dir: Optional directory for conversation trajectories.
+        record_trajectories: Save diagnostic conversation traces under ``session_dir``.
         workspace: Writable SQL scratch database for derived data and message spill.
         output_store: Existing store for results and artifacts. If omitted, a new store
-            spills results under ``scratch_dir`` when configured.
+            spills temporary results under the session runtime directory when configured.
         project_dir: Host project directory; enables filesystem tools.
-        scratch_dir: Transient directory exposed to shell workflows.
-        data_dir: Directory where connected file sources are materialized.
+        session_dir: Root for working files, source materializations and logs. With
+            ``project_dir``, enables shell tools and exposes ``scratch/`` as ``$SCRATCH``.
+        allow_new_connections: Allow the agent to register additional read-only sources.
         data_source_definitions: Curated data sources available to the connection tool.
         compaction: Automatic context-compaction policy, or ``None`` to disable it.
     """
@@ -143,12 +146,12 @@ class ChatSession:
         fanout_concurrency: int = 200,
         use_apply_patch: bool = False,
         extra_instructions: str | None = None,
-        trajectory_log_dir: Path | None = None,
+        record_trajectories: bool = False,
         workspace: SQLConnector | None = None,
         output_store: OutputStore | None = None,
         project_dir: Path | None = None,
-        scratch_dir: Path | None = None,
-        data_dir: Path | None = None,
+        session_dir: Path | None = None,
+        allow_new_connections: bool = False,
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         data_source_connector_configs: DataSourceConnectorConfigs | None = None,
         compaction: CompactionConfig | None = CompactionConfig(),
@@ -162,11 +165,8 @@ class ChatSession:
         self._fanout_concurrency = fanout_concurrency
         self._use_apply_patch = use_apply_patch
         self._extra_instructions = extra_instructions
-        self._trajectory_log_dir = trajectory_log_dir
         self._workspace = workspace
         self._project_dir = project_dir
-        self._scratch_dir = scratch_dir
-        self._data_dir = data_dir
         if data_source_definitions is None:
             from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS
 
@@ -174,6 +174,16 @@ class ChatSession:
         self._data_source_definitions = tuple(data_source_definitions)
         self._data_source_connector_configs = data_source_connector_configs
         self._compaction = compaction
+
+        self._paths = SessionPaths(session_dir.absolute()) if session_dir is not None else None
+        if record_trajectories and self._paths is None:
+            raise ValueError("record_trajectories requires session_dir")
+        if self._paths is not None:
+            prepare_session_dirs(self._paths)
+        self._trajectory_log_dir = self._paths.trajectories_dir if self._paths and record_trajectories else None
+        self._message_store = MessageStore(workspace)
+        self._main_scope = self._message_store.scoped("main")
+
         self._last_usage: Usage | None = None
         self._context_messages: list[ModelMessage] = []
         self._transcript_messages: list[ModelMessage] = []
@@ -185,22 +195,25 @@ class ChatSession:
         from tabulaflow.agents.tools.protocols import ProgressReportingTool
         from tabulaflow.output.store import OutputStore
 
-        if output_store is None:
-            spill_dir = scratch_dir / "result_dataframes" if scratch_dir is not None else None
-            output_store = OutputStore(spill_dir=spill_dir)
-        self._output_store = output_store
-        self._message_store = MessageStore(workspace)
-        self._main_scope = self._message_store.scoped("main")
-        subagent_dir = trajectory_log_dir / "subagents" if trajectory_log_dir is not None else None
-        self._tools = self._build_tools(subagent_dir)
-        for tool in self._tools:
-            if isinstance(tool, ProgressReportingTool):
-                tool.on_progress = self._emit_progress
-        if workspace is not None:
-            self._tools.add_canonical_name.attach_connector(workspace)
-        self._system_prompt = self._compose_system_prompt()
-        self._seed_conversation_context()
-        self._pydantic_ai_agent = self._make_agent(model)
+        with ExitStack() as resources:
+            if output_store is None:
+                spill_dir = None
+                if self._paths is not None:
+                    parent = self._paths.result_spill_dir
+                    parent.mkdir(parents=True, exist_ok=True)
+                    spill_dir = Path(resources.enter_context(TemporaryDirectory(dir=parent)))
+                output_store = resources.enter_context(OutputStore(spill_dir=spill_dir))
+            self._output_store = output_store
+            self._tools = self._build_tools(allow_new_connections=allow_new_connections)
+            for tool in self._tools:
+                if isinstance(tool, ProgressReportingTool):
+                    tool.on_progress = self._emit_progress
+            if workspace is not None:
+                self._tools.add_canonical_name.attach_connector(workspace)
+            self._system_prompt = self._compose_system_prompt()
+            self._seed_conversation_context()
+            self._pydantic_ai_agent = self._make_agent(model)
+            self._resources = resources.pop_all()
 
     @property
     def model(self) -> str:
@@ -252,9 +265,9 @@ class ChatSession:
             parts.append(self._extra_instructions.strip())
         return "\n\n".join(parts)
 
-    def _build_tools(self, subagent_dir: Path | None) -> _ChatTools:
+    def _build_tools(self, *, allow_new_connections: bool) -> _ChatTools:
         """Construct the agent's toolset, wiring in the shared output store and
-        message store. ``subagent_dir`` (if set) is where subagent trajectories land."""
+        message store."""
         from tabulaflow.output.formatting.sql_ddl import SQLDDLSchemaFormatter
         from tabulaflow.agents.summarization import DataSourceSummarizer
         from tabulaflow.agents.tools.add_canonical_name import AddCanonicalNameTool
@@ -276,6 +289,7 @@ class ChatSession:
         from tabulaflow.agents.tools.show_artifacts import ShowArtifactsTool
         from tabulaflow.agents.tools.browser.tool import WebBrowserTool
 
+        subagent_dir = self._trajectory_log_dir / "subagents" if self._trajectory_log_dir else None
         # The fan-out tools operate on the workspace only: sub-tasks are laid out
         # as workspace tables and results written back there (user data reaches
         # them via write_result_table). Without a workspace they are disabled.
@@ -326,11 +340,11 @@ class ChatSession:
             connect_data_source=(
                 ConnectDataSourceTool(
                     self._registry,
-                    self._data_dir,
+                    self._paths.data_dir if self._paths else None,
                     definitions=self._data_source_definitions,
                     configs=self._data_source_connector_configs,
                 )
-                if self._data_dir is not None
+                if allow_new_connections
                 else None
             ),
             bash=self._build_bash_tool(),
@@ -376,7 +390,7 @@ class ChatSession:
 
         Runs commands in the user's project dir, exposes the session scratch dir as
         ``$SCRATCH``, and guards against catastrophic commands via the denylist."""
-        if self._project_dir is None or self._scratch_dir is None:
+        if self._project_dir is None or self._paths is None:
             return None
         import os
 
@@ -401,8 +415,8 @@ class ChatSession:
 
         return ExecuteBashTool(
             working_dir=str(self._project_dir),
-            job_dir=self._scratch_dir / "bash-jobs",
-            env_overrides={"SCRATCH": str(self._scratch_dir)},
+            job_dir=self._paths.bash_logs_dir,
+            env_overrides={"SCRATCH": str(self._paths.scratch_dir)},
             command_filter=dangerous_command_reason,
         )
 
@@ -635,8 +649,8 @@ class ChatSession:
         details = [f"you are powered by {model_label(self.model)}."]
         if self._project_dir is not None:
             details.append(f"Project directory: {self._project_dir}")
-        if self._scratch_dir is not None:
-            details.append(f"Scratch directory: {self._scratch_dir}")
+        if self._paths is not None:
+            details.append(f"Scratch directory: {self._paths.scratch_dir}")
         details.append(f"Platform: {sys.platform}")
         details.append(f"Today's date: {date.today().isoformat()}")
         self.note_event("\n".join(details))
@@ -653,8 +667,11 @@ class ChatSession:
 
     async def aclose(self) -> None:
         """Release session-scoped resources, including active shell jobs."""
-        if self._tools.bash is not None:
-            await self._tools.bash.close()
+        try:
+            if self._tools.bash is not None:
+                await self._tools.bash.close()
+        finally:
+            self._resources.close()
 
     async def __aenter__(self) -> Self:
         return self
@@ -903,8 +920,7 @@ class ChatSession:
                 emit(CompactionFinished())
 
     def _save_trajectory_for_debug(self) -> None:
-        """Persist the latest conversation trajectory to disk, when a
-        ``trajectory_log_dir`` was provided (otherwise a no-op)."""
+        """Save the latest conversation trajectory when recording is enabled."""
         if self._trajectory_log_dir is None or not self._transcript_messages:
             return
         try:

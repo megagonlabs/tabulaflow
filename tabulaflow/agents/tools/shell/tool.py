@@ -151,7 +151,7 @@ class ExecuteBashTool:
 
         Args:
             working_dir: Directory in which every command starts.
-            job_dir: Scratch directory for bounded job logs. A private temporary
+            job_dir: Directory for bounded job logs. A private temporary
                 directory is created when omitted.
             wait_timeout: Default wall-clock wait budget for waiting modes.
             max_output_chars: Maximum retained command-output characters per job.
@@ -398,7 +398,7 @@ class ExecuteBashTool:
         shell state such as ``cd`` and ``export`` does not persist across calls.
 
         Waiting commands use a wall-clock budget. ``detach_on_timeout`` preserves
-        work and returns its job id, process-group id, and bounded scratch log when
+        work and returns its job id, process-group id, and bounded log when
         that budget expires. ``kill_on_timeout`` terminates the whole process group
         instead. ``background`` returns the same job metadata immediately and does
         not accept ``wait_timeout``. Detached jobs remain owned by this session and

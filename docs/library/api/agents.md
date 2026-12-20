@@ -17,7 +17,42 @@ A session runs one turn at a time. `run(...)` returns a `ChatResult`;
 `run_stream(...)` yields semantic events and ends with `TurnFinished` on
 normal completion. Failures and cancellation propagate as exceptions.
 `ChatSession` is an async context manager and also exposes `aclose()`. It does
-not close the registry or connectors supplied by the application.
+not close the registry, connectors or output store supplied by the application.
+Closing a chat releases its default output store and removes its temporary result files.
+
+By default the agent can query registered sources but cannot register new ones.
+Set `allow_new_connections=True` to enable the connection tool, with or without
+a session directory. The CLI enables it by default.
+
+### Session files
+
+Use `project_dir` for the project you want to work on and `session_dir` for
+files created during the analysis. Give each session its own directory.
+
+```python
+from pathlib import Path
+
+from tabulaflow.agents import ChatSession
+from tabulaflow.data.registry import DataConnectorRegistry
+
+async with ChatSession(
+    registry=DataConnectorRegistry(),
+    model="openai:gpt-5",
+    reasoning="medium",
+    project_dir=Path.cwd(),
+    session_dir=Path.home() / "analyses" / "sales",
+) as chat:
+    result = await chat.run("List the CSV files in this project.")
+```
+
+Shell commands run in the project. `$SCRATCH` points to `scratch/` inside the
+session directory. File loaders cache data in `runtime/data/` without changing
+the original files. Shell logs go to `logs/bash-jobs/`. Set `record_trajectories=True`
+only if you want diagnostic traces in `logs/trajectories/`; they can contain
+conversation data.
+
+Reusing a directory does not restore a conversation or its results. To keep
+analytical outputs, supply a [persistent output store](../structured-outputs.md#revisit-an-analysis).
 
 For interruption, cancel and await the task consuming the stream before
 starting another turn. `reset_conversation()` clears conversation context

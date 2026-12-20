@@ -8,10 +8,10 @@ from pathlib import Path
 from textual.containers import VerticalScroll
 
 from _preview_fixtures import mount_preview_widgets
+from tabulaflow.app.paths import create_session_paths
 from tabulaflow.app.config import AppConfig
-from tabulaflow.app.runtime_paths import RuntimePaths
 from tabulaflow.app.tui import TabulaflowApp
-from tabulaflow.app.tui.app import _restore_terminal_modes
+from tabulaflow.app.tui.app import run_ephemeral_session
 
 
 class PreviewApp(TabulaflowApp):
@@ -25,14 +25,10 @@ class PreviewApp(TabulaflowApp):
 async def run() -> None:
     app = PreviewApp(
         app_config=AppConfig(llm_enabled=False),
-        runtime_paths=RuntimePaths.create(),
+        session_paths=create_session_paths(),
         project_dir=Path.cwd(),
     )
-    try:
-        await app.run_async(mouse=True)
-    finally:
-        app._close_browser_pane(remove_artifacts=True)  # noqa: SLF001
-        _restore_terminal_modes()
+    await run_ephemeral_session(app)
 
 
 if __name__ == "__main__":
