@@ -30,7 +30,7 @@ class ConnectDataSourceTool:
     def __init__(
         self,
         registry: DataConnectorRegistry,
-        data_dir: Path,
+        data_dir: Path | None,
         *,
         definitions: Sequence[DataSourceDefinition] = DEFAULT_DATA_SOURCE_DEFINITIONS,
         configs: DataSourceConnectorConfigs | None = None,

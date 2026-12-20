@@ -50,7 +50,7 @@ from tabulaflow.app.pane.contract import (
 )
 from tabulaflow.app.pane.cards import ResultCardInput, render_resolved_output, render_result_data
 import tabulaflow.app.pane.server as pane_server
-from tabulaflow.app.runtime_paths import generate_session_id
+from tabulaflow.app.paths import generate_session_id
 from tabulaflow.app.turn import TurnOutput
 from tabulaflow.output.specs import (
     ChartArtifactSpec,

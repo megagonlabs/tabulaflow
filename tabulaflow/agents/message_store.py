@@ -105,7 +105,6 @@ class MessageStore:
 
     def __init__(self, connector: SQLConnector | None = None) -> None:
         self._connector = connector
-        self._next_id = 1
         self._table_created = False
         self._lock = asyncio.Lock()
 
@@ -127,14 +126,14 @@ class MessageStore:
         connector = self._connector
         if connector is None:
             return None
-        async with self._lock:
-            message_id = f"M{self._next_id}"
-            self._next_id += 1
         try:
-            await self._ensure_table(connector)
+            if not self._table_created:
+                async with self._lock:
+                    await self._ensure_table(connector)
             result = await connector.run_query_async(
-                sqlalchemy.insert(_MESSAGE_TABLE).values(
-                    message_id=message_id,
+                sqlalchemy.insert(_MESSAGE_TABLE)
+                .values(
+                    message_id=sqlalchemy.func.concat("M", sqlalchemy.func.nextval("_internal.message_ids")),
                     agent_id=agent_id,
                     kind=kind,
                     tool_name=tool_name,
@@ -143,13 +142,16 @@ class MessageStore:
                     char_len=len(content),
                     content=content,
                 )
+                .returning(_MESSAGE_TABLE.c.message_id)
             )
             if result.error is not None:
                 raise RuntimeError(result.error.message)
+            if result.df is None:
+                raise RuntimeError("Message insert returned no ID")
+            return str(result.df.iat[0, 0])
         except Exception:
-            logger.warning("Failed to persist message %s to workspace", message_id, exc_info=True)
+            logger.warning("Failed to persist message to workspace", exc_info=True)
             return None
-        return message_id
 
     def scoped(self, agent_id: str) -> ScopedMessageStore:
         """Return a thin handle that pins ``agent_id`` on every ``add`` call."""
@@ -160,6 +162,7 @@ class MessageStore:
             return
         statements = [
             f'CREATE SCHEMA IF NOT EXISTS "{_SCHEMA}"',
+            "CREATE SEQUENCE IF NOT EXISTS _internal.message_ids",
             f"""
                 CREATE TABLE IF NOT EXISTS {_QUALIFIED} (
                     message_id   TEXT PRIMARY KEY,

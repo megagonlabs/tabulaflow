@@ -113,7 +113,7 @@ Pick the option that is light and matches expected use:
   parsing, pandas). Each command starts independently in the project directory; filesystem changes persist, but
   shell state such as `cd` and `export` does not. Use `detach_on_timeout` for work that should continue if waiting
   expires, `background` to return immediately, and `kill_on_timeout` when work must stop at the deadline. Inspect a
-  running job through its returned scratch log and stop only its returned process group. Stage intermediate files as
+  running job through its returned log and stop only its returned process group. Stage intermediate files as
   Parquet in the scratch directory, then read them back with `read_parquet('<scratch abs path>')`.
 - For local file and content search, prefer `rg` when available.
 - Never run commands with a catastrophic or system-wide blast radius (`rm -rf /` or `~`, `dd` to a device, `mkfs`,

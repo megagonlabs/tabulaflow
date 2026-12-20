@@ -22,6 +22,7 @@ from textual.widget import Widget
 from textual.worker import Worker
 from textual.widgets import Button, Static
 
+from tabulaflow.app.paths import create_session_paths, history_path
 from tabulaflow.agents.llm import model_label
 from tabulaflow.agents.runtime import provider_credentials
 from tabulaflow.app.tui.commands import (
@@ -49,7 +50,9 @@ from tabulaflow.app.pane.contract import (
     pane_panel_for_output,
     turn_payload,
 )
-from tabulaflow.app.runtime_paths import RuntimePaths, ensure_pane_dir
+from tabulaflow.app.pane.paths import ensure_pane_dir
+from tabulaflow.app.session import discard_runtime, discard_working_files
+from tabulaflow._paths import SessionPaths
 from tabulaflow.app.sample_data import SAMPLE_ALIAS
 from tabulaflow.app.session import WORKSPACE_ALIAS, AppSession
 from tabulaflow.app.turn import TurnOutput
@@ -374,7 +377,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         self,
         *,
         app_config: AppConfig,
-        runtime_paths: RuntimePaths,
+        session_paths: SessionPaths,
         project_dir: Path,
         llm_service_tier: ServiceTier = "default",
         enable_schema_cache: bool = False,
@@ -394,7 +397,8 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         self._browser_pane_host = browser_pane_host
         self._browser_pane_port = browser_pane_port
         self._browser_pane_public_url = browser_pane_public_url
-        self._runtime_paths = runtime_paths
+        self._session_paths = session_paths
+        self._pane_dir = session_paths.runtime_dir / "pane"
         self._project_dir = project_dir
         self._model_catalog = ModelCatalog()
         self._vllm_discovery = VLLMModelDiscovery()
@@ -431,7 +435,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             yield BottomSeparator(classes="bottom-sep")
             with Horizontal(id="input-row"):
                 yield HistoryInput(
-                    history_path=self._runtime_paths.history_path,
+                    history_path=history_path(),
                     placeholder=_SAMPLE_DATA_PROMPT,
                     empty_tab_completion=_SAMPLE_DATA_PROMPT,
                     id="input-bar",
@@ -620,9 +624,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
     def _setup_logging(self) -> None:
         from logging.handlers import RotatingFileHandler
 
-        log_dir = self._runtime_paths.logs_dir
+        log_dir = self._session_paths.logs_dir
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = self._runtime_paths.cli_log_path
+        log_path = log_dir / "cli.log"
 
         root = logging.getLogger()
         root.handlers.clear()
@@ -743,24 +747,20 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         self.run_worker(self._shutdown_then_exit(), exclusive=False, group="shutdown")
 
-    def _close_browser_pane(self, *, remove_artifacts: bool = False) -> None:
-        """Stop the browser pane and optionally remove its session files."""
+    def _close_browser_pane(self) -> None:
+        """Stop serving the pane before removing runtime files."""
         if self._browser_pane is not None:
             self._browser_pane.stop()
             self._browser_pane = None
-        if remove_artifacts:
-            import shutil
-
-            shutil.rmtree(self._runtime_paths.pane_dir, ignore_errors=True)
 
     async def _shutdown_then_exit(self) -> None:
         assert self._session is not None
+        self._close_browser_pane()
         try:
             await self._session.close()
         except Exception:
             logger.warning("session close failed during exit", exc_info=True)
         finally:
-            self._close_browser_pane()
             self.exit()
 
     def _ensure_browser_pane(self) -> "BrowserPane | None":
@@ -769,13 +769,13 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             from tabulaflow.app.pane.server import BrowserPane
 
             try:
-                ensure_pane_dir(self._runtime_paths.pane_dir)
+                ensure_pane_dir(self._pane_dir)
                 self._browser_pane = BrowserPane(
-                    self._runtime_paths.pane_dir,
+                    self._pane_dir,
                     host=self._browser_pane_host,
                     port=self._browser_pane_port,
                     public_url=self._browser_pane_public_url,
-                    session_id=self._runtime_paths.session_id,
+                    session_id=self._session_paths.root.name,
                 )
                 self._browser_pane.start()
                 self._refresh_bottom_status()
@@ -802,7 +802,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         from tabulaflow.app.pane.cards import ResultCardInput, render_result_data
 
         try:
-            card = render_result_data(ResultCardInput(df=df, label=None), self._runtime_paths.pane_dir)
+            card = render_result_data(ResultCardInput(df=df, label=None), self._pane_dir)
         except Exception:
             logger.warning("preparing manual table for browser pane failed", exc_info=True)
             return False
@@ -955,7 +955,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         """
         import asyncio
 
-        pane_dir = self._runtime_paths.pane_dir
+        pane_dir = self._pane_dir
         try:
             ensure_pane_dir(pane_dir)
         except Exception:
@@ -1057,9 +1057,10 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         async with self._session_lock:
             if self._session is not None:
                 return self._session
-            session = await AppSession.create(
+            session = await AppSession.start(
+                workspace_mode="create",
                 llm_config=self._app_config.runtime_config,
-                runtime_paths=self._runtime_paths,
+                session_paths=self._session_paths,
                 project_dir=self._project_dir,
                 llm_service_tier=self._llm_service_tier,
                 enable_schema_cache=self._enable_schema_cache,
@@ -1464,7 +1465,7 @@ async def run_tui(
     """Launch the Textual TUI app."""
     app = TabulaflowApp(
         app_config=app_config,
-        runtime_paths=RuntimePaths.create(),
+        session_paths=create_session_paths(),
         project_dir=Path.cwd(),
         llm_service_tier=llm_service_tier,
         enable_schema_cache=enable_schema_cache,
@@ -1473,8 +1474,20 @@ async def run_tui(
         browser_pane_port=browser_pane_port,
         browser_pane_public_url=browser_pane_public_url,
     )
+    await run_ephemeral_session(app)
+
+
+async def run_ephemeral_session(app: TabulaflowApp) -> None:
+    """Run a non-resumable CLI session with the existing working-file retention policy."""
     try:
         await app.run_async(mouse=True)
     finally:
-        app._close_browser_pane(remove_artifacts=True)
-        _restore_terminal_modes()
+        try:
+            app._close_browser_pane()
+            if app._session is not None:
+                await app._session.close()
+            else:
+                discard_runtime(app._session_paths)
+            discard_working_files(app._session_paths)
+        finally:
+            _restore_terminal_modes()

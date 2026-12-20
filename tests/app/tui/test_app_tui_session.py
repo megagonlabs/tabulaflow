@@ -13,7 +13,8 @@ from textual import events
 from textual.containers import VerticalScroll
 from textual.widgets import Button, Static
 
-from tabulaflow.app import runtime_paths as runtime_paths_module
+from tabulaflow.app.paths import session_paths_for_id
+from tabulaflow.app import paths as app_paths
 from tabulaflow.app import session as session_module
 from tabulaflow.agents.chat import ChatResult
 from tabulaflow.agents.llm import ReasoningLevel
@@ -24,7 +25,8 @@ from tabulaflow.app.tui.commands import (
 )
 from tabulaflow.app.config import AppConfig, LLMConfig, LLMRoleConfig, SubagentConfig
 from tabulaflow.app.credentials import mask_api_key
-from tabulaflow.app.runtime_paths import RuntimePaths
+from tabulaflow.app.session import discard_runtime
+from tabulaflow._paths import SessionPaths
 from tabulaflow.app.session import AppSession
 from tabulaflow.app.tui import TabulaflowApp
 from tabulaflow.app.tui.widgets.chat import BannerWidget, SpinnerWidget, SystemMessage, UserMessage
@@ -37,7 +39,7 @@ from tabulaflow.app.tui.widgets.suggestions import InputSuggestionMenu
 
 @pytest.fixture(autouse=True)
 def isolate_runtime_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runtime_paths_module, "DEFAULT_HOME_DIR", tmp_path)
+    monkeypatch.setattr(app_paths, "DEFAULT_HOME_DIR", tmp_path)
 
 
 class _StatusCapture:
@@ -89,7 +91,7 @@ def _selection(
 def _app_for_selection(
     selection: AppConfig,
     *,
-    runtime_paths: RuntimePaths | None = None,
+    session_paths: SessionPaths | None = None,
     project_dir: Path | None = None,
     llm_service_tier: str = "default",
     enable_schema_cache: bool = False,
@@ -98,7 +100,7 @@ def _app_for_selection(
 
     return TabulaflowApp(
         app_config=selection,
-        runtime_paths=runtime_paths or RuntimePaths.for_session("test-session"),
+        session_paths=session_paths or session_paths_for_id("test-session"),
         project_dir=project_dir or Path.cwd(),
         llm_service_tier=cast(ServiceTier, llm_service_tier),
         enable_schema_cache=enable_schema_cache,
@@ -108,10 +110,10 @@ def _app_for_selection(
 def _app(
     config: LLMConfig | None,
     *,
-    runtime_paths: RuntimePaths | None = None,
+    session_paths: SessionPaths | None = None,
     project_dir: Path | None = None,
 ) -> TabulaflowApp:
-    return _app_for_selection(_selection(config), runtime_paths=runtime_paths, project_dir=project_dir)
+    return _app_for_selection(_selection(config), session_paths=session_paths, project_dir=project_dir)
 
 
 def _stub_app_startup(app: TabulaflowApp, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,7 +132,7 @@ def _stub_app_startup(app: TabulaflowApp, monkeypatch: pytest.MonkeyPatch) -> No
 def _session(*, llm_config: LLMConfig | None, tmp_path: Path) -> AppSession:
     return AppSession(
         llm_config=llm_config,
-        runtime_paths=RuntimePaths.for_session("test-session", home_dir=tmp_path),
+        session_paths=session_paths_for_id("test-session", home_dir=tmp_path),
         workspace=None,
     )
 
@@ -440,8 +442,8 @@ async def test_huggingface_subset_connection_uses_submission_worker(monkeypatch:
 
 def test_close_browser_pane_removes_session_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    app = _app(None, runtime_paths=RuntimePaths.for_session("test-session"))
-    pane_dir = app._runtime_paths.pane_dir
+    app = _app(None, session_paths=session_paths_for_id("test-session"))
+    pane_dir = app._session_paths.runtime_dir / "pane"
     pane_dir.mkdir(parents=True)
     (pane_dir / "card_test.data.json").write_text("{}")
     stopped: list[bool] = []
@@ -452,7 +454,8 @@ def test_close_browser_pane_removes_session_artifacts(tmp_path: Path, monkeypatc
 
     app._browser_pane = FakePane()  # type: ignore[assignment]
 
-    app._close_browser_pane(remove_artifacts=True)
+    app._close_browser_pane()
+    discard_runtime(app._session_paths)
 
     assert stopped == [True]
     assert app._browser_pane is None
@@ -570,10 +573,10 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
     monkeypatch.chdir(project_dir)
 
     config = _llm_config(model="test:model", subagent_model="test:subagent")
-    runtime_paths = RuntimePaths.for_session("test-session")
+    session_paths = session_paths_for_id("test-session")
     app = _app_for_selection(
         _selection(config),
-        runtime_paths=runtime_paths,
+        session_paths=session_paths,
         project_dir=project_dir,
         enable_schema_cache=True,
     )
@@ -585,15 +588,16 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
         captured["session_kwargs"] = kwargs
         return session
 
-    monkeypatch.setattr(session_module.AppSession, "create", staticmethod(fake_create_session))
+    monkeypatch.setattr(session_module.AppSession, "start", staticmethod(fake_create_session))
     monkeypatch.setattr(app, "_enable_explorer_button", lambda: None)
 
     result = await app._ensure_session()
 
     assert result is session
     assert captured["session_kwargs"] == {
+        "workspace_mode": "create",
         "llm_config": config,
-        "runtime_paths": runtime_paths,
+        "session_paths": session_paths,
         "project_dir": project_dir,
         "llm_service_tier": "default",
         "enable_schema_cache": True,

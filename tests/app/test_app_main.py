@@ -67,10 +67,11 @@ class _FakeStdout:
 class _FakeRunTuiApp:
     error: BaseException | None = None
     run_mouse: bool | None = None
-    pane_close_args: list[bool] = []
+    _session = None
+    pane_closed = False
 
-    def __init__(self, **_kwargs: object) -> None:
-        pass
+    def __init__(self, *, session_paths: object, **_kwargs: object) -> None:
+        self._session_paths = session_paths
 
     async def run_async(self, *, mouse: bool = True) -> None:
         type(self).run_mouse = mouse
@@ -78,8 +79,8 @@ class _FakeRunTuiApp:
         if error is not None:
             raise error
 
-    def _close_browser_pane(self, *, remove_artifacts: bool = False) -> None:
-        type(self).pane_close_args.append(remove_artifacts)
+    def _close_browser_pane(self) -> None:
+        type(self).pane_closed = True
 
 
 @pytest.mark.parametrize("error", [None, RuntimeError("boom")], ids=["normal", "error"])
@@ -90,7 +91,7 @@ async def test_run_tui_restores_terminal_modes(
     stdout = _FakeStdout()
     _FakeRunTuiApp.error = error
     _FakeRunTuiApp.run_mouse = None
-    _FakeRunTuiApp.pane_close_args = []
+    _FakeRunTuiApp.pane_closed = False
     monkeypatch.setattr(sys, "__stdout__", stdout)
     monkeypatch.setattr(tui, "TabulaflowApp", _FakeRunTuiApp)
 
@@ -102,7 +103,7 @@ async def test_run_tui_restores_terminal_modes(
             await tui.run_tui(config)
 
     assert _FakeRunTuiApp.run_mouse is True
-    assert _FakeRunTuiApp.pane_close_args == [True]
+    assert _FakeRunTuiApp.pane_closed
     assert stdout.value == tui._TERMINAL_MODE_RESTORE_SEQUENCE
     assert stdout.flushed is True
 
