@@ -99,13 +99,11 @@ or handle everyday tasks.
 
     ```python
     from tabulaflow.agents import ChatSession
-    from tabulaflow.data import DataConnectorRegistry, SQLConnector
+    from tabulaflow.data import DataConnectorRegistry
 
     async with DataConnectorRegistry() as registry:
-        sales = await SQLConnector.from_url_async("sqlite:///sales.db")
-        support = await SQLConnector.from_url_async("sqlite:///support.db")
-        registry.register(sales, alias="sales")
-        registry.register(support, alias="support")
+        await registry.connect_async("sales.db", alias="sales")
+        await registry.connect_async("support.db", alias="support")
 
         async with ChatSession(
             registry=registry, model="openai:gpt-5.6-sol", reasoning="low"

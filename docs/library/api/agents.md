@@ -33,7 +33,7 @@ files created during the analysis. Give each session its own directory.
 from pathlib import Path
 
 from tabulaflow.agents import ChatSession
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data import DataConnectorRegistry
 
 async with ChatSession(
     registry=DataConnectorRegistry(),

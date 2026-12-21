@@ -79,20 +79,41 @@ Open a CSV, Parquet file, dataset URL, or database URL directly:
 from tabulaflow.data import connect_data_source_async
 
 inventory = await connect_data_source_async("inventory.csv", display_name="Inventory")
-async with inventory:
-    print(inventory.schema)
+print(inventory.schema)
 ```
 
 Files and Hugging Face datasets become queryable DuckDB tables. Use
 `SQLConnector`, `Neo4jConnector`, or `SPARQLConnector` directly for backend-specific
 options. See [opening sources](api/data.md#opening-sources).
 
-To manage multiple sources by alias or share connections with an agent, use a
-[`DataConnectorRegistry`](api/data.md#connector-registry).
-
 With [`tabulaflow-slim`](quick-start.md#install-only-what-you-need), install the
 extra for your database: `postgres`, `mysql` (also MariaDB), `snowflake`,
 `bigquery`, or `neo4j`.
+
+## Work with multiple sources
+
+Use a [`DataConnectorRegistry`](api/data.md#connector-registry) to inspect a CSV,
+a SQLite database, and Wikidata by alias. The registry closes all three connections
+when the block ends.
+
+```python
+from tabulaflow.data import DataConnectorRegistry
+
+async with DataConnectorRegistry() as registry:
+    await registry.connect_async("inventory.csv", alias="inventory")
+    await registry.connect_async("orders.sqlite", alias="orders")
+    await registry.connect_async("wikidata", alias="knowledge")
+
+    for alias in registry.list_aliases():
+        connector = await registry.resolve_async(alias)
+        print(alias, connector.schema)
+```
+
+`connect_async()` opens a read-only source and returns its connector. If you
+already have a connector, use `registry.register(connector, alias="inventory")` instead.
+
+You can also pass the registry to a [chat session](chat-sessions.md) to give an
+agent access to the same sources.
 
 ## Control query execution
 
