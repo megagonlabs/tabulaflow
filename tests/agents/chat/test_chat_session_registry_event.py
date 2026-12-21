@@ -80,8 +80,8 @@ def test_chat_session_notes_pre_registered_sources(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(ChatSession, "_make_agent", skip_agent_build)
 
     registry = DataConnectorRegistry()
-    registry.register("sales", cast(Any, FakeSQLConnector()))
-    registry.register("graph", cast(Any, FakeGraphConnector()))
+    registry.register(cast(Any, FakeSQLConnector()), alias="sales")
+    registry.register(cast(Any, FakeGraphConnector()), alias="graph")
 
     agent = ChatSession(registry=registry, model="test:model", reasoning="low")
 

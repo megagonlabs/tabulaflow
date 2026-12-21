@@ -43,7 +43,7 @@ async def _make_connector(tmp_path: Path) -> SQLConnector:
 @pytest.fixture
 async def registry(tmp_path: Path) -> DataConnectorRegistry:
     r = DataConnectorRegistry()
-    r.register("mydb", await _make_connector(tmp_path))
+    r.register(await _make_connector(tmp_path), alias="mydb")
     return r
 
 

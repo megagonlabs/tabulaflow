@@ -12,19 +12,27 @@ if TYPE_CHECKING:
     )
     from tabulaflow.data.neo4j import Neo4jConnector
     from tabulaflow.data.protocols import DataConnector
-    from tabulaflow.data.registry import DataConnectorRegistry
+    from tabulaflow.data.registry import (
+        ConnectionStatus,
+        DataConnectorRegistry,
+        SourceUnavailableError,
+        UnknownSourceError,
+    )
     from tabulaflow.data.sparql import SPARQLConnector
     from tabulaflow.data.catalog import (
         DEFAULT_DATA_SOURCE_DEFINITIONS,
         DataSourceDefinition,
         resolve_data_source_definition,
     )
-    from tabulaflow.data.connect import connect_data_source
+    from tabulaflow.data.connect import connect_data_source_async
     from tabulaflow.data.sql import SQLConnector, TableWriteMode
 
 _LAZY_EXPORTS = {
     "DataConnector": ("tabulaflow.data.protocols", "DataConnector"),
+    "ConnectionStatus": ("tabulaflow.data.registry", "ConnectionStatus"),
     "DataConnectorRegistry": ("tabulaflow.data.registry", "DataConnectorRegistry"),
+    "SourceUnavailableError": ("tabulaflow.data.registry", "SourceUnavailableError"),
+    "UnknownSourceError": ("tabulaflow.data.registry", "UnknownSourceError"),
     "DataSourceDefinition": ("tabulaflow.data.catalog", "DataSourceDefinition"),
     "DEFAULT_DATA_SOURCE_DEFINITIONS": ("tabulaflow.data.catalog", "DEFAULT_DATA_SOURCE_DEFINITIONS"),
     "Neo4jConnector": ("tabulaflow.data.neo4j", "Neo4jConnector"),
@@ -35,13 +43,16 @@ _LAZY_EXPORTS = {
     "SQLConnector": ("tabulaflow.data.sql", "SQLConnector"),
     "SQLConnectorConfig": ("tabulaflow.data.config", "SQLConnectorConfig"),
     "TableWriteMode": ("tabulaflow.data.sql", "TableWriteMode"),
-    "connect_data_source": ("tabulaflow.data.connect", "connect_data_source"),
+    "connect_data_source_async": ("tabulaflow.data.connect", "connect_data_source_async"),
     "resolve_data_source_definition": ("tabulaflow.data.catalog", "resolve_data_source_definition"),
 }
 
 __all__ = [
     "DataConnector",
+    "ConnectionStatus",
     "DataConnectorRegistry",
+    "SourceUnavailableError",
+    "UnknownSourceError",
     "DataSourceDefinition",
     "DEFAULT_DATA_SOURCE_DEFINITIONS",
     "Neo4jConnector",
@@ -52,7 +63,7 @@ __all__ = [
     "SQLConnector",
     "SQLConnectorConfig",
     "TableWriteMode",
-    "connect_data_source",
+    "connect_data_source_async",
     "resolve_data_source_definition",
 ]
 

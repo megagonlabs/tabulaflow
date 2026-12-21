@@ -480,7 +480,7 @@ async def _load_hf_into_duckdb(
 # ---------------------------------------------------------------------------
 
 
-async def load_hf_dataset(
+async def load_hf_dataset_async(
     dataset_url: str,
     *,
     display_name: str | None = None,

@@ -104,8 +104,8 @@ or handle everyday tasks.
     async with DataConnectorRegistry() as registry:
         sales = await SQLConnector.from_url_async("sqlite:///sales.db")
         support = await SQLConnector.from_url_async("sqlite:///support.db")
-        registry.register("sales", sales)
-        registry.register("support", support)
+        registry.register(sales, alias="sales")
+        registry.register(support, alias="support")
 
         async with ChatSession(
             registry=registry, model="openai:gpt-5.6-sol", reasoning="low"

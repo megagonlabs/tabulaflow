@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 
 import pandas as pd
 
+from tabulaflow.data.registry import SourceUnavailableError, UnknownSourceError
 import tabulaflow.output.graphs as graphs
 import tabulaflow.output.maps as maps
 from tabulaflow.output.specs import (
@@ -251,8 +252,8 @@ class OutputResolver:
                 f"source {source.id!r} has no result for selection {canonical_selection_key(selection)}"
             )
         try:
-            connector = self._registry.get(source.connector_alias)
-        except ValueError as exc:
+            connector = await self._registry.resolve_async(source.connector_alias)
+        except (UnknownSourceError, SourceUnavailableError) as exc:
             raise ArtifactSourceResolutionError(str(exc)) from exc
         exec_result = await connector.run_query_async(query)
         return await self._output_store.cache_parameterized_result(

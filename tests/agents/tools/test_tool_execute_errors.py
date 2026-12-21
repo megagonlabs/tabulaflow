@@ -27,7 +27,7 @@ async def test_canonicalization_execute_raises_without_workspace() -> None:
 
 
 async def test_connect_execute_raises_for_invalid_alias(tmp_path: Path) -> None:
-    tool = ConnectDataSourceTool(DataConnectorRegistry(), tmp_path)
+    tool = ConnectDataSourceTool(DataConnectorRegistry(data_dir=tmp_path))
 
     with pytest.raises(ValueError, match="invalid alias"):
         await tool.execute("missing.csv", "bad-alias")
@@ -45,11 +45,11 @@ async def test_connect_reports_rdf_source_without_calling_it_sql(
         schema=RDFSchema(display_name="example"),
     )
 
-    async def connect_data_source(*args: object, **kwargs: object) -> object:
+    async def open_source_async(*args: object, **kwargs: object) -> object:
         return connector
 
-    monkeypatch.setattr("tabulaflow.agents.tools.connect_data_source.connect_data_source", connect_data_source)
-    tool = ConnectDataSourceTool(DataConnectorRegistry(), tmp_path)
+    monkeypatch.setattr("tabulaflow.data.registry.open_source_async", open_source_async)
+    tool = ConnectDataSourceTool(DataConnectorRegistry(data_dir=tmp_path))
 
     result = await tool.execute("sparql+https://example.test/query", "example")
 
@@ -58,17 +58,17 @@ async def test_connect_reports_rdf_source_without_calling_it_sql(
 
 
 async def test_connect_error_does_not_expose_url_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def connect_data_source(*args: object, **kwargs: object) -> object:
+    async def open_source_async(*args: object, **kwargs: object) -> object:
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr("tabulaflow.agents.tools.connect_data_source.connect_data_source", connect_data_source)
-    tool = ConnectDataSourceTool(DataConnectorRegistry(), tmp_path)
+    monkeypatch.setattr("tabulaflow.data.registry.open_source_async", open_source_async)
+    tool = ConnectDataSourceTool(DataConnectorRegistry(data_dir=tmp_path))
 
     result = await tool("sparql+https://alice:p%40ss@example.test/query", "example")
 
     assert "p%40ss" not in result
     assert "sparql+https://alice:***@example.test/query" in result
-    assert "connection refused" in result
+    assert "connection refused" not in result
     assert "needs credentials" not in result
 
 
@@ -80,11 +80,11 @@ async def test_connect_catalog_source_returns_curated_guidance(tmp_path: Path, m
         schema=RDFSchema(display_name="wikidata"),
     )
 
-    async def connect_data_source(*args: object, **kwargs: object) -> object:
+    async def open_source_async(*args: object, **kwargs: object) -> object:
         return connector
 
-    monkeypatch.setattr("tabulaflow.agents.tools.connect_data_source.connect_data_source", connect_data_source)
-    tool = ConnectDataSourceTool(DataConnectorRegistry(), tmp_path)
+    monkeypatch.setattr("tabulaflow.data.registry.open_source_async", open_source_async)
+    tool = ConnectDataSourceTool(DataConnectorRegistry(data_dir=tmp_path))
 
     result = await tool.execute("wikidata", "wikidata")
 

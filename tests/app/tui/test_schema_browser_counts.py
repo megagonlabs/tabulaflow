@@ -49,7 +49,7 @@ async def connector() -> AsyncIterator[SQLConnector]:
 
 def make_app(connector: SQLConnector, state: ExplorerState | None = None) -> ExplorerApp:
     registry = DataConnectorRegistry()
-    registry.register("data", connector)
+    registry.register(connector, alias="data")
     return ExplorerApp(registry, state or ExplorerState())
 
 
@@ -75,7 +75,7 @@ async def browse_table(screen: SchemaBrowserScreen, name: str | None = None) -> 
 
 async def test_escape_cancels_slow_table_open(connector: SQLConnector) -> None:
     registry = DataConnectorRegistry()
-    registry.register("data", connector)
+    registry.register(connector, alias="data")
     app: App[None] = App()
     started, cancelled = asyncio.Event(), asyncio.Event()
 

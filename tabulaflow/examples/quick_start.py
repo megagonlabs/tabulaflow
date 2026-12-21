@@ -41,11 +41,11 @@ async def main() -> None:
     async with DataConnectorRegistry() as registry:
         sales = await SQLConnector.from_url_async("sqlite:///:memory:", read_only=False)
         # The registry closes registered connectors when this block exits.
-        registry.register("sales", sales)
+        registry.register(sales, alias="sales")
         support = await SQLConnector.from_url_async("sqlite:///:memory:", read_only=False)
-        registry.register("support", support)
+        registry.register(support, alias="support")
         workspace = await SQLConnector.from_url_async("duckdb:///:memory:", read_only=False)
-        registry.register("workspace", workspace)
+        registry.register(workspace, alias="workspace")
         await load_sample_data(sales, support)
 
         async with ChatSession(

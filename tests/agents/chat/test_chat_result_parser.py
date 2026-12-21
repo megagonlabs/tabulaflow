@@ -128,7 +128,7 @@ async def test_build_chat_result_resolves_a_panel(tmp_path: Path) -> None:
     await connector.run_query_async("CREATE TABLE orders(customer TEXT, net INT, quarter TEXT)")
     await connector.run_query_async("INSERT INTO orders VALUES ('Acme', 10, 'q2'), ('Globex', 7, 'q3')")
     registry = DataConnectorRegistry()
-    registry.register("workspace", connector)
+    registry.register(connector, alias="workspace")
     output_store = OutputStore()
     create_source = CreateParameterizedArtifactSourceTool(registry, output_store)
     # S1 varies over both dimensions; S2 only over period.
@@ -194,7 +194,7 @@ async def test_build_chat_result_resolves_source_backed_chart_in_panel(tmp_path:
     await connector.run_query_async("CREATE TABLE orders(customer TEXT, net INT, quarter TEXT)")
     await connector.run_query_async("INSERT INTO orders VALUES ('Acme', 10, 'q2'), ('Globex', 7, 'q3')")
     registry = DataConnectorRegistry()
-    registry.register("workspace", connector)
+    registry.register(connector, alias="workspace")
     output_store = OutputStore()
     await CreateParameterizedArtifactSourceTool(registry, output_store)(
         "workspace",
@@ -237,7 +237,7 @@ async def test_build_chat_result_placeholders_a_partially_covered_card(tmp_path:
     await connector.run_query_async("CREATE TABLE orders(net INT, quarter TEXT)")
     await connector.run_query_async("INSERT INTO orders VALUES (10, 'q2')")
     registry = DataConnectorRegistry()
-    registry.register("workspace", connector)
+    registry.register(connector, alias="workspace")
     output_store = OutputStore()
     await CreateParameterizedArtifactSourceTool(registry, output_store)(
         "workspace",

@@ -73,18 +73,22 @@ even if an operation fails. You can also close one directly with
 
 ## Connect your own data
 
-Open an existing CSV, Parquet file, dataset URL, or database connection URL:
+Open a CSV, Parquet file, dataset URL, or database URL directly:
 
 ```python
-from tabulaflow.data import connect_data_source
+from tabulaflow.data import connect_data_source_async
 
-inventory = await connect_data_source("inventory.csv", display_name="Inventory")
-print(inventory.schema)
+inventory = await connect_data_source_async("inventory.csv", display_name="Inventory")
+async with inventory:
+    print(inventory.schema)
 ```
 
 Files and Hugging Face datasets become queryable DuckDB tables. Use
 `SQLConnector`, `Neo4jConnector`, or `SPARQLConnector` directly for backend-specific
 options. See [opening sources](api/data.md#opening-sources).
+
+To manage multiple sources by alias or share connections with an agent, use a
+[`DataConnectorRegistry`](api/data.md#connector-registry).
 
 With [`tabulaflow-slim`](quick-start.md#install-only-what-you-need), install the
 extra for your database: `postgres`, `mysql` (also MariaDB), `snowflake`,

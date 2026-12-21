@@ -6,25 +6,25 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from tabulaflow.data.loaders.files import DATA_FILE_EXTENSIONS, load_files
+    from tabulaflow.data.loaders.files import DATA_FILE_EXTENSIONS, load_files_async
     from tabulaflow.data.loaders.huggingface import (
         HuggingFaceSubsetRequiredError,
         build_hf_dataset_url,
         is_hf_dataset_url,
-        load_hf_dataset,
+        load_hf_dataset_async,
         parse_hf_dataset_url,
     )
 
 _LAZY_EXPORTS = {
     "DATA_FILE_EXTENSIONS": ("tabulaflow.data.loaders.files", "DATA_FILE_EXTENSIONS"),
-    "load_files": ("tabulaflow.data.loaders.files", "load_files"),
+    "load_files_async": ("tabulaflow.data.loaders.files", "load_files_async"),
     "HuggingFaceSubsetRequiredError": (
         "tabulaflow.data.loaders.huggingface",
         "HuggingFaceSubsetRequiredError",
     ),
     "build_hf_dataset_url": ("tabulaflow.data.loaders.huggingface", "build_hf_dataset_url"),
     "is_hf_dataset_url": ("tabulaflow.data.loaders.huggingface", "is_hf_dataset_url"),
-    "load_hf_dataset": ("tabulaflow.data.loaders.huggingface", "load_hf_dataset"),
+    "load_hf_dataset_async": ("tabulaflow.data.loaders.huggingface", "load_hf_dataset_async"),
     "parse_hf_dataset_url": ("tabulaflow.data.loaders.huggingface", "parse_hf_dataset_url"),
 }
 
@@ -33,8 +33,8 @@ __all__ = [
     "HuggingFaceSubsetRequiredError",
     "build_hf_dataset_url",
     "is_hf_dataset_url",
-    "load_files",
-    "load_hf_dataset",
+    "load_files_async",
+    "load_hf_dataset_async",
     "parse_hf_dataset_url",
 ]
 

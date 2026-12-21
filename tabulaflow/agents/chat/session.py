@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, suppress
 from datetime import date
 from importlib.resources import files
@@ -65,8 +65,6 @@ if TYPE_CHECKING:
     from pydantic_ai.messages import ModelMessage, ToolReturnPart
 
     from tabulaflow.data.registry import DataConnectorRegistry
-    from tabulaflow.data.catalog import DataSourceDefinition
-    from tabulaflow.data.config import DataSourceConnectorConfigs
     from tabulaflow.data.sql import SQLConnector
     from tabulaflow.agents.trace import Usage
     from tabulaflow.agents.tools.protocols import ToolProgressUpdate
@@ -130,7 +128,6 @@ class ChatSession:
         session_dir: Root for working files, source materializations and logs. With
             ``project_dir``, enables shell tools and exposes ``scratch/`` as ``$SCRATCH``.
         allow_new_connections: Allow the agent to register additional read-only sources.
-        data_source_definitions: Curated data sources available to the connection tool.
         compaction: Automatic context-compaction policy, or ``None`` to disable it.
     """
 
@@ -152,8 +149,6 @@ class ChatSession:
         project_dir: Path | None = None,
         session_dir: Path | None = None,
         allow_new_connections: bool = False,
-        data_source_definitions: Sequence[DataSourceDefinition] | None = None,
-        data_source_connector_configs: DataSourceConnectorConfigs | None = None,
         compaction: CompactionConfig | None = CompactionConfig(),
     ) -> None:
         self._registry = registry
@@ -167,12 +162,6 @@ class ChatSession:
         self._extra_instructions = extra_instructions
         self._workspace = workspace
         self._project_dir = project_dir
-        if data_source_definitions is None:
-            from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS
-
-            data_source_definitions = DEFAULT_DATA_SOURCE_DEFINITIONS
-        self._data_source_definitions = tuple(data_source_definitions)
-        self._data_source_connector_configs = data_source_connector_configs
         self._compaction = compaction
 
         self._paths = SessionPaths(session_dir.absolute()) if session_dir is not None else None
@@ -337,16 +326,7 @@ class ChatSession:
             write_result_table=WriteResultTableTool(self._registry, self._output_store),
             run_subagent_for_each_row=run_subagent_for_each_row,
             extract_rows_from_documents=extract_rows_from_documents,
-            connect_data_source=(
-                ConnectDataSourceTool(
-                    self._registry,
-                    self._paths.data_dir if self._paths else None,
-                    definitions=self._data_source_definitions,
-                    configs=self._data_source_connector_configs,
-                )
-                if allow_new_connections
-                else None
-            ),
+            connect_data_source=ConnectDataSourceTool(self._registry) if allow_new_connections else None,
             bash=self._build_bash_tool(),
             view=(
                 ViewTool(
@@ -636,9 +616,10 @@ class ChatSession:
 
         entries = []
         for alias in aliases:
-            try:
-                connector = self._registry.get(alias)
-            except ValueError:
+            connector = self._registry.get_connected(alias)
+            if connector is None:
+                status = "user reconnection required" if self._registry.connection_status(alias) == "manual_reconnect_required" else "not connected yet"
+                entries.append(f"`{alias}` ({status})")
                 continue
             entries.append(f"`{alias}` ({format_connector_summary(connector)})")
 
