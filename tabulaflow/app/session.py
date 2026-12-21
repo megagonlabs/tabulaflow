@@ -115,9 +115,6 @@ class AppSession:
             workspace = await _create_workspace_connector(path, connector_configs.sql)
             factory = SessionStore.open if workspace_mode == "open" else SessionStore.create
             store = factory(session_paths.session_db_path)
-            if workspace_mode == "open":
-                discard_runtime(session_paths)
-                prepare_session_dirs(session_paths)
             session = cls(
                 llm_config=llm_config,
                 session_paths=session_paths,
@@ -139,6 +136,12 @@ class AppSession:
             raise
 
         if workspace_mode == "open":
+            try:
+                discard_runtime(session_paths)
+                prepare_session_dirs(session_paths)
+            except BaseException:
+                await session.close()
+                raise
             return session
 
         from tabulaflow.app.sample_data import autoconnect_sample

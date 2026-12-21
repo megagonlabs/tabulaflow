@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -185,6 +186,10 @@ def test_registration_variants_round_trip(tmp_path: Path) -> None:
     reopened = SessionStore.open(path)
     try:
         assert reopened.list_registrations() == registrations
+        assert list(reopened.list_registrations()) == list(registrations)
+        with pytest.raises(sqlite3.IntegrityError):
+            reopened.add_registration("files", ManualReconnect())
+        assert reopened.list_registrations() == registrations
     finally:
         reopened.close()
 
@@ -200,8 +205,38 @@ def test_registration_requires_usable_paths_and_safe_endpoints() -> None:
         URLSource(url="neo4j://example.org?token=private_marker")
 
 
+def test_store_rejects_unsupported_version(tmp_path: Path) -> None:
+    path = tmp_path / "session.sqlite"
+    SessionStore.create(path).close()
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        db.execute("PRAGMA user_version = 999")
+    finally:
+        db.close()
+    with pytest.raises(ValueError, match="Unsupported session version 999"):
+        SessionStore.open(path)
+
+
+@pytest.mark.parametrize("alias", ["", " sales", "sales "])
+async def test_invalid_saved_alias_preserves_runtime(tmp_path: Path, alias: str) -> None:
+    paths = SessionPaths(tmp_path / "session")
+    app = await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="create")
+    await app.close()
+    paths.runtime_dir.mkdir()
+    marker = paths.runtime_dir / "marker"
+    marker.touch()
+    store = SessionStore.open(paths.session_db_path)
+    try:
+        store.add_registration(alias, ManualReconnect())
+    finally:
+        store.close()
+    with pytest.raises(ValueError, match="Alias must be nonempty"):
+        await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="open")
+    assert marker.exists()
+
+
 def test_store_never_recreates_missing_or_invalid_state(tmp_path: Path) -> None:
-    import sqlite3
 
     path = tmp_path / "session.sqlite"
     with pytest.raises(FileNotFoundError):
@@ -213,7 +248,11 @@ def test_store_never_recreates_missing_or_invalid_state(tmp_path: Path) -> None:
         SessionStore.create(path)
     db = sqlite3.connect(path)
     with db:
-        db.execute("INSERT INTO data_sources VALUES (?, ?)", ("bad", '{"kind":"catalog","catalog_id":""}'))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO data_sources(alias, source) VALUES ('bad', 'invalid')")
+        db.execute(
+            "INSERT INTO data_sources(alias, source) VALUES (?, ?)", ("bad", '{"kind":"catalog","catalog_id":""}')
+        )
     store = SessionStore.open(path)
     with pytest.raises(ValueError):
         store.list_registrations()

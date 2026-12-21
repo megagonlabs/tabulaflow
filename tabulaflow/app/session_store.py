@@ -9,7 +9,15 @@ from pydantic import TypeAdapter
 
 from tabulaflow.data.source import SavedSource
 
-_REGISTRATION: TypeAdapter[SavedSource] = TypeAdapter(SavedSource)
+_SAVED_SOURCE: TypeAdapter[SavedSource] = TypeAdapter(SavedSource)
+_SCHEMA_VERSION = 1
+_SCHEMA = """
+CREATE TABLE data_sources (
+    id INTEGER PRIMARY KEY,
+    alias TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL CHECK (json_valid(source))
+);
+"""
 
 
 class SessionStore:
@@ -37,9 +45,12 @@ class SessionStore:
         db = sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, check_same_thread=False)
         try:
             if create:
-                db.execute("CREATE TABLE data_sources(alias TEXT PRIMARY KEY NOT NULL, registration TEXT NOT NULL)")
+                db.executescript(f"BEGIN;\n{_SCHEMA}\nPRAGMA user_version = {_SCHEMA_VERSION};\nCOMMIT;")
             else:
-                db.execute("SELECT alias, registration FROM data_sources LIMIT 0")
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version != _SCHEMA_VERSION:
+                    raise ValueError(f"Unsupported session version {version}; expected {_SCHEMA_VERSION}")
+                db.execute("SELECT id, alias, source FROM data_sources LIMIT 0")
             return cls(db)
         except BaseException:
             db.close()
@@ -49,16 +60,14 @@ class SessionStore:
         """Decode saved registrations without connecting to any sources."""
         with self._lock:
             return {
-                alias: _REGISTRATION.validate_json(document)
-                for alias, document in self._db.execute("SELECT alias, registration FROM data_sources ORDER BY rowid")
+                alias: _SAVED_SOURCE.validate_json(document)
+                for alias, document in self._db.execute("SELECT alias, source FROM data_sources ORDER BY id")
             }
 
-    def add_registration(self, alias: str, registration: SavedSource) -> None:
+    def add_registration(self, alias: str, source: SavedSource) -> None:
         """Commit a newly connected source before publishing it."""
         with self._lock, self._db:
-            self._db.execute(
-                "INSERT INTO data_sources(alias, registration) VALUES (?, ?)", (alias, registration.model_dump_json())
-            )
+            self._db.execute("INSERT INTO data_sources(alias, source) VALUES (?, ?)", (alias, source.model_dump_json()))
 
     def remove_registration(self, alias: str) -> None:
         """Forget an explicitly disconnected source."""

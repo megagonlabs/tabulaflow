@@ -67,8 +67,11 @@ class DataConnectorRegistry:
         self._idle.set()
         self._closing: asyncio.Task[None] | None = None
         self._store = registration_store
-        saved = registration_store.list_registrations() if registration_store is not None else {}
-        self._entries = {alias: _Entry(registration=ref) for alias, ref in saved.items()}
+        self._entries: dict[str, _Entry] = {}
+        if registration_store is not None:
+            for alias, source in registration_store.list_registrations().items():
+                self._check_alias(alias)
+                self._entries[alias] = _Entry(registration=source)
 
     async def __aenter__(self) -> Self:
         self._ensure_open()
@@ -136,7 +139,7 @@ class DataConnectorRegistry:
 
     def _check_alias(self, alias: str) -> None:
         self._ensure_open()
-        if not alias or alias != alias.strip():
+        if not isinstance(alias, str) or not alias or alias != alias.strip():
             raise ValueError("Alias must be nonempty without surrounding whitespace")
         if alias in self or alias in self._busy:
             raise ValueError(f"Connector alias already registered: {alias}")
