@@ -10,8 +10,7 @@ a common async interface. Work with structured schemas and query results
 while keeping each backend's query language.
 
 Import connector classes, `connect_data_source_async`, and `DataConnectorRegistry`
-from `tabulaflow.data`. Public async functions and methods in the data layer
-end in `_async`. Call them with `await`.
+from `tabulaflow.data`. Async functions and methods use the `_async` suffix.
 
 ## Connector interface
 
