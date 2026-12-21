@@ -102,8 +102,11 @@ async def test_quick_start(
 
     async def verify_run(self: ChatSession, question: str) -> Any:
         assert set(self._registry.list_aliases()) == {"sales", "support", "workspace"}
-        assert self._registry.get("sales").global_id != self._registry.get("support").global_id
-        assert self._workspace is self._registry.get("workspace")
+        sales = self._registry.get_connected("sales")
+        support = self._registry.get_connected("support")
+        assert sales is not None and support is not None
+        assert sales.global_id != support.global_id
+        assert self._workspace is self._registry.get_connected("workspace")
         result = await original_run(self, question)
         resolved = await OutputResolver(self.output_store).resolve(result.output)
         chart, table = resolved.artifacts

@@ -120,7 +120,7 @@ def _tree_node_by_label(tree: Tree[object], label: str) -> Any:
 
 async def test_schema_browser_renders_property_graph_schema() -> None:
     registry = DataConnectorRegistry()
-    registry.register("neo", FakeGraphConnector())  # type: ignore[arg-type]
+    registry.register(FakeGraphConnector(), alias="neo")  # type: ignore[arg-type]
     app = SchemaBrowserTestApp(registry)
 
     async with app.run_test() as pilot:
@@ -155,7 +155,7 @@ async def test_schema_browser_renders_property_graph_schema() -> None:
 
 async def test_schema_browser_renders_rdf_source() -> None:
     registry = DataConnectorRegistry()
-    registry.register("rdf", FakeRDFConnector())  # type: ignore[arg-type]
+    registry.register(FakeRDFConnector(), alias="rdf")  # type: ignore[arg-type]
     app = SchemaBrowserTestApp(registry)
 
     async with app.run_test() as pilot:

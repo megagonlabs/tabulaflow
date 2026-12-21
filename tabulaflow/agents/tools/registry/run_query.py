@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 from pydantic_ai import Tool, ToolReturn
 
 from tabulaflow.data.protocols import DataConnector
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data.registry import DataConnectorRegistry, SourceUnavailableError, UnknownSourceError
 from tabulaflow.agents.tools.protocols import ToolCallOutcome, _omit_tool_parameters, sum_tool_metrics
 from tabulaflow.output.store import OutputStore, ArtifactSourceResolutionError
 from tabulaflow.agents.tools.run_query import LLMParameter, RunQueryTool, RunQueryToolMetrics
@@ -72,9 +72,9 @@ class RegistryRunQueryTool:
         self._tools: dict[str, tuple[DataConnector, RunQueryTool]] = {}
         self._output_store = output_store or OutputStore()
 
-    def _get_tool(self, connector_alias: str) -> RunQueryTool:
+    async def _get_tool(self, connector_alias: str) -> RunQueryTool:
         """Return a cached ``RunQueryTool`` for ``connector_alias``, rebuilding it if the alias was re-bound."""
-        connector = self.registry.get(connector_alias)
+        connector = await self.registry.resolve_async(connector_alias)
         entry = self._tools.get(connector_alias)
         if entry is not None and entry[0] is connector:
             return entry[1]
@@ -120,8 +120,10 @@ class RegistryRunQueryTool:
             max_cell_chars: Maximum characters to show in each text cell.
         """
         try:
-            tool = self._get_tool(connector_alias)
-        except ValueError:
+            tool = await self._get_tool(connector_alias)
+        except SourceUnavailableError as exc:
+            return ToolReturn(return_value=f"(error: {exc})", metadata=ToolCallOutcome(error=True))
+        except UnknownSourceError:
             available = ", ".join(self.registry.list_aliases()) or "(none)"
             return ToolReturn(
                 return_value=f"(error: unknown connector_alias: {connector_alias!r}; available: {available})",

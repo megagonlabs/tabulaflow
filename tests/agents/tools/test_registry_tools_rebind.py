@@ -40,12 +40,12 @@ async def _make_connector(tmp_path: Path, name: str, value: str) -> SQLConnector
 async def test_run_query_fails_after_disconnect(tmp_path: Path) -> None:
     """After disconnecting an alias, a previously used run_query tool must reject it."""
     registry = DataConnectorRegistry()
-    registry.register("mydb", await _make_connector(tmp_path, "db_a", "alpha"))
+    registry.register(await _make_connector(tmp_path, "db_a", "alpha"), alias="mydb")
     tool = RegistryRunQueryTool(registry)
 
     assert "alpha" in _text(await tool("mydb", "SELECT val FROM t"))
 
-    assert await registry.close_async("mydb")
+    assert await registry.remove_async("mydb")
     result_text = _text(await tool("mydb", "SELECT val FROM t"))
     assert "unknown connector_alias" in result_text
     assert "alpha" not in result_text
@@ -54,12 +54,12 @@ async def test_run_query_fails_after_disconnect(tmp_path: Path) -> None:
 async def test_run_query_uses_new_connector_after_rebind(tmp_path: Path) -> None:
     """Re-binding an alias to a different connector must not serve the old one from cache."""
     registry = DataConnectorRegistry()
-    registry.register("mydb", await _make_connector(tmp_path, "db_a", "alpha"))
+    registry.register(await _make_connector(tmp_path, "db_a", "alpha"), alias="mydb")
     tool = RegistryRunQueryTool(registry)
     assert "alpha" in _text(await tool("mydb", "SELECT val FROM t"))
 
-    await registry.close_async("mydb")
-    registry.register("mydb", await _make_connector(tmp_path, "db_b", "bravo"))
+    await registry.remove_async("mydb")
+    registry.register(await _make_connector(tmp_path, "db_b", "bravo"), alias="mydb")
 
     result_text = _text(await tool("mydb", "SELECT val FROM t"))
     assert "bravo" in result_text
@@ -87,16 +87,16 @@ class RefreshBlockingConnector:
         pass
 
 
-def test_column_json_schema_tool_rebuilds_when_schema_is_replaced() -> None:
+async def test_column_json_schema_tool_rebuilds_when_schema_is_replaced() -> None:
     connector = RefreshBlockingConnector()
     connector.schema = SQLSchema(display_name="first", dialect="sqlite", tables=[])
     registry = DataConnectorRegistry()
-    registry.register("mydb", cast(Any, connector))
+    registry.register(cast(Any, connector), alias="mydb")
     tool = RegistryGetColumnJsonSchemaTool(registry)
 
-    first = tool._get_tool("mydb")  # noqa: SLF001
+    first = await tool._get_tool("mydb")  # noqa: SLF001
     connector.schema = SQLSchema(display_name="second", dialect="sqlite", tables=[])
-    second = tool._get_tool("mydb")  # noqa: SLF001
+    second = await tool._get_tool("mydb")  # noqa: SLF001
 
     assert first is not second
     assert second.schema is connector.schema
@@ -106,7 +106,7 @@ async def test_concurrent_run_query_records_each_invocation_query() -> None:
     """Registry recording must not read a shared last-query slot after another call overwrites it."""
     connector = RefreshBlockingConnector()
     registry = DataConnectorRegistry()
-    registry.register("mydb", cast(Any, connector))
+    registry.register(cast(Any, connector), alias="mydb")
     tool = RegistryRunQueryTool(registry, enable_refresh=True)
 
     first_task = asyncio.create_task(tool("mydb", "SELECT 'first' AS label", refresh=True))

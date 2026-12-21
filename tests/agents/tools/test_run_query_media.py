@@ -346,7 +346,7 @@ async def test_registry_run_query_propagates_media_and_stores_original_result() 
     image = _png()
     result = ExecResult(df=pd.DataFrame({"image": [image]}))
     registry = DataConnectorRegistry()
-    registry.register("assets", cast(Any, _ResultConnector(result)))
+    registry.register(cast(Any, _ResultConnector(result)), alias="assets")
     tool = RegistryRunQueryTool(registry, enable_media=True)
 
     returned = await tool("assets", "SELECT image FROM assets", include_media=True)

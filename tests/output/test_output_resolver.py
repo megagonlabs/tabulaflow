@@ -1,4 +1,6 @@
 from collections.abc import Mapping
+from unittest.mock import AsyncMock
+from tabulaflow.data.registry import DataConnectorRegistry
 
 from jinja2.exceptions import SecurityError
 import pandas as pd
@@ -125,7 +127,8 @@ async def test_parameterized_source_resolves_by_projected_selection() -> None:
         "SELECT 2 AS a",
         ExecResult(df=pd.DataFrame({"a": [2]})),
     )
-    resolver = OutputResolver(output_store)
+    registry = AsyncMock(spec=DataConnectorRegistry)
+    resolver = OutputResolver(output_store, registry=registry)
     output = OutputSpec(
         parameters=_parameters(),
         sources=[source],
@@ -134,6 +137,7 @@ async def test_parameterized_source_resolves_by_projected_selection() -> None:
 
     resolved = await resolver.resolve(output, {"metric": "profit"})
 
+    registry.resolve_async.assert_not_called()
     artifact = resolved.artifacts[0]
     assert isinstance(artifact, ResolvedTableArtifact)
     metadata = artifact.result.metadata

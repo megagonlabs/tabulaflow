@@ -73,12 +73,12 @@ even if an operation fails. You can also close one directly with
 
 ## Connect your own data
 
-Open an existing CSV, Parquet file, dataset URL, or database connection URL:
+Open a CSV, Parquet file, dataset URL, or database URL directly:
 
 ```python
-from tabulaflow.data import connect_data_source
+from tabulaflow.data import connect_data_source_async
 
-inventory = await connect_data_source("inventory.csv", display_name="Inventory")
+inventory = await connect_data_source_async("inventory.csv", display_name="Inventory")
 print(inventory.schema)
 ```
 
@@ -89,6 +89,31 @@ options. See [opening sources](api/data.md#opening-sources).
 With [`tabulaflow-slim`](quick-start.md#install-only-what-you-need), install the
 extra for your database: `postgres`, `mysql` (also MariaDB), `snowflake`,
 `bigquery`, or `neo4j`.
+
+## Work with multiple sources
+
+Use a [`DataConnectorRegistry`](api/data.md#connector-registry) to inspect a CSV,
+a SQLite database, and Wikidata by alias. The registry closes all three connections
+when the block ends.
+
+```python
+from tabulaflow.data import DataConnectorRegistry
+
+async with DataConnectorRegistry() as registry:
+    await registry.connect_async("inventory.csv", alias="inventory")
+    await registry.connect_async("orders.sqlite", alias="orders")
+    await registry.connect_async("wikidata", alias="knowledge")
+
+    for alias in registry.list_aliases():
+        connector = await registry.resolve_async(alias)
+        print(alias, connector.schema)
+```
+
+`connect_async()` opens a read-only source and returns its connector. If you
+already have a connector, use `registry.register(connector, alias="inventory")` instead.
+
+You can also pass the registry to a [chat session](chat-sessions.md) to give an
+agent access to the same sources.
 
 ## Control query execution
 

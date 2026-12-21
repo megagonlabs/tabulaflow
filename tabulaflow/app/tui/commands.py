@@ -16,12 +16,12 @@ from rich.text import Text
 
 from tabulaflow.app.tui.theme import ERROR
 from tabulaflow.app.session import WORKSPACE_ALIAS, AppSession
-from tabulaflow.data import connect_data_source
 from tabulaflow.data.catalog import resolve_data_source_definition
 from tabulaflow.data.connect import (
     is_database_file_path,
     normalize_connection_url,
-    redact_url_password,
+    safe_source_label,
+    connection_error_detail,
 )
 from tabulaflow.data.loaders import (
     HuggingFaceSubsetRequiredError,
@@ -83,7 +83,7 @@ def redact_command_credentials(text: str) -> tuple[str, bool]:
     if not parts or parts[0].lower() != "/connect":
         return text, False
 
-    redacted = [redact_url_password(part) for part in parts]
+    redacted = [safe_source_label(part) for part in parts]
     has_password = redacted != parts
     return shlex.join(redacted) if has_password else text, has_password
 
@@ -124,16 +124,13 @@ def _sanitize_alias(raw: str) -> str:
 
 
 def _alias_from_url(url: str) -> str:
-    if ":///" in url:
-        path = url.split("///", 1)[-1]
-        return _sanitize_alias(os.path.basename(path))
     parsed = urlparse(url)
     if parsed.path and parsed.path.strip("/"):
         segment = parsed.path.strip("/").rsplit("/", 1)[-1]
         return _sanitize_alias(segment)
     if parsed.hostname:
         return _sanitize_alias(parsed.hostname)
-    return _sanitize_alias(url)
+    return "db"
 
 
 def _parse_connect_args(args: list[str]) -> ConnectCommand:
@@ -163,7 +160,7 @@ def _default_connect_alias(command: ConnectCommand, session: AppSession) -> str:
     if len(command.sources) > 1:
         return "local_files"
     source = command.sources[0]
-    definition = resolve_data_source_definition(source, session.data_source_definitions)
+    definition = resolve_data_source_definition(source, session.registry.definitions)
     if definition is not None:
         return _sanitize_alias(definition.id)
 
@@ -180,7 +177,7 @@ def _default_connect_alias(command: ConnectCommand, session: AppSession) -> str:
 def _available_alias(base: str, session: AppSession) -> str:
     alias = base
     suffix = 2
-    while session.registry.has(alias):
+    while alias in session.registry:
         alias = f"{base}_{suffix}"
         suffix += 1
     return alias
@@ -277,7 +274,7 @@ async def _connect_command(
     """Connect a parsed source command, optionally reusing a reserved alias."""
 
     alias = resolved_alias or command.alias or _available_alias(_default_connect_alias(command, session), session)
-    if (command.alias is not None or resolved_alias is not None) and session.registry.has(alias):
+    if (command.alias is not None or resolved_alias is not None) and alias in session.registry:
         return CommandResult(
             output=Text.from_markup(
                 f"[{ERROR}]Alias already in use:[/] {alias}. "
@@ -287,14 +284,7 @@ async def _connect_command(
 
     source: str | tuple[str, ...] = command.sources[0] if len(command.sources) == 1 else command.sources
     try:
-        connector = await connect_data_source(
-            source,
-            display_name=alias,
-            definitions=session.data_source_definitions,
-            data_dir=session.data_dir,
-            read_only=True,
-            configs=session.connector_configs,
-        )
+        connector = await session.registry.connect_async(source, alias=alias)
     except HuggingFaceSubsetRequiredError as e:
         return CommandResult(
             action=HuggingFaceSubsetSelection(
@@ -304,17 +294,17 @@ async def _connect_command(
             ),
         )
     except Exception as e:
-        safe_sources = [redact_url_password(item) if "://" in item else item for item in command.sources]
+        safe_sources = [safe_source_label(item) for item in command.sources]
         source_label = ", ".join(repr(item) for item in safe_sources)
+        detail = connection_error_detail(command.sources[0], e) if len(command.sources)==1 else type(e).__name__
         return CommandResult(
             output=Text.from_markup(
-                f"[{ERROR}]Failed to connect {escape(source_label)}:[/] {escape(f'{type(e).__name__}: {e}')}"
+                f"[{ERROR}]Failed to connect {escape(source_label)}:[/] {escape(detail)}"
             )
         )
 
-    session.registry.register(alias, connector)
     definition = (
-        resolve_data_source_definition(command.sources[0], session.data_source_definitions)
+        resolve_data_source_definition(command.sources[0], session.registry.definitions)
         if len(command.sources) == 1
         else None
     )
@@ -345,7 +335,7 @@ async def _cmd_disconnect(args: list[str], session: AppSession) -> CommandResult
         )
 
     if await session.disconnect_source(alias):
-        return CommandResult(output=Text(f"✓ Disconnected from {alias}", style="dim"))
+        return CommandResult(output=Text(f"✓ Removed {alias} from this session.", style="dim"))
     else:
         return CommandResult(output=Text.from_markup(f"[{ERROR}]No connection named:[/] {escape(alias)}"))
 
@@ -360,7 +350,7 @@ _COMMANDS: dict[str, tuple[CommandHandler, str]] = {
     "/clear": (_cmd_clear, "Start a new conversation"),
     "/config": (_cmd_config, "Open the config panel"),
     "/connect": (_cmd_connect, "Connect a data source: /connect <source...> \\[--alias alias]"),
-    "/disconnect": (_cmd_disconnect, "Disconnect: /disconnect \\[alias]"),
+    "/disconnect": (_cmd_disconnect, "Remove a data source from this session: /disconnect \\[alias]"),
 }
 
 SLASH_COMMANDS = tuple(_COMMANDS)

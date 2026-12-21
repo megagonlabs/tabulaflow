@@ -35,7 +35,7 @@ async def registry(tmp_path: Path) -> DataConnectorRegistry:
     await connector.run_query_async("CREATE TABLE orders(customer TEXT, net INT, gross INT)")
     await connector.run_query_async("INSERT INTO orders VALUES ('Acme', 10, 12), ('Globex', 7, 9)")
     r = DataConnectorRegistry()
-    r.register("workspace", connector)
+    r.register(connector, alias="workspace")
     return r
 
 

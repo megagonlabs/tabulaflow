@@ -626,7 +626,7 @@ async def test_optional_tools_and_browser_cleanup_on_cancellation(
 
     monkeypatch.setattr(enrichment_module, "WebBrowserTool", TrackingBrowser)
     registry = DataConnectorRegistry()
-    registry.register("workspace", conn)
+    registry.register(conn, alias="workspace")
     tool = RunSubagentForEachRowTool(conn, subagent_llm=FunctionModel(respond), registry=registry, max_concurrency=2)
     async with asyncio.timeout(5):
         task = asyncio.create_task(
@@ -656,7 +656,7 @@ async def test_nested_agent_truncation_keeps_inline_media(conn: SQLConnector, mo
     await conn.run_query_async("INSERT INTO t VALUES (1, ?, NULL)", (image,))
     monkeypatch.setattr(enrichment_module, "MESSAGE_THRESHOLD_CHARS", 10)
     registry = DataConnectorRegistry()
-    registry.register("workspace", conn)
+    registry.register(conn, alias="workspace")
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         prompt = next(
@@ -832,7 +832,7 @@ async def test_browser_bundle_and_message_offloading_policy(
 
     monkeypatch.setattr(enrichment_module, "WebBrowserTool", SnapshotBrowser)
     registry = DataConnectorRegistry()
-    registry.register("workspace", conn)
+    registry.register(conn, alias="workspace")
     tool = RunSubagentForEachRowTool(
         conn,
         subagent_llm=FunctionModel(respond),

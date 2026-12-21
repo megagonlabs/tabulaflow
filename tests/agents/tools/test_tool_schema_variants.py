@@ -111,7 +111,7 @@ def test_registry_run_query_exposes_enabled_parameters(
 async def test_rdf_connector_works_through_generic_schema_and_query_tools() -> None:
     registry = DataConnectorRegistry()
     connector = _RDFConnector()
-    registry.register("rdf", cast(DataConnector, connector))
+    registry.register(cast(DataConnector, connector), alias="rdf")
 
     schema_text = await RegistryGetSchemaTool(registry).execute("rdf")
     document_text = await RegistryGetDataSourceDocumentTool(

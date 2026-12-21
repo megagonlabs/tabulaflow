@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 DATA_FILE_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".json", ".jsonl", ".ndjson"})
-"""File suffixes accepted by :func:`load_files`."""
+"""File suffixes accepted by :func:`load_files_async`."""
 _DUCKDB_JSON_MAX_OBJECT_SIZE_BYTES = 1024 * 1024 * 1024
 
 
@@ -86,7 +86,7 @@ def _create_table_sql_for_file(name: str, file_path: str) -> str:
     raise ValueError(f"Unsupported file format: {ext}")
 
 
-async def load_files(
+async def load_files_async(
     global_id: str,
     file_paths: list[str],
     *,
@@ -101,7 +101,7 @@ async def load_files(
     ``.csv``, ``.tsv``, ``.xlsx``, ``.xls``, ``.parquet``, ``.json``,
     ``.jsonl``, ``.ndjson``.
 
-    File ownership: ``load_files`` claims the path
+    File ownership: ``load_files_async`` claims the path
     ``<data_dir>/<global_id>.duckdb`` (or a fresh temp file when
     ``data_dir`` is None).  **Any existing file at that path is silently
     deleted before the load** — the DB is always (re)built from
@@ -111,12 +111,12 @@ async def load_files(
 
     Concurrency precondition: the caller must ensure ``(data_dir,
     global_id)`` is unique across live :class:`SQLConnector` instances in
-    the process.  Two simultaneous ``load_files`` calls resolving to the
+    the process.  Two simultaneous ``load_files_async`` calls resolving to the
     same path will corrupt each other (the second's unlink-existing
     step deletes the first's open DB file).  The tabulaflow CLI guarantees
     this via the alias-uniqueness check on ``/connect``.
 
-    Atomicity: ``load_files`` either returns a successfully-loaded
+    Atomicity: ``load_files_async`` either returns a successfully-loaded
     :class:`SQLConnector` or leaves no DB file at the target path.  Any
     failure mid-load (cancellation, exception, error from the loader)
     unlinks the partial file before re-raising.  Cancellation

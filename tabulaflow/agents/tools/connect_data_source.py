@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from pathlib import Path
 from typing import ClassVar
 
 from pydantic_ai import Tool
 
 from tabulaflow.data.registry import DataConnectorRegistry
-from tabulaflow.data.config import DataSourceConnectorConfigs
 from tabulaflow.data.catalog import (
-    DEFAULT_DATA_SOURCE_DEFINITIONS,
-    DataSourceDefinition,
     resolve_data_source_definition,
 )
-from tabulaflow.data.connect import connect_data_source, redact_url_password
+from tabulaflow.data.connect import connection_error_detail, safe_source_label
 from tabulaflow.output.formatting import format_connector_summary
 
 _VALID_NAME = re.compile(r"[A-Za-z0-9_]+")
@@ -30,15 +25,8 @@ class ConnectDataSourceTool:
     def __init__(
         self,
         registry: DataConnectorRegistry,
-        data_dir: Path | None,
-        *,
-        definitions: Sequence[DataSourceDefinition] = DEFAULT_DATA_SOURCE_DEFINITIONS,
-        configs: DataSourceConnectorConfigs | None = None,
     ) -> None:
         self._registry = registry
-        self._data_dir = data_dir
-        self._definitions = tuple(definitions)
-        self._configs = configs
 
     async def __call__(self, source: str, alias: str) -> str:
         """Connect an existing data source as a read-only queryable source, for data that
@@ -71,26 +59,18 @@ class ConnectDataSourceTool:
         """Connect and register one external data source."""
         if not _VALID_NAME.fullmatch(alias):
             raise ValueError(f"invalid alias {alias!r}: use only letters, digits, and underscores")
-        if self._registry.has(alias):
+        if alias in self._registry:
             raise ValueError(f"alias {alias!r} is already in use; choose a different one")
 
         try:
-            connector = await connect_data_source(
-                source,
-                display_name=alias,
-                definitions=self._definitions,
-                data_dir=self._data_dir,
-                read_only=True,
-                configs=self._configs,
-            )
+            connector = await self._registry.connect_async(source, alias=alias)
         except Exception as e:
-            is_url = "://" in source
-            safe_source = redact_url_password(source) if is_url else source
-            raise RuntimeError(f"failed to connect {safe_source!r}: {type(e).__name__}: {e}") from e
+            raise RuntimeError(
+                f"failed to connect {safe_source_label(source)!r}: {connection_error_detail(source, e)}"
+            ) from None
 
-        self._registry.register(alias, connector)
         summary = format_connector_summary(connector)
-        definition = resolve_data_source_definition(source, self._definitions)
+        definition = resolve_data_source_definition(source, self._registry.definitions)
         if definition is not None:
             return (
                 f"Connected '{alias}' ({summary}). Query it using the alias '{alias}'.\n\n"

@@ -8,10 +8,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
+from tabulaflow.core._cache import stable_cache_key
 from tabulaflow.data.catalog import (
     DEFAULT_DATA_SOURCE_DEFINITIONS,
     DataSourceDefinition,
-    resolve_data_source_definition,
 )
 from tabulaflow.data.config import (
     DataSourceConnectorConfigs,
@@ -20,7 +20,7 @@ from tabulaflow.data.config import (
     SQLConnectorConfig,
 )
 from tabulaflow.data.protocols import DataConnector
-from tabulaflow.core._cache import stable_cache_key
+from tabulaflow.data.source import CatalogSource, DataSource, FileSource, parse_locator, parse_source
 
 # Local database-file extension -> SQLAlchemy scheme.
 _DB_FILE_SCHEMES: dict[str, str] = {
@@ -90,6 +90,23 @@ def redact_url_password(url: str) -> str:
     if not separator or not password_separator:
         return url
     return urlunparse(parsed._replace(netloc=f"{username}:***@{host}"))
+
+
+def safe_source_label(source: str) -> str:
+    """Exclude URL options and credentials from diagnostics."""
+    if "://" not in source:
+        return source
+    parsed = urlparse(redact_url_password(source))
+    return urlunparse(parsed._replace(query="", fragment="", params=""))
+
+
+def connection_error_detail(source: str, exc: Exception) -> str:
+    """Never echo arbitrary driver diagnostics for credential-bearing URLs."""
+    if "://" in source:
+        parsed = urlparse(source)
+        if parsed.username is not None or parsed.query or parsed.fragment:
+            return type(exc).__name__
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _is_neo4j_bolt_url(url: str) -> bool:
@@ -167,7 +184,7 @@ def is_database_file_path(path: str) -> bool:
     return Path(path).suffix.lower() in _DB_FILE_SCHEMES
 
 
-async def connect_url(
+async def connect_url_async(
     source: str,
     *,
     display_name: str | None = None,
@@ -274,10 +291,9 @@ def _is_data_file(path: str) -> bool:
 
 
 def _require_file(path: str) -> str:
-    expanded = os.path.abspath(os.path.expanduser(path))
-    if not os.path.isfile(expanded):
+    if not os.path.isfile(path):
         raise FileNotFoundError(f"no such file: {path!r}")
-    return expanded
+    return path
 
 
 async def _connect_files(
@@ -288,12 +304,10 @@ async def _connect_files(
     read_only: bool,
     configs: DataSourceConnectorConfigs | None,
 ) -> DataConnector:
-    from tabulaflow.data.loaders.files import load_files
+    from tabulaflow.data.loaders.files import load_files_async
 
-    if not paths or not all(_is_data_file(path) for path in paths):
-        raise ValueError("multiple sources are supported only for local data files")
     resolved = [_require_file(path) for path in paths]
-    return await load_files(
+    return await load_files_async(
         global_id=_file_source_global_id(resolved, display_name),
         file_paths=resolved,
         display_name=display_name,
@@ -303,18 +317,17 @@ async def _connect_files(
     )
 
 
-async def _connect_single_source(
+async def _connect_remote(
     source: str,
     *,
     display_name: str,
-    data_dir: Path | None,
     read_only: bool,
     configs: DataSourceConnectorConfigs | None,
 ) -> DataConnector:
-    from tabulaflow.data.loaders.huggingface import is_hf_dataset_url, load_hf_dataset
+    from tabulaflow.data.loaders.huggingface import is_hf_dataset_url, load_hf_dataset_async
 
     if is_hf_dataset_url(source):
-        return await load_hf_dataset(
+        return await load_hf_dataset_async(
             source,
             display_name=display_name,
             read_only=read_only,
@@ -325,44 +338,85 @@ async def _connect_single_source(
             "unsupported Hugging Face URL; expected "
             "https://huggingface.co/datasets/<owner>/<dataset>[/viewer/<subset>[/<split>]]"
         )
-    if _is_data_file(source):
-        return await _connect_files(
-            (source,),
-            display_name=display_name,
-            data_dir=data_dir,
-            read_only=read_only,
-            configs=configs,
+    config: SQLConnectorConfig | Neo4jConnectorConfig | SPARQLConnectorConfig | None = None
+    if configs is not None:
+        normalized = normalize_connection_url(source)
+        if _is_sparql_url(normalized):
+            config = configs.sparql
+        elif _is_neo4j_bolt_url(normalized):
+            config = configs.neo4j
+        else:
+            config = configs.sql
+    if config is None:
+        return await connect_url_async(source, display_name=display_name, read_only=read_only)
+    return await connect_url_async(source, display_name=display_name, read_only=read_only, config=config)
+
+
+class CatalogLookupError(ValueError):
+    """A saved ID no longer identifies exactly one catalog entry."""
+
+
+async def open_source_async(
+    source: DataSource,
+    *,
+    display_name: str,
+    definitions: Sequence[DataSourceDefinition],
+    data_dir: Path | None,
+    read_only: bool,
+    configs: DataSourceConnectorConfigs | None,
+) -> DataConnector:
+    """Open a known source without reinterpreting its identity."""
+    definition = None
+    if isinstance(source, CatalogSource):
+        matches = [d for d in definitions if d.id == source.catalog_id]
+        if not matches:
+            raise CatalogLookupError(f"Catalog source {source.catalog_id!r} is no longer configured.")
+        if len(matches) > 1:
+            raise CatalogLookupError(f"Catalog source {source.catalog_id!r} is ambiguous.")
+        definition = matches[0]
+        source = parse_locator(definition.source)
+    if isinstance(source, FileSource):
+        connector = await _open_local(
+            source, display_name=display_name, data_dir=data_dir, read_only=read_only, configs=configs
         )
-    if is_database_file_path(source):
-        path = _require_file(source)
-        return await connect_url(
-            normalize_connection_url(path),
+    else:
+        connector = await _connect_remote(source.url, display_name=display_name, read_only=read_only, configs=configs)
+    if definition is not None:
+        connector.schema.description = _combine_descriptions(definition.description, connector.schema.description)
+    return connector
+
+
+async def _open_local(
+    source: FileSource,
+    *,
+    display_name: str,
+    data_dir: Path | None,
+    read_only: bool,
+    configs: DataSourceConnectorConfigs | None,
+) -> DataConnector:
+    if all(_is_data_file(path) for path in source.paths):
+        return await _connect_files(
+            source.paths, display_name=display_name, data_dir=data_dir, read_only=read_only, configs=configs
+        )
+    if len(source.paths) > 1:
+        raise ValueError("multiple sources are supported only for local data files")
+    path = source.paths[0]
+    if is_database_file_path(path):
+        return await connect_url_async(
+            normalize_connection_url(_require_file(path)),
             display_name=display_name,
             read_only=read_only,
             config=configs.sql if configs is not None else None,
         )
-    if "://" in source:
-        config: SQLConnectorConfig | Neo4jConnectorConfig | SPARQLConnectorConfig | None = None
-        if configs is not None:
-            normalized = normalize_connection_url(source)
-            if _is_sparql_url(normalized):
-                config = configs.sparql
-            elif _is_neo4j_bolt_url(normalized):
-                config = configs.neo4j
-            else:
-                config = configs.sql
-        if config is None:
-            return await connect_url(source, display_name=display_name, read_only=read_only)
-        return await connect_url(source, display_name=display_name, read_only=read_only, config=config)
-    if os.path.exists(os.path.expanduser(source)):
-        raise ValueError(f"unsupported local data source: {source!r}")
+    if os.path.exists(path):
+        raise ValueError(f"unsupported local data source: {path!r}")
     raise ValueError(
-        f"unsupported data source: {source!r}; expected a catalog id, supported file, "
+        f"unsupported data source: {path!r}; expected a catalog id, supported file, "
         "Hugging Face dataset URL, or explicit connection URL"
     )
 
 
-async def connect_data_source(
+async def connect_data_source_async(
     source: str | Sequence[str],
     *,
     display_name: str,
@@ -393,28 +447,11 @@ async def connect_data_source(
         ValueError: If the source form is unsupported or incompatible with the
             other supplied sources.
     """
-    sources = (source,) if isinstance(source, str) else tuple(source)
-    if not sources:
-        raise ValueError("at least one data source is required")
-    if len(sources) > 1:
-        return await _connect_files(
-            sources,
-            display_name=display_name,
-            data_dir=data_dir,
-            read_only=read_only,
-            configs=configs,
-        )
-
-    raw_source = sources[0]
-    definition = resolve_data_source_definition(raw_source, definitions)
-    effective_source = definition.source if definition is not None else raw_source
-    connector = await _connect_single_source(
-        effective_source,
+    return await open_source_async(
+        parse_source(source, definitions=definitions),
         display_name=display_name,
+        definitions=definitions,
         data_dir=data_dir,
         read_only=read_only,
         configs=configs,
     )
-    if definition is not None:
-        connector.schema.description = _combine_descriptions(definition.description, connector.schema.description)
-    return connector
