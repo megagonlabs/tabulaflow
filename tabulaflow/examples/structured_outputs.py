@@ -47,7 +47,7 @@ async def main() -> None:
     # --8<-- [start:registry]
     registry = DataConnectorRegistry()
     # Make the connector available to the resolver.
-    registry.register("logistics", logistics)
+    registry.register(logistics, alias="logistics")
     # --8<-- [end:registry]
     async with registry:
         await load_sample_data(logistics)

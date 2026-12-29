@@ -154,7 +154,7 @@ from tabulaflow.agents.message_store import MessageStore
 async def main():
     paths = SessionPaths(Path(sys.argv[1]))
     session = await AppSession.start(llm_config=None, session_paths=paths, project_dir=Path.cwd(), workspace_mode='create')
-    db = session.registry.get('workspace')
+    db = session.registry.get_connected('workspace')
     file = paths.scratch_dir / 'numbers.csv'
     file.write_text('n\\n42\\n')
     assert not (await db.run_query_async('CREATE TABLE numbers AS SELECT 1 AS n')).error
@@ -171,7 +171,7 @@ os._exit(0)
     session = await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="open")
     try:
         assert session.registry.list_aliases() == ["workspace"]
-        db = session.registry.get("workspace")
+        db = session.registry.get_connected("workspace")
         assert isinstance(db, SQLConnector)
         result = await db.run_query_async("SELECT numbers.n + extra.n FROM numbers, extra")
         assert result.df is not None and result.df.iat[0, 0] == 43
@@ -269,7 +269,7 @@ async def test_turn_output_resolves_without_llm(tmp_path: Path) -> None:
 async def test_turn_only_queries_for_explicit_selections(tmp_path: Path) -> None:
     session = _session(llm_config=None, tmp_path=tmp_path)
     workspace = await _create_workspace_connector(tmp_path / "workspace.duckdb")
-    session.registry.register("workspace", workspace)
+    session.registry.register(workspace, alias="workspace")
     parameter = NumberParameter(id="n", label="Value", min=0, max=10, step=1, default=1)
     source = session.output_store.add_parameterized_artifact_source("workspace", [parameter], "SELECT {{ n }} AS n")
     output = OutputSpec(

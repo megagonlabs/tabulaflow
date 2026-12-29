@@ -25,17 +25,17 @@ async def test_connect_url_leaves_default_naming_to_connector(
     monkeypatch: pytest.MonkeyPatch, source: str, connector_class: str
 ) -> None:
     import tabulaflow.data
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
 
     factory = AsyncMock()
     monkeypatch.setattr(getattr(tabulaflow.data, connector_class), "from_url_async", factory)
-    await connect_url(source)
+    await connect_url_async(source)
     assert factory.await_args is not None
     assert factory.await_args.kwargs["display_name"] is None
 
 
 async def test_connect_url_imports_only_selected_connector(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
     from tabulaflow.data.sql import SQLConnector
 
     factory = AsyncMock()
@@ -43,7 +43,7 @@ async def test_connect_url_imports_only_selected_connector(monkeypatch: pytest.M
     monkeypatch.setitem(sys.modules, "tabulaflow.data.neo4j", None)
     monkeypatch.setitem(sys.modules, "tabulaflow.data.sparql", None)
 
-    await connect_url("sqlite+aiosqlite:///:memory:")
+    await connect_url_async("sqlite+aiosqlite:///:memory:")
 
     factory.assert_awaited_once()
 
@@ -202,29 +202,29 @@ class TestNeo4jGlobalId:
 
 
 async def test_connect_url_rejects_unsupported_bare_source() -> None:
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
 
     with pytest.raises(ValueError, match="expected an explicit connection URL"):
-        await connect_url("not-a-database", display_name="test")
+        await connect_url_async("not-a-database", display_name="test")
 
 
 async def test_connect_url_rejects_ambiguous_http_url() -> None:
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
 
     with pytest.raises(ValueError, match=r"use sparql\+http"):
-        await connect_url("https://example.org/query", display_name="test")
+        await connect_url_async("https://example.org/query", display_name="test")
 
 
 async def test_connect_url_rejects_unsupported_sparql_transport() -> None:
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
 
     with pytest.raises(ValueError, match=r"must use sparql\+http"):
-        await connect_url("sparql+ftp://example.org/query", display_name="test")
+        await connect_url_async("sparql+ftp://example.org/query", display_name="test")
 
 
 async def test_connect_url_dispatches_explicit_sparql_url(monkeypatch: pytest.MonkeyPatch) -> None:
     from tabulaflow.data import SPARQLConnector, SPARQLConnectorConfig
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
 
     captured: dict[str, object] = {}
     sentinel = object()
@@ -236,7 +236,7 @@ async def test_connect_url_dispatches_explicit_sparql_url(monkeypatch: pytest.Mo
     monkeypatch.setattr(SPARQLConnector, "from_url_async", connect)
     config = SPARQLConnectorConfig(max_sparql_response_bytes=1024)
 
-    result = await connect_url(
+    result = await connect_url_async(
         "sparql+https://alice:p%40ss@example.org/query?default-graph-uri=urn%3Agraph",
         display_name="example",
         global_id="example-sparql",
@@ -256,10 +256,10 @@ async def test_connect_url_dispatches_explicit_sparql_url(monkeypatch: pytest.Mo
 
 async def test_connect_url_rejects_wrong_config_for_sparql() -> None:
     from tabulaflow.data import SQLConnectorConfig
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
 
     with pytest.raises(TypeError, match="SPARQLConnectorConfig"):
-        await connect_url(
+        await connect_url_async(
             "sparql+https://example.org/query",
             display_name="example",
             config=SQLConnectorConfig(),
@@ -268,7 +268,7 @@ async def test_connect_url_rejects_wrong_config_for_sparql() -> None:
 
 async def test_connect_url_leaves_bigquery_configuration_to_driver(monkeypatch: pytest.MonkeyPatch) -> None:
     from tabulaflow.data.sql import SQLConnector
-    from tabulaflow.data.connect import connect_url
+    from tabulaflow.data.connect import connect_url_async
 
     captured: dict[str, object] = {}
 
@@ -280,7 +280,7 @@ async def test_connect_url_leaves_bigquery_configuration_to_driver(monkeypatch: 
     monkeypatch.delenv("GCP_BILLING_PROJECT", raising=False)
     monkeypatch.setattr(SQLConnector, "from_url_async", connect)
 
-    await connect_url("bigquery://project/dataset", display_name="dataset")
+    await connect_url_async("bigquery://project/dataset", display_name="dataset")
 
     assert "billing_project_id" not in captured
     assert "credentials_path" not in captured

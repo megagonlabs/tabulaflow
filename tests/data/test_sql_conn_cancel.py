@@ -330,7 +330,7 @@ async def test_load_files_cancel_then_retry(tmp_path: Path, monkeypatch: pytest.
     """A cancelled load must leave no DuckDB state and allow a fresh retry."""
     import pandas as pd
 
-    from tabulaflow.data.loaders.files import load_files
+    from tabulaflow.data.loaders.files import load_files_async
 
     csv = tmp_path / "data.csv"
     pd.DataFrame({"x": [1]}).to_csv(csv, index=False)
@@ -355,7 +355,7 @@ async def test_load_files_cancel_then_retry(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(SQLConnector, "run_query_async", pause_first_load)
 
     task = asyncio.create_task(
-        load_files(
+        load_files_async(
             global_id="cancel-files",
             file_paths=[str(csv)],
             display_name="mydata",
@@ -371,7 +371,7 @@ async def test_load_files_cancel_then_retry(tmp_path: Path, monkeypatch: pytest.
 
     # Retry — fresh load, same global_id (same on-disk path).  If the
     # previous subprocess leaked a file lock, this would fail.
-    connector = await load_files(
+    connector = await load_files_async(
         global_id="cancel-files",
         file_paths=[str(csv)],
         display_name="mydata",
@@ -387,13 +387,13 @@ async def test_load_files_cancel_then_retry(tmp_path: Path, monkeypatch: pytest.
 async def test_load_files_separates_display_name_from_storage_path(tmp_path: Path) -> None:
     import pandas as pd
 
-    from tabulaflow.data.loaders.files import load_files
+    from tabulaflow.data.loaders.files import load_files_async
 
     csv = tmp_path / "data.csv"
     pd.DataFrame({"x": [1]}).to_csv(csv, index=False)
     data_dir = tmp_path / "loaded"
 
-    connector = await load_files(
+    connector = await load_files_async(
         global_id="file-source",
         file_paths=[str(csv)],
         display_name="../human label",

@@ -5,7 +5,7 @@ from typing import ClassVar
 from pydantic import BaseModel
 from pydantic_ai import Tool, ToolReturn
 
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data.registry import DataConnectorRegistry, UnknownSourceError
 from tabulaflow.output.formatting.cypher import CypherSchemaFormatter
 from tabulaflow.output.formatting.sparql import SPARQLSchemaFormatter
 from tabulaflow.output.formatting.sql_ddl import SQLDDLSchemaFormatter
@@ -70,8 +70,8 @@ class RegistryGetSchemaTool:
         self._metrics.num_calls += 1
 
         try:
-            connector = self.registry.get(connector_alias)
-        except ValueError:
+            connector = await self.registry.resolve_async(connector_alias)
+        except UnknownSourceError:
             self._metrics.error_unknown_alias += 1
             available = ", ".join(self.registry.list_aliases()) or "(none)"
             raise ValueError(f"unknown connector_alias: {connector_alias!r}; available: {available}") from None

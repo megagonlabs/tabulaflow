@@ -9,8 +9,8 @@ Connect to SQL databases, Neo4j, SPARQL endpoints, files, and datasets through
 a common async interface. Work with structured schemas and query results
 while keeping each backend's query language.
 
-Import connector classes, `connect_data_source`, and `DataConnectorRegistry`
-from `tabulaflow.data`.
+Import connector classes, `connect_data_source_async`, and `DataConnectorRegistry`
+from `tabulaflow.data`. Async functions and methods use the `_async` suffix.
 
 ## Connector interface
 
@@ -20,7 +20,7 @@ Query failures are represented by `ExecResult.error`. `read_only=True`
 requests the connector's read-only behavior; database permissions remain the
 security boundary for SQL connections.
 
-Connectors are async context managers and also expose `aclose()`. A
+Connectors are async context managers and also expose `close_async()`. A
 `DataConnectorRegistry` takes ownership of registered connectors and closes them
 when its context exits.
 
@@ -34,9 +34,9 @@ setup can raise exceptions directly.
 
 Connection setup can raise exceptions directly.
 
-::: tabulaflow.data.connect.connect_data_source
+::: tabulaflow.data.connect.connect_data_source_async
 
-::: tabulaflow.data.connect.connect_url
+::: tabulaflow.data.connect.connect_url_async
 
 ## Connector implementations
 
@@ -63,7 +63,7 @@ a writable database.
 
 Connector settings use explicit arguments first, then `TABULAFLOW_*`
 environment variables, then defaults. Pass `DataSourceConnectorConfigs` to
-`connect_data_source` when the source's backend is selected at runtime.
+`connect_data_source_async` when the source's backend is selected at runtime.
 
 SQL connectors support both sync and async drivers through the same awaited
 API. A query's `timeout` argument overrides the configured deadline and
@@ -86,7 +86,21 @@ SQL connectors to limit concurrency against the same warehouse.
 
 ## Connector registry
 
-Registry validation can raise exceptions directly.
+A `DataConnectorRegistry` manages named sources and owns their connections.
+Use `connect_async()` to open a read-only source and get its connector, or
+`register()` to transfer ownership of an existing connector for this runtime only.
+
+A registered source need not have a live connection. `resolve_async()` returns
+its connector, opening it on demand. Use `get_connected()` or `connection_status()`
+to inspect it without opening a connection.
+
+Registrations are in memory by default. With a registration store, exiting the
+context or calling `close_async()` releases connections but keeps saved registrations.
+`remove_async()` also forgets the source.
+
+Saved files refer to the original paths, not snapshots. Catalog sources use the
+current definition. URLs that cannot be saved safely, including those with inline
+credentials or query parameters, must be supplied again after reopening.
 
 ::: tabulaflow.data.registry.DataConnectorRegistry
 
@@ -94,12 +108,12 @@ Registry validation can raise exceptions directly.
 
 ## File and dataset loaders
 
-`connect_data_source` dispatches to these loaders. Call them directly when you
+`connect_data_source_async` dispatches to these loaders. Call them directly when you
 need loader-specific options.
 
-::: tabulaflow.data.loaders.files.load_files
+::: tabulaflow.data.loaders.files.load_files_async
 
-::: tabulaflow.data.loaders.huggingface.load_hf_dataset
+::: tabulaflow.data.loaders.huggingface.load_hf_dataset_async
 
 ::: tabulaflow.data.loaders.huggingface.HuggingFaceSubsetRequiredError
 
@@ -114,10 +128,10 @@ need loader-specific options.
 ## Source catalog
 
 Catalog entries are named source definitions, not live connectors.
-`connect_data_source` resolves an entry to its `source`, then dispatches to
+`connect_data_source_async` resolves an entry to its `source`, then dispatches to
 the appropriate loader or connector. An entry can name a local file, a
-Hugging Face dataset, or a connection URL. The connector registry instead
-holds live connector instances.
+Hugging Face dataset, or a connection URL. The registry manages aliases and
+their live connections.
 
 ::: tabulaflow.data.catalog.DataSourceDefinition
 

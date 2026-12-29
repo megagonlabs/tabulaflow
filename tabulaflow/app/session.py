@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from tabulaflow.agents.chat import ChatEvent, ChatInput, ChatSession
     from tabulaflow.agents.llm import ServiceTier
     from tabulaflow.agents.trace import Usage
+    from tabulaflow.app.session_store import SessionStore
     from tabulaflow.app.turn import TurnOutput
     from tabulaflow.data.sql import SQLConnector
     from tabulaflow.data.catalog import DataSourceDefinition
@@ -92,6 +93,8 @@ class AppSession:
         """Start a fresh runtime over a new or existing workspace, without restoring chat history."""
         import asyncio
 
+        from tabulaflow.app.session_store import SessionStore
+
         path = session_paths.workspace_db_path
         if workspace_mode == "open":
             if not path.is_file():
@@ -99,26 +102,32 @@ class AppSession:
         elif workspace_mode == "create":
             if path.exists():
                 raise FileExistsError(path)
+            if session_paths.session_db_path.exists():
+                raise FileExistsError(session_paths.session_db_path)
+            prepare_session_dirs(session_paths)
         else:
             raise ValueError(f"Unknown workspace mode: {workspace_mode}")
         await asyncio.to_thread(_warm_connector_imports)
         connector_configs = _app_connector_configs(enable_schema_cache=enable_schema_cache)
+        store: SessionStore | None = None
         workspace: SQLConnector | None = None
         try:
             workspace = await _create_workspace_connector(path, connector_configs.sql)
-            if workspace_mode == "open":
-                discard_runtime(session_paths)
-            prepare_session_dirs(session_paths)
+            factory = SessionStore.open if workspace_mode == "open" else SessionStore.create
+            store = factory(session_paths.session_db_path)
             session = cls(
                 llm_config=llm_config,
                 session_paths=session_paths,
                 workspace=workspace,
+                session_store=store,
                 llm_service_tier=llm_service_tier,
                 project_dir=project_dir,
                 data_source_definitions=data_source_definitions,
                 connector_configs=connector_configs,
             )
         except BaseException:
+            if store is not None:
+                store.close()
             if workspace is not None:
                 try:
                     await workspace.close_async()
@@ -127,6 +136,12 @@ class AppSession:
             raise
 
         if workspace_mode == "open":
+            try:
+                discard_runtime(session_paths)
+                prepare_session_dirs(session_paths)
+            except BaseException:
+                await session.close()
+                raise
             return session
 
         from tabulaflow.app.sample_data import autoconnect_sample
@@ -146,6 +161,7 @@ class AppSession:
         project_dir: Path | None = None,
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         connector_configs: DataSourceConnectorConfigs | None = None,
+        session_store: SessionStore | None = None,
     ) -> None:
         from tabulaflow.data.registry import DataConnectorRegistry
         from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS
@@ -156,22 +172,23 @@ class AppSession:
         self._llm_service_tier = llm_service_tier
         self._workspace = workspace
         self.project_dir = project_dir
-        self.data_source_definitions = tuple(
+        definitions = tuple(
             DEFAULT_DATA_SOURCE_DEFINITIONS if data_source_definitions is None else data_source_definitions
         )
-        self.connector_configs = _app_connector_configs() if connector_configs is None else connector_configs
-        self.registry: DataConnectorRegistry = DataConnectorRegistry()
+
+        self._store = session_store
+        self.registry = DataConnectorRegistry(
+            registration_store=session_store,
+            data_dir=session_paths.data_dir,
+            definitions=definitions,
+            configs=connector_configs or _app_connector_configs(),
+        )
         if workspace is not None:
-            self.registry.register(WORKSPACE_ALIAS, workspace)
+            self.registry.register(workspace, alias=WORKSPACE_ALIAS)
         self.output_store = OutputStore(spill_dir=session_paths.result_spill_dir)
         self._chat_session: ChatSession | None = None
         self._activation_lock = threading.Lock()
         self._closed = False
-
-    @property
-    def data_dir(self) -> Path:
-        """Directory for loader-owned source materializations."""
-        return self._session_paths.data_dir
 
     @property
     def selected_llm_config(self) -> LLMConfig | None:
@@ -223,8 +240,6 @@ class AppSession:
             project_dir=self.project_dir,
             session_dir=self._session_paths.root,
             use_apply_patch=model_supports_apply_patch(config.main.model),
-            data_source_definitions=self.data_source_definitions,
-            data_source_connector_configs=self.connector_configs,
         )
 
     def select_llm_config(self, config: LLMConfig | None) -> None:
@@ -287,7 +302,7 @@ class AppSession:
 
     async def disconnect_source(self, alias: str) -> bool:
         """Disconnect ``alias`` and notify the active conversation."""
-        if not await self.registry.close_async(alias):
+        if not await self.registry.remove_async(alias):
             return False
         self.note_event(f"the user disconnected the data source `{alias}`; it is no longer available.")
         return True
@@ -302,8 +317,10 @@ class AppSession:
                 await self._chat_session.aclose()
         finally:
             try:
-                await self.registry.close_all_async()
+                await self.registry.close_async()
             finally:
+                if self._store is not None:
+                    self._store.close()
                 self.output_store.close()
                 discard_runtime(self._session_paths)
 

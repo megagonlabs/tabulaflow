@@ -200,9 +200,9 @@ async def load_sample_data(sales: SQLConnector, support: SQLConnector) -> None:
 async def main() -> None:
     async with DataConnectorRegistry() as registry:
         sales = await SQLConnector.from_url_async("sqlite:///:memory:", read_only=False)
-        registry.register("sales", sales)
+        registry.register(sales, alias="sales")
         support = await SQLConnector.from_url_async("sqlite:///:memory:", read_only=False)
-        registry.register("support", support)
+        registry.register(support, alias="support")
         await load_sample_data(sales, support)
 
         async with ChatSession(

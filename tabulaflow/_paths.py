@@ -13,6 +13,11 @@ class SessionPaths:
     root: Path
 
     @property
+    def session_db_path(self) -> Path:
+        """Application state independent of the SQL workspace."""
+        return self.root / "session.sqlite"
+
+    @property
     def outputs_dir(self) -> Path:
         """Durable analytical outputs."""
         return self.root / "outputs"

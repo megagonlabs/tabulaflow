@@ -6,7 +6,7 @@ from pydantic_ai import Tool, ToolReturn
 
 from tabulaflow.core.schema import SQLSchema
 from tabulaflow.data.protocols import DataConnector
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data.registry import DataConnectorRegistry, SourceUnavailableError, UnknownSourceError
 from tabulaflow.agents.tools.protocols import ToolCallOutcome, sum_tool_metrics
 from tabulaflow.agents.tools.get_column_json_schema import GetColumnJsonSchemaTool, GetColumnJsonSchemaToolMetrics
 
@@ -40,9 +40,9 @@ class RegistryGetColumnJsonSchemaTool:
         self.max_example_chars = max_example_chars
         self._tools: dict[str, tuple[DataConnector, SQLSchema, GetColumnJsonSchemaTool]] = {}
 
-    def _get_tool(self, connector_alias: str) -> GetColumnJsonSchemaTool:
+    async def _get_tool(self, connector_alias: str) -> GetColumnJsonSchemaTool:
         """Return a cached ``GetColumnJsonSchemaTool`` for ``connector_alias``, rebuilding it if the alias was re-bound."""
-        connector = self.registry.get(connector_alias)
+        connector = await self.registry.resolve_async(connector_alias)
         entry = self._tools.get(connector_alias)
         if entry is not None and entry[0] is connector and entry[1] is connector.schema:
             return entry[2]
@@ -81,8 +81,10 @@ class RegistryGetColumnJsonSchemaTool:
             path: Optional dot-separated path to a nested sub-schema.
         """
         try:
-            tool = self._get_tool(connector_alias)
-        except ValueError:
+            tool = await self._get_tool(connector_alias)
+        except SourceUnavailableError as exc:
+            return ToolReturn(return_value=f"(error: {exc})", metadata=ToolCallOutcome(error=True))
+        except UnknownSourceError:
             available = ", ".join(self.registry.list_aliases()) or "(none)"
             return ToolReturn(
                 return_value=f"(error: unknown connector_alias: {connector_alias!r}; available: {available})",

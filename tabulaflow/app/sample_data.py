@@ -78,7 +78,7 @@ async def autoconnect_sample(session: AppSession) -> bool:
     Returns True if it was connected, False if skipped (user data already present
     or the sample is already registered).
     """
-    if has_user_data(session) or session.registry.has(SAMPLE_ALIAS):
+    if has_user_data(session) or SAMPLE_ALIAS in session.registry:
         return False
 
     from tabulaflow.data.sql import SQLConnector
@@ -95,7 +95,7 @@ async def autoconnect_sample(session: AppSession) -> bool:
         # stale schema for no speed benefit.
         config=SQLConnectorConfig(schema_cache_mode="off", sql_query_cache_mode="off"),
     )
-    session.registry.register(SAMPLE_ALIAS, connector)
+    session.registry.register(connector, alias=SAMPLE_ALIAS)
     session.note_event(
         f"sample data is connected as `{SAMPLE_ALIAS}` so the welcome examples are runnable "
         f"(tables: {', '.join(SAMPLE_TABLES)}). It includes bundled demo data and public sample data; "

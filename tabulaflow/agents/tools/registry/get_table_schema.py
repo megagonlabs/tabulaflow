@@ -5,7 +5,7 @@ from typing import ClassVar
 from pydantic_ai import Tool, ToolReturn
 
 from tabulaflow.data.protocols import DataConnector
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data.registry import DataConnectorRegistry, SourceUnavailableError, UnknownSourceError
 from tabulaflow.data.sql import SQLConnector
 from tabulaflow.output.formatting.schema import SQLSchemaFormatter
 from tabulaflow.agents.tools.protocols import ToolCallOutcome, _omit_tool_parameters, sum_tool_metrics
@@ -49,9 +49,9 @@ class RegistryGetTableSchemaTool:
         self.enable_refresh = enable_refresh
         self._tools: dict[str, tuple[DataConnector, GetTableSchemaTool]] = {}
 
-    def _get_tool(self, connector_alias: str) -> GetTableSchemaTool:
+    async def _get_tool(self, connector_alias: str) -> GetTableSchemaTool:
         """Return a cached ``GetTableSchemaTool`` for ``connector_alias``, rebuilding it if the alias was re-bound."""
-        connector = self.registry.get(connector_alias)
+        connector = await self.registry.resolve_async(connector_alias)
         entry = self._tools.get(connector_alias)
         if entry is not None and entry[0] is connector:
             return entry[1]
@@ -91,8 +91,10 @@ class RegistryGetTableSchemaTool:
             column_regex_filter: Case-insensitive regex used to select columns.
         """
         try:
-            tool = self._get_tool(connector_alias)
-        except ValueError:
+            tool = await self._get_tool(connector_alias)
+        except SourceUnavailableError as exc:
+            return ToolReturn(return_value=f"(error: {exc})", metadata=ToolCallOutcome(error=True))
+        except UnknownSourceError:
             available = ", ".join(self.registry.list_aliases()) or "(none)"
             return ToolReturn(
                 return_value=f"(error: unknown connector_alias: {connector_alias!r}; available: {available})",

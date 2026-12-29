@@ -6,7 +6,7 @@ import pytest
 
 from tabulaflow.core import RDFSchema
 from tabulaflow.data.catalog import WIKIDATA_DESCRIPTION
-from tabulaflow.data.connect import connect_data_source
+from tabulaflow.data.connect import connect_data_source_async
 from tabulaflow.data.sparql import SPARQLConnector
 
 
@@ -19,9 +19,9 @@ async def test_catalog_source_uses_generic_connector_and_adds_description(monkey
         captured.update(kwargs)
         return connector
 
-    monkeypatch.setattr("tabulaflow.data.connect.connect_url", fake_connect_url)
+    monkeypatch.setattr("tabulaflow.data.connect.connect_url_async", fake_connect_url)
 
-    result = await connect_data_source("wikidata", display_name="knowledge")
+    result = await connect_data_source_async("wikidata", display_name="knowledge")
 
     assert result is connector
     assert captured == {
@@ -38,9 +38,9 @@ async def test_direct_sparql_url_gets_no_catalog_description(monkeypatch: pytest
     async def fake_connect_url(url: str, **kwargs: Any) -> Any:
         return connector
 
-    monkeypatch.setattr("tabulaflow.data.connect.connect_url", fake_connect_url)
+    monkeypatch.setattr("tabulaflow.data.connect.connect_url_async", fake_connect_url)
 
-    await connect_data_source("sparql+https://example.test/query", display_name="example")
+    await connect_data_source_async("sparql+https://example.test/query", display_name="example")
 
     assert connector.schema.description is None
 
@@ -54,7 +54,7 @@ async def test_sparql_connect_does_not_contact_endpoint(source: str, monkeypatch
 
     monkeypatch.setattr(SPARQLConnector, "_read_response", reject_network)
 
-    connector = await connect_data_source(source, display_name="wikidata")
+    connector = await connect_data_source_async(source, display_name="wikidata")
     try:
         assert connector.schema.display_name == "wikidata"
     finally:
@@ -71,9 +71,9 @@ async def test_database_path_is_normalized_before_connecting(tmp_path: Path, mon
         captured["url"] = url
         return connector
 
-    monkeypatch.setattr("tabulaflow.data.connect.connect_url", fake_connect_url)
+    monkeypatch.setattr("tabulaflow.data.connect.connect_url_async", fake_connect_url)
 
-    await connect_data_source(str(path), display_name="example")
+    await connect_data_source_async(str(path), display_name="example")
 
     assert captured["url"] == f"duckdb:///{path}"
 
@@ -84,7 +84,7 @@ async def test_local_data_files_are_loaded_into_one_connector(tmp_path: Path) ->
     customers.write_text("id,name\n1,Ada\n", encoding="utf-8")
     orders.write_text("id,total\n1,42\n", encoding="utf-8")
 
-    connector = await connect_data_source(
+    connector = await connect_data_source_async(
         [str(customers), str(orders)],
         display_name="local_files",
         data_dir=tmp_path / "data",
@@ -105,4 +105,4 @@ async def test_multiple_sources_must_all_be_data_files(tmp_path: Path) -> None:
     database_file.touch()
 
     with pytest.raises(ValueError, match="multiple sources are supported only for local data files"):
-        await connect_data_source([str(data_file), str(database_file)], display_name="mixed")
+        await connect_data_source_async([str(data_file), str(database_file)], display_name="mixed")

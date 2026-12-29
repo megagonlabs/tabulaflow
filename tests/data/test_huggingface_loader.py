@@ -168,6 +168,6 @@ async def test_loader_uses_provenance_without_fetching_readme(
     monkeypatch.setattr(sql, "SQLConnector", FakeSQLConnector)
 
     dataset_url = "https://huggingface.co/datasets/owner/dataset"
-    await huggingface.load_hf_dataset(dataset_url)
+    await huggingface.load_hf_dataset_async(dataset_url)
 
     assert captured["description"] == f"Source: Hugging Face dataset {dataset_url}"

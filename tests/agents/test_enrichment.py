@@ -460,7 +460,7 @@ async def test_query_tools_can_read_a_registered_source(tmp_path: Path) -> None:
         await connector.run_query_async("CREATE TABLE lookup(name VARCHAR)")
         await connector.run_query_async("INSERT INTO lookup VALUES ('mint')")
         registry = DataConnectorRegistry()
-        registry.register("lookup", connector)
+        registry.register(connector, alias="lookup")
 
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             assert {tool.name for tool in info.function_tools} == {"run_query"}

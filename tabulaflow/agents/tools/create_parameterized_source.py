@@ -13,7 +13,7 @@ import jinja2.meta
 import pandas as pd
 from pydantic_ai import Tool, ToolReturn
 
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data.registry import DataConnectorRegistry, SourceUnavailableError, UnknownSourceError
 from tabulaflow.output.specs import (
     ChoiceParameter,
     NumberParameter,
@@ -158,7 +158,7 @@ class CreateParameterizedArtifactSourceTool:
         """
         try:
             created = await self.execute(connector_alias, parameters, query_template, max_warm_variants)
-        except ValueError as exc:
+        except (ValueError, SourceUnavailableError) as exc:
             return ToolReturn(return_value=f"(error: {exc})", metadata=ToolCallOutcome(error=True))
         return ToolReturn(return_value=created.output, metadata=ToolCallOutcome(count=1, unit="source"))
 
@@ -189,8 +189,8 @@ class CreateParameterizedArtifactSourceTool:
         if max_warm_variants < 1:
             raise ValueError("max_warm_variants must be >= 1")
         try:
-            connector = self._registry.get(connector_alias)
-        except ValueError:
+            connector = await self._registry.resolve_async(connector_alias)
+        except UnknownSourceError:
             available = ", ".join(self._registry.list_aliases()) or "(none)"
             raise ValueError(f"unknown connector_alias: {connector_alias!r}; available: {available}") from None
         _validate_parameters(parameters)

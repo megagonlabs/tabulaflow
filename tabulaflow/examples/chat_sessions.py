@@ -34,7 +34,7 @@ async def main() -> None:
     # --8<-- [start:registry]
     registry = DataConnectorRegistry()
     # Make the connector available to the session.
-    registry.register("stock", stock)
+    registry.register(stock, alias="stock")
     # --8<-- [end:registry]
     async with registry:
         await load_sample_data(stock)

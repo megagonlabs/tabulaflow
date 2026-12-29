@@ -156,7 +156,7 @@ async def test_sql_display_name_does_not_change_identity_or_follow_registry_alia
         )
         try:
             registry = DataConnectorRegistry()
-            registry.register("regional_sales", connector)
+            registry.register(connector, alias="regional_sales")
             assert connector.schema.display_name == (name or str(tmp_path / "sales.sqlite"))
             identities.append(connector.global_id)
         finally:

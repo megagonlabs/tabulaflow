@@ -384,7 +384,19 @@ class SchemaBrowserScreen(Screen[None]):
         tree = self.query_one("#browse-tree", Tree)
 
         for alias in self._visible_aliases():
-            connector = self._registry.get(alias)
+            connector = self._registry.get_connected(alias)
+            if connector is None:
+                if self._registry.connection_status(alias) == "manual_reconnect_required":
+                    label = "reconnection required"
+                    hint = f"Use /disconnect {alias}, then /connect <url> --alias {alias}."
+                else:
+                    label = "not connected"
+                    hint = "Refresh schema to connect this source."
+                tree.root.add_leaf(
+                    Text(f"{alias} ({label})", style="dim"),
+                    data=_NodeData(kind=_NODE_KIND_SOURCE, alias=alias, status_text=hint),
+                )
+                continue
             schema = connector.schema
             if isinstance(schema, PropertyGraphSchema):
                 self._add_graph_source_node(
@@ -668,7 +680,7 @@ class SchemaBrowserScreen(Screen[None]):
     async def _open_table(self, node: TreeNode[_NodeData], node_data: _NodeData) -> None:
         from tabulaflow.core import SQLSchema
 
-        connector = self._registry.get(node_data.alias)
+        connector = self._registry.get_connected(node_data.alias)
         from tabulaflow.data.sql import SQLConnector
 
         assert isinstance(connector, SQLConnector)
@@ -791,8 +803,10 @@ class SchemaBrowserScreen(Screen[None]):
         try:
             failures: list[str] = []
             for alias in self._visible_aliases():
-                connector = self._registry.get(alias)
+                if self._registry.connection_status(alias) == "manual_reconnect_required":
+                    continue
                 try:
+                    connector = await self._registry.resolve_async(alias)
                     await connector.refresh_schema_async()
                 except Exception as e:  # noqa: BLE001 - surface, don't crash the screen
                     failures.append(f"{alias} ({type(e).__name__})")
@@ -860,7 +874,9 @@ class SchemaBrowserScreen(Screen[None]):
         node_data: _NodeData | None = node.data
         if node_data is None or node_data.kind != _NODE_KIND_TABLE:
             return False
-        connector = self._registry.get(node_data.alias)
+        connector = self._registry.get_connected(node_data.alias)
+        if connector is None:
+            return False
         schema = connector.schema
         if not isinstance(schema, SQLSchema):
             return False
@@ -892,8 +908,8 @@ class SchemaBrowserScreen(Screen[None]):
             return
 
         parts: list[str] = []
-        connector = self._registry.get(node_data.alias)
-        schema = connector.schema
+        connector = self._registry.get_connected(node_data.alias)
+        schema = connector.schema if connector is not None else None
         if not isinstance(schema, SQLSchema):
             self._status.update(Text(""))
             return

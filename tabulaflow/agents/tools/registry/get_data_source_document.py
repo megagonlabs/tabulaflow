@@ -7,7 +7,7 @@ from pydantic_ai import Tool, ToolReturn
 from pydantic_ai.settings import ModelSettings
 
 from tabulaflow.data.protocols import DataConnector
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data.registry import DataConnectorRegistry, UnknownSourceError
 from tabulaflow.output.formatting.cypher import CypherSchemaFormatter
 from tabulaflow.output.formatting.sparql import SPARQLSchemaFormatter
 from tabulaflow.output.formatting.sql_ddl import SQLDDLSchemaFormatter
@@ -80,10 +80,9 @@ class RegistryGetDataSourceDocumentTool:
             self.model_settings = model_settings
             self._document_cache.clear()
 
-    def _schema_item_count(self, connector_alias: str) -> int:
+    def _schema_item_count(self, connector: DataConnector) -> int:
         from tabulaflow.core import PropertyGraphSchema, SQLSchema
 
-        connector = self.registry.get(connector_alias)
         schema = connector.schema
         if isinstance(schema, SQLSchema):
             return len(schema.tables)
@@ -92,10 +91,9 @@ class RegistryGetDataSourceDocumentTool:
             return len(schema.nodes) + len(schema.relationships) + pattern_count
         return 0
 
-    def _format_direct_document(self, connector_alias: str) -> str:
+    def _format_direct_document(self, connector: DataConnector) -> str:
         from tabulaflow.core import PropertyGraphSchema, RDFSchema, SQLSchema
 
-        connector = self.registry.get(connector_alias)
         schema = connector.schema
         if isinstance(schema, SQLSchema):
             return self._sql_formatter.format(schema, include_descriptions=True)
@@ -105,14 +103,13 @@ class RegistryGetDataSourceDocumentTool:
             return self._rdf_formatter.format(schema)
         raise TypeError(f"Unsupported schema type for get_data_source_document: {type(schema)!r}")
 
-    async def _get_document(self, connector_alias: str) -> str:
-        connector = self.registry.get(connector_alias)
+    async def _get_document(self, connector_alias: str, connector: DataConnector) -> str:
         cached = self._document_cache.get(connector_alias)
         if cached is not None and cached[0] is connector:
             return cached[1]
 
         use_summarizer = not (
-            self.min_items_for_summary > 0 and self._schema_item_count(connector_alias) < self.min_items_for_summary
+            self.min_items_for_summary > 0 and self._schema_item_count(connector) < self.min_items_for_summary
         )
 
         if use_summarizer:
@@ -121,7 +118,7 @@ class RegistryGetDataSourceDocumentTool:
             )
             document = cast(str, await summarizer.summarize(connector))
         else:
-            schema_doc = self._format_direct_document(connector_alias)
+            schema_doc = self._format_direct_document(connector)
             document = f"<data_source_schema>\n{schema_doc}\n</data_source_schema>"
 
         self._document_cache[connector_alias] = (connector, document)
@@ -139,8 +136,8 @@ class RegistryGetDataSourceDocumentTool:
         self._metrics.num_calls += 1
 
         try:
-            connector = self.registry.get(connector_alias)
-        except ValueError:
+            connector = await self.registry.resolve_async(connector_alias)
+        except UnknownSourceError:
             self._metrics.error_unknown_alias += 1
             available = ", ".join(self.registry.list_aliases()) or "(none)"
             raise ValueError(f"unknown connector_alias: {connector_alias!r}; available: {available}") from None
@@ -152,7 +149,7 @@ class RegistryGetDataSourceDocumentTool:
                 raise RuntimeError(f"schema refresh failed: {exc}") from exc
             self._document_cache.pop(connector_alias, None)
 
-        result = await self._get_document(connector_alias)
+        result = await self._get_document(connector_alias, connector)
         return self._truncate(result)
 
     async def __call__(self, connector_alias: str, refresh: bool = False) -> ToolReturn:

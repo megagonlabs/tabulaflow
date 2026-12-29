@@ -7,7 +7,7 @@ from typing import ClassVar
 from pydantic_ai import Tool, ToolReturn
 
 from tabulaflow.agents.tools.protocols import ToolCallOutcome
-from tabulaflow.data.registry import DataConnectorRegistry
+from tabulaflow.data.registry import DataConnectorRegistry, UnknownSourceError
 from tabulaflow.data.sql import SQLConnector, TableWriteMode
 from tabulaflow.output.specs import FixedArtifactSource
 from tabulaflow.output.store import OutputStore, ArtifactSourceResolutionError
@@ -87,8 +87,8 @@ class WriteResultTableTool:
             raise ValueError(f"source_id {source_id!r} returned no data")
 
         try:
-            connector = self.registry.get(target_alias)
-        except ValueError:
+            connector = await self.registry.resolve_async(target_alias)
+        except UnknownSourceError:
             available = ", ".join(self.registry.list_aliases()) or "(none)"
             raise ValueError(f"unknown target_alias: {target_alias!r}; available: {available}") from None
 

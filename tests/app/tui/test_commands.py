@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
+from types import SimpleNamespace
 import shlex
 from typing import cast
 
@@ -16,28 +16,15 @@ from tabulaflow.app.tui.commands import (
     redact_command_credentials,
 )
 from tabulaflow.app.session import AppSession
-from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS, WIKIDATA_DESCRIPTION
-from tabulaflow.data.config import DataSourceConnectorConfigs
+from tabulaflow.data import registry
+from tabulaflow.data.protocols import DataConnector
+from tabulaflow.data.catalog import WIKIDATA_DESCRIPTION
 from tabulaflow.data.loaders import HuggingFaceSubsetRequiredError
-
-
-class _FakeRegistry:
-    def __init__(self) -> None:
-        self.connectors: dict[str, object] = {}
-
-    def has(self, alias: str) -> bool:
-        return alias in self.connectors
-
-    def register(self, alias: str, connector: object) -> None:
-        self.connectors[alias] = connector
 
 
 class _FakeSession:
     def __init__(self) -> None:
-        self.registry = _FakeRegistry()
-        self.data_source_definitions = DEFAULT_DATA_SOURCE_DEFINITIONS
-        self.connector_configs = DataSourceConnectorConfigs()
-        self.data_dir = Path(".")
+        self.registry = registry.DataConnectorRegistry()
         self.conversation_reset = False
         self.events: list[str] = []
 
@@ -151,12 +138,12 @@ async def test_disconnect_rejects_extra_args() -> None:
 
 async def test_connect_registers_alias(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _FakeSession()
-    connector = object()
+    connector = SimpleNamespace(global_id="test")
 
     async def fake_connect_data_source(_source: object, **_kwargs: object) -> object:
         return connector
 
-    monkeypatch.setattr(commands, "connect_data_source", fake_connect_data_source)
+    monkeypatch.setattr(registry, "open_source_async", fake_connect_data_source)
     monkeypatch.setattr(commands, "format_connector_summary", lambda _connector: "test connector")
 
     result = await handle_command(
@@ -166,7 +153,7 @@ async def test_connect_registers_alias(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert isinstance(result.output, Text)
     assert result.output.plain == "✓ Connected to sales (test connector)"
-    assert session.registry.connectors == {"sales": connector}
+    assert session.registry.get_connected("sales") is connector
 
 
 async def test_connect_requests_a_huggingface_subset_choice(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,7 +162,7 @@ async def test_connect_requests_a_huggingface_subset_choice(monkeypatch: pytest.
     async def require_subset(_source: object, **_kwargs: object) -> object:
         raise HuggingFaceSubsetRequiredError("nyu-mll/glue", ["cola", "mnli", "mrpc"])
 
-    monkeypatch.setattr(commands, "connect_data_source", require_subset)
+    monkeypatch.setattr(registry, "open_source_async", require_subset)
 
     result = await handle_command(
         "/connect https://huggingface.co/datasets/nyu-mll/glue --alias glue",
@@ -186,21 +173,24 @@ async def test_connect_requests_a_huggingface_subset_choice(monkeypatch: pytest.
     assert result.action.alias == "glue"
     assert result.action.dataset_id == "nyu-mll/glue"
     assert result.action.subsets == ("cola", "mnli", "mrpc")
-    assert session.registry.connectors == {}
+    assert session.registry.list_aliases() == []
 
 
 async def test_huggingface_subset_choice_resumes_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _FakeSession()
-    connector = object()
-    sources: list[object] = []
+    connector = SimpleNamespace(global_id="test")
+    from tabulaflow.data.source import TransientURL
+
+    sources: list[str] = []
 
     async def fake_connect_data_source(source: object, **_kwargs: object) -> object:
-        sources.append(source)
-        if source == "https://huggingface.co/datasets/nyu-mll/glue":
+        assert isinstance(source, TransientURL)
+        sources.append(source.url)
+        if source.url == "https://huggingface.co/datasets/nyu-mll/glue":
             raise HuggingFaceSubsetRequiredError("nyu-mll/glue", ["cola", "mnli", "mrpc"])
         return connector
 
-    monkeypatch.setattr(commands, "connect_data_source", fake_connect_data_source)
+    monkeypatch.setattr(registry, "open_source_async", fake_connect_data_source)
     monkeypatch.setattr(commands, "format_connector_summary", lambda _connector: "test connector")
     initial = await handle_command(
         "/connect https://huggingface.co/datasets/nyu-mll/glue --alias glue",
@@ -213,14 +203,14 @@ async def test_huggingface_subset_choice_resumes_connection(monkeypatch: pytest.
     assert sources[-1] == "https://huggingface.co/datasets/nyu-mll/glue/viewer/mrpc"
     assert isinstance(result.output, Text)
     assert result.output.plain == "✓ Connected to glue (test connector)"
-    assert session.registry.connectors == {"glue": connector}
+    assert session.registry.get_connected("glue") is connector
 
 
 async def test_connect_error_redacts_password_from_source(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fail(_source: object, **_kwargs: object) -> object:
         raise RuntimeError("authentication failed")
 
-    monkeypatch.setattr(commands, "connect_data_source", fail)
+    monkeypatch.setattr(registry, "open_source_async", fail)
 
     result = await handle_command(
         "/connect 'neo4j+s://alice:p%40ss@example.com' --alias graph",
@@ -230,16 +220,16 @@ async def test_connect_error_redacts_password_from_source(monkeypatch: pytest.Mo
     assert isinstance(result.output, Text)
     assert "p%40ss" not in result.output.plain
     assert "neo4j+s://alice:***@example.com" in result.output.plain
-    assert "authentication failed" in result.output.plain
+    assert "authentication failed" not in result.output.plain
 
 
 async def test_connect_allows_same_source_under_distinct_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _FakeSession()
 
     async def fake_connect_data_source(_source: object, **_kwargs: object) -> object:
-        return object()
+        return SimpleNamespace(global_id="test")
 
-    monkeypatch.setattr(commands, "connect_data_source", fake_connect_data_source)
+    monkeypatch.setattr(registry, "open_source_async", fake_connect_data_source)
     monkeypatch.setattr(commands, "format_connector_summary", lambda _connector: "test connector")
 
     first = await handle_command(
@@ -253,40 +243,40 @@ async def test_connect_allows_same_source_under_distinct_aliases(monkeypatch: py
 
     assert isinstance(first.output, Text)
     assert isinstance(second.output, Text)
-    assert set(session.registry.connectors) == {"primary", "reference"}
+    assert set(session.registry.list_aliases()) == {"primary", "reference"}
 
 
 async def test_connect_catalog_source_uses_default_alias_and_announces_guidance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _FakeSession()
-    connector = object()
+    connector = SimpleNamespace(global_id="test")
 
     async def fake_connect_data_source(_source: object, **_kwargs: object) -> object:
         return connector
 
-    monkeypatch.setattr(commands, "connect_data_source", fake_connect_data_source)
+    monkeypatch.setattr(registry, "open_source_async", fake_connect_data_source)
     monkeypatch.setattr(commands, "format_connector_summary", lambda _connector: "sparql")
 
     result = await handle_command("/connect wikidata", cast(AppSession, session))
 
     assert isinstance(result.output, Text)
     assert result.output.plain == "✓ Connected to wikidata (sparql)"
-    assert session.registry.connectors == {"wikidata": connector}
+    assert session.registry.get_connected("wikidata") is connector
     assert WIKIDATA_DESCRIPTION.strip() in session.events[-1]
     assert "get_data_source_document" in session.events[-1]
 
 
 async def test_connect_generated_alias_is_suffixed_on_collision(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _FakeSession()
-    session.registry.connectors["wikidata"] = object()
+    session.registry.register(cast(DataConnector, SimpleNamespace(global_id="test")), alias="wikidata")
 
     async def fake_connect_data_source(_source: object, **_kwargs: object) -> object:
-        return object()
+        return SimpleNamespace(global_id="test")
 
-    monkeypatch.setattr(commands, "connect_data_source", fake_connect_data_source)
+    monkeypatch.setattr(registry, "open_source_async", fake_connect_data_source)
     monkeypatch.setattr(commands, "format_connector_summary", lambda _connector: "sparql")
 
     await handle_command("/connect wikidata", cast(AppSession, session))
 
-    assert set(session.registry.connectors) == {"wikidata", "wikidata_2"}
+    assert set(session.registry.list_aliases()) == {"wikidata", "wikidata_2"}
