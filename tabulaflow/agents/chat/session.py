@@ -207,7 +207,10 @@ class ChatSession:
             self._pydantic_ai_agent = self._make_agent(model)
             saved = conversation_store.load_conversation() if conversation_store is not None else None
             if saved is None:
-                self.reset_conversation()
+                self._context_messages = self._initial_messages()
+                self._transcript_messages = self._context_messages.copy()
+                if conversation_store is not None:
+                    conversation_store.append_events(self._context_messages)
             else:
                 self._context_messages = saved.context
                 self._transcript_messages = saved.transcript
@@ -592,7 +595,7 @@ class ChatSession:
         knows the event *just* happened)."""
         message = self._event_message(description)
         if self._conversation_store is not None:
-            self._conversation_store.append_event(message)
+            self._conversation_store.append_events([message])
         self._context_messages.append(message)
         self._transcript_messages.append(message)
 
@@ -659,12 +662,12 @@ class ChatSession:
         return messages
 
     def reset_conversation(self) -> None:
-        """Start a fresh conversation while preserving the session environment."""
+        """Start a fresh conversation without deleting saved history or changing the environment."""
         if self._running:
             raise RuntimeError("cannot reset conversation while a turn is running")
         initial = self._initial_messages()
         if self._conversation_store is not None:
-            self._conversation_store.reset_history(initial)
+            self._conversation_store = self._conversation_store.start_new(initial)
         self._context_messages = initial
         self._transcript_messages = initial.copy()
         self._last_usage = None

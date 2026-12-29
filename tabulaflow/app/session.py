@@ -227,7 +227,7 @@ class AppSession:
 
         return ChatSession(
             registry=self.registry,
-            conversation_store=self._store,
+            conversation_store=self._store.active_conversation if self._store is not None else None,
             output_store=self.output_store,
             model=config.main.model,
             reasoning=config.main.effort,
@@ -278,15 +278,13 @@ class AppSession:
         if self._chat_session is not None:
             self._chat_session.note_event(description)
 
-    def has_conversation_history(self) -> bool:
-        return self._store is not None and self._store.has_turns()
-
     def reset_conversation(self) -> None:
-        """Reset LLM conversation state while preserving data sources and workspace state."""
-        if self._chat_session is not None:
-            self._chat_session.reset_conversation()
-        elif self._store is not None:
-            self._store.reset_history([])
+        """Start a new conversation in the same analytical environment."""
+        with self._activation_lock:
+            if self._chat_session is not None:
+                self._chat_session.reset_conversation()
+            elif self._store is not None:
+                self._store.active_conversation.start_new([])
 
     def run_stream(self, question: "ChatInput") -> AsyncIterator[ChatEvent]:
         """Run one agent turn with the active LLM preset."""

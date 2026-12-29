@@ -16,7 +16,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.geometry import Offset
-from textual.screen import ModalScreen, Screen
+from textual.screen import Screen
 from textual.timer import Timer
 from textual.widget import Widget
 from textual.worker import Worker
@@ -325,30 +325,6 @@ def _focused_has_binding_for(widget: object, key: str) -> bool:
             if binding_key == key:
                 return True
     return False
-
-
-class _ConfirmClear(ModalScreen[bool]):
-    BINDINGS = [("escape", "cancel", "Cancel")]
-    DEFAULT_CSS = """
-    _ConfirmClear { align: center middle; }
-    _ConfirmClear > Vertical { width: 58; max-width: 95%; height: auto; background: $surface; padding: 1 2; }
-    _ConfirmClear Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
-    """
-
-    def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(
-                "[bold]Clear conversation history?[/bold]\n\nThis removes saved chat history. Data sources, workspace tables and results will be kept."
-            )
-            with Horizontal():
-                yield Button("Cancel", id="cancel")
-                yield Button("Clear history", id="clear", variant="error")
-
-    def action_cancel(self) -> None:
-        self.dismiss(False)
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "clear")
 
 
 class _SelectionGuardScreen(Screen[None]):
@@ -1238,9 +1214,6 @@ class TabulaflowApp(App[None], inherit_bindings=False):
 
         try:
             session = await self._ensure_session()
-            if cmd == "/clear" and session.has_conversation_history():
-                if not await self.push_screen_wait(_ConfirmClear()):
-                    return
             result = await handle_command(text, session)
         finally:
             if spinner is not None:

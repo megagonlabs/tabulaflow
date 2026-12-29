@@ -21,7 +21,11 @@ from tabulaflow.data.source import ManualReconnect
 
 def _chat(store: SessionStore, *, compaction: CompactionConfig | None = None) -> ChatSession:
     chat = ChatSession(
-        DataConnectorRegistry(), model="test", reasoning="medium", conversation_store=store, compaction=compaction
+        DataConnectorRegistry(),
+        model="test",
+        reasoning="medium",
+        conversation_store=store.active_conversation,
+        compaction=compaction,
     )
     chat._pydantic_ai_agent = cast(Any, Agent(TestModel(custom_output_text="ANSWER:\nok")))
     return chat
@@ -43,7 +47,7 @@ async def test_resume_then_clear(tmp_path: Path) -> None:
             await chat.run("second")
             expected = chat._context_messages.copy()
     with closing(SessionStore.open(path)) as store:
-        first, second = store.list_turns()
+        first, second = store.active_conversation.list_turns()
         assert first.user_input == original
         assert first.answer == second.answer == "ok"
         assert first.status == second.status == "completed"
@@ -51,23 +55,38 @@ async def test_resume_then_clear(tmp_path: Path) -> None:
             assert encode_messages(restored._context_messages) == encode_messages(expected)
             assert restored.last_usage == second.usage
             await restored.run("third")
-            state = store.load_conversation()
+            state = store.active_conversation.load_conversation()
             assert state is not None
             assert encode_messages(state.context) == encode_messages(restored._context_messages)
             assert "source changed" in encode_messages(restored._context_messages)
+            previous = store.active_conversation
             restored.reset_conversation()
-            assert not store.has_turns()
+            assert restored.last_usage is None
+            assert previous.id != store.active_conversation.id
+            assert len(previous.list_turns()) == 3
+            assert store.active_conversation.list_turns() == []
             assert store.list_registrations() == {"sales": ManualReconnect()}
-            state = store.load_conversation()
+            state = store.active_conversation.load_conversation()
             assert state is not None and len(state.context) == 1
+            await restored.run("new question")
+    with closing(SessionStore.open(path)) as store:
+        current = store.active_conversation
+        assert [t.user_input for t in current.list_turns()] == ["new question"]
+        store.select_conversation(previous.id)
+        async with _chat(store) as resumed:
+            assert "source changed" in encode_messages(resumed._context_messages)
+            assert "new question" not in encode_messages(resumed._context_messages)
+            await resumed.run("fourth")
+            assert len(store.active_conversation.list_turns()) == 4
+            assert len(current.list_turns()) == 1
 
 
 async def test_restore_turn_without_model_messages(tmp_path: Path) -> None:
     with closing(SessionStore.create(tmp_path / "session.sqlite")) as store:
-        assert store.load_conversation() is None
-        store.start_turn("unfinished")
+        assert store.active_conversation.load_conversation() is None
+        store.active_conversation.start_turn("unfinished")
         async with _chat(store):
-            assert store.list_turns()[0].user_input == "unfinished"
+            assert store.active_conversation.list_turns()[0].user_input == "unfinished"
 
 
 def test_checkpoint_and_tool_history(tmp_path: Path) -> None:
@@ -76,19 +95,25 @@ def test_checkpoint_and_tool_history(tmp_path: Path) -> None:
     reply = ModelRequest(parts=[ToolReturnPart("query", "result", "abc")])
     summary = ModelResponse(parts=[TextPart("summary")])
     with closing(SessionStore.create(path)) as store:
-        turn = store.start_turn("question")
-        store.finish_turn(turn, [call, reply], status="interrupted", usage=None)
-        store.save_checkpoint([summary], [summary])
-        store.append_event(reply)
-        store.save_checkpoint([summary], [summary])
-        store.append_event(call)
+        turn = store.active_conversation.start_turn("question")
+        store.active_conversation.finish_turn(turn, [call, reply], status="interrupted", usage=None)
+        store.active_conversation.save_checkpoint([summary], [summary])
+        store.active_conversation.append_events([reply])
+        store.active_conversation.save_checkpoint([summary], [summary])
+        store.active_conversation.append_events([call])
     with closing(SessionStore.open(path)) as store:
-        history = store.load_conversation()
+        history = store.active_conversation.load_conversation()
         assert history is not None
         assert history.context == [summary, call]
         assert history.transcript == [call, reply, summary, reply, summary, call]
-        store.reset_history([])
-        assert store.load_conversation() is None
+        original = store.active_conversation
+        new = original.start_new([])
+        assert new.load_conversation() is None
+        turn = new.start_turn("other")
+        with pytest.raises(ValueError, match="not running"):
+            original.finish_turn(turn, [call], status="completed", usage=None)
+        new.finish_turn(turn, [reply], status="completed", usage=None, checkpoint=[reply])
+        assert original.load_conversation() == history
 
 
 def test_migrate_preserves_sources_and_offline_answers(tmp_path: Path) -> None:
@@ -99,18 +124,23 @@ def test_migrate_preserves_sources_and_offline_answers(tmp_path: Path) -> None:
         INSERT INTO data_sources(alias,source) VALUES ('db','{"kind":"manual"}');""")
     with closing(SessionStore.open(path)) as store:
         assert store.list_registrations() == {"db": ManualReconnect()}
-        store.finish_turn(
-            store.start_turn("question"), [], status="completed", answer="result", output_id="OUT1", usage=None
+        store.active_conversation.finish_turn(
+            store.active_conversation.start_turn("question"),
+            [],
+            status="completed",
+            answer="result",
+            output_id="OUT1",
+            usage=None,
         )
-        store.start_turn("unfinished")
+        store.active_conversation.start_turn("unfinished")
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("INSERT INTO messages(payload) VALUES ('{}')")
+        db.execute("INSERT INTO messages(conversation_id, payload) SELECT active_conversation_id, '{}' FROM session")
     with closing(SessionStore.open(path)) as store:
-        first, last = store.list_turns()
+        first, last = store.active_conversation.list_turns()
         assert first.answer == "result" and first.output_id == "OUT1"
         assert last.status == "running"
         with pytest.raises(ValueError):
-            store.load_conversation()
+            store.active_conversation.load_conversation()
 
 
 async def test_storage_failure_does_not_publish(tmp_path: Path) -> None:
@@ -122,12 +152,12 @@ async def test_storage_failure_does_not_publish(tmp_path: Path) -> None:
                 db.execute("CREATE TRIGGER fail BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'full'); END")
             with pytest.raises(sqlite3.IntegrityError):
                 await chat.run("question")
-            assert store.list_turns()[0].status == "running"
+            assert store.active_conversation.list_turns()[0].status == "running"
             with pytest.raises(sqlite3.IntegrityError):
                 chat.reset_conversation()
-            state = store.load_conversation()
+            state = store.active_conversation.load_conversation()
             assert state is not None and chat._context_messages == old == state.context
-            assert store.has_turns()
+            assert store.active_conversation.list_turns()
 
 
 async def test_failure_before_agent_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,7 +170,7 @@ async def test_failure_before_agent_run(tmp_path: Path, monkeypatch: pytest.Monk
                 await chat.run("one")
             with pytest.raises(asyncio.CancelledError):
                 await chat.run("two")
-            first, second = store.list_turns()
+            first, second = store.active_conversation.list_turns()
             assert first.status == "failed" and first.error == "ValueError"
             assert second.status == "interrupted"
 
@@ -161,7 +191,7 @@ async def test_resume_after_compaction(tmp_path: Path) -> None:
             assert encode_messages(restored._context_messages) == context
             assert encode_messages(restored._transcript_messages) == transcript
             await restored.run("continue")
-            assert len(store.list_turns()) == 3
+            assert len(store.active_conversation.list_turns()) == 3
 
 
 async def test_resume_after_stream_cancellation(tmp_path: Path) -> None:
@@ -182,7 +212,7 @@ async def test_resume_after_stream_cancellation(tmp_path: Path) -> None:
             with pytest.raises(asyncio.CancelledError):
                 await task
     with closing(SessionStore.open(path)) as store:
-        assert store.list_turns()[0].status == "interrupted"
+        assert store.active_conversation.list_turns()[0].status == "interrupted"
         async with _chat(store) as restored:
             assert any(isinstance(m, ModelResponse) and m.state == "interrupted" for m in restored._context_messages)
             assert (await restored.run("continue")).text == "ok"
@@ -214,7 +244,7 @@ async def test_resume_after_tool_cancellation(tmp_path: Path, parallel: bool) ->
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            assert store.list_turns()[0].status == "interrupted"
+            assert store.active_conversation.list_turns()[0].status == "interrupted"
             context = encode_messages(chat._context_messages)
     with closing(SessionStore.open(path)) as store:
         async with _chat(store) as restored:

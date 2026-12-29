@@ -218,17 +218,6 @@ async def test_escape_returns_to_previously_focused_result(monkeypatch: pytest.M
         assert first.has_focus
 
 
-@pytest.mark.parametrize(("button", "confirmed"), [("cancel", False), ("clear", True)])
-async def test_clear_confirmation(monkeypatch: pytest.MonkeyPatch, button: str, confirmed: bool) -> None:
-    app = _app(None)
-    _stub_app_startup(app, monkeypatch)
-    async with app.run_test(size=(100, 36)) as pilot:
-        result: asyncio.Future[bool | None] = asyncio.get_running_loop().create_future()
-        await app.push_screen(tui._ConfirmClear(), result.set_result)
-        await pilot.click(f"#{button}")
-        assert await asyncio.wait_for(result, timeout=3) is confirmed
-
-
 @pytest.mark.parametrize(
     ("aliases", "expected_status"),
     [
