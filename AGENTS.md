@@ -20,7 +20,7 @@ They are organized into six layers: `core <- data <- output <- agents <- {app, r
 - When writing agent-facing tool description, just describe the tool's functionality and use cases,
   don't lecture the agent on how or when to use it or mention verbosely commonsense knowledge.
 - For UI changes, ask me to verify it visually for you (without taking screenshot yourself) to save time.
-- Do not commit code unless I explicitly ask you to.
+- Commit or push only when I ask you to or the task requires it (e.g., creating or updating a pull request).
 - When creating a pull request, apply exactly one category label: `bug`, `enhancement`, `documentation`, `dependencies`, or `chore`.
 - When asked to merge a pull request, use `gh pr merge --auto --squash` instead of waiting for CI.
 - When squash-merging a GitHub pull request, let GitHub generate the commit title or preserve the `(#<PR number>)` suffix so the merged commit links back to the pull request.
