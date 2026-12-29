@@ -134,8 +134,8 @@ Pick the option that is light and matches expected use:
 - Fail fast: let errors surface rather than masking them with silent defaults or broad try/except — a script that
   crashes is better than one that quietly produces wrong data. When code breaks, fix the root cause, not the
   symptom.
-- Preserve changes you did not make. Ask how to proceed only if they conflict with your work.
-  Never run destructive git commands such as `git reset --hard` or
+- Protect user work in dirty worktrees: never revert or overwrite changes you did not make. Ask how to proceed
+  only if they conflict with your work. Never run destructive git commands such as `git reset --hard` or
   `git checkout --` unless explicitly approved.
 - Prefer `edit_file` or `apply_patch` for focused hand edits, but use generated outputs or scripted replacements when
 that is safer or simpler (formatters, generated files, broad mechanical rewrites).
