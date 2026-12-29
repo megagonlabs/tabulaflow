@@ -177,7 +177,7 @@ class ChatSession:
         self._main_scope = self._message_store.scoped("main")
 
         self._last_usage: Usage | None = None
-        self._history = conversation_store
+        self._conversation_store = conversation_store
         self._context_messages: list[ModelMessage] = []
         self._transcript_messages: list[ModelMessage] = []
         self._system_prompt = _SYSTEM_PROMPT
@@ -205,7 +205,7 @@ class ChatSession:
                 self._tools.add_canonical_name.attach_connector(workspace)
             self._system_prompt = self._compose_system_prompt()
             self._pydantic_ai_agent = self._make_agent(model)
-            saved = self._history.load_conversation() if self._history is not None else None
+            saved = conversation_store.load_conversation() if conversation_store is not None else None
             if saved is None:
                 self.reset_conversation()
             else:
@@ -591,8 +591,8 @@ class ChatSession:
         cache-friendly. The message also gives the agent temporal awareness (it
         knows the event *just* happened)."""
         message = self._event_message(description)
-        if self._history is not None:
-            self._history.append_event(message)
+        if self._conversation_store is not None:
+            self._conversation_store.append_event(message)
         self._context_messages.append(message)
         self._transcript_messages.append(message)
 
@@ -663,8 +663,8 @@ class ChatSession:
         if self._running:
             raise RuntimeError("cannot reset conversation while a turn is running")
         initial = self._initial_messages()
-        if self._history is not None:
-            self._history.reset_history(initial)
+        if self._conversation_store is not None:
+            self._conversation_store.reset_history(initial)
         self._context_messages = initial
         self._transcript_messages = initial.copy()
         self._last_usage = None
@@ -804,7 +804,7 @@ class ChatSession:
         assert self._pydantic_ai_agent is not None
 
         question = question if isinstance(question, str) else list(question)
-        turn_id = self._history.start_turn(question) if self._history is not None else None
+        turn_id = self._conversation_store.start_turn(question) if self._conversation_store is not None else None
         new_messages: list[ModelMessage] = []
         context = self._context_messages
         answer_text = ""
@@ -872,33 +872,36 @@ class ChatSession:
             result = await _build_chat_result(answer_text, _declared_bundle(completed_results), self._output_store)
             result.usage = final_usage
         except (Exception, asyncio.CancelledError) as exc:
-            interrupted = isinstance(exc, asyncio.CancelledError)
-            if self._history is not None and turn_id is not None:
-                self._history.finish_turn(
-                    turn_id,
-                    new_messages,
-                    status="interrupted" if interrupted else "failed",
-                    usage=final_usage,
-                    error=None if interrupted else type(exc).__name__,
-                    checkpoint=context if new_messages and self._context_messages + new_messages != context else None,
-                )
-            if new_messages:
-                self._publish_history(context, new_messages, final_usage)
+            self._finish_turn(turn_id, context, new_messages, final_usage, exc)
             raise
-        if self._history is not None and turn_id is not None:
-            self._history.finish_turn(
-                turn_id,
-                new_messages,
-                status="completed",
-                usage=final_usage,
-                checkpoint=context if self._context_messages + new_messages != context else None,
-                answer=result.text,
-                output_id=result.output.id,
-            )
-        self._publish_history(context, new_messages, final_usage)
+        self._finish_turn(turn_id, context, new_messages, final_usage, result)
         emit(TurnFinished(result=result))
 
-    def _publish_history(self, context: list[ModelMessage], messages: list[ModelMessage], usage: Usage | None) -> None:
+    def _finish_turn(
+        self,
+        turn_id: int | None,
+        context: list[ModelMessage],
+        messages: list[ModelMessage],
+        usage: Usage | None,
+        outcome: ChatResult | Exception | asyncio.CancelledError,
+    ) -> None:
+        """Commit the turn before publishing changes to live history."""
+        result = outcome if isinstance(outcome, ChatResult) else None
+        if self._conversation_store is not None:
+            assert turn_id is not None
+            interrupted = isinstance(outcome, asyncio.CancelledError)
+            self._conversation_store.finish_turn(
+                turn_id,
+                messages,
+                status="completed" if result else "interrupted" if interrupted else "failed",
+                usage=usage,
+                checkpoint=context if messages and self._context_messages + messages != context else None,
+                answer=result.text if result else None,
+                output_id=result.output.id if result else None,
+                error=type(outcome).__name__ if isinstance(outcome, Exception) else None,
+            )
+        if result is None and not messages:
+            return
         self._context_messages = context
         self._transcript_messages.extend(messages)
         self._last_usage = usage
@@ -948,8 +951,8 @@ class ChatSession:
                 config=config,
             )
             messages = list(result.new_messages())
-            if self._history is not None:
-                self._history.save_checkpoint(messages, context)
+            if self._conversation_store is not None:
+                self._conversation_store.save_checkpoint(messages, context)
             self._transcript_messages.extend(messages)
             self._context_messages = context
         finally:

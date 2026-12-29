@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -9,24 +10,29 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import BinaryContent, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.models.function import FunctionModel
 
-from tabulaflow.agents.chat import ChatSession
+from tabulaflow.agents.chat import ChatSession, CompactionConfig
 from tabulaflow.agents.chat.history import encode_messages
 from tabulaflow.app.session_store import SessionStore
 from tabulaflow.data import DataConnectorRegistry
 from tabulaflow.data.source import ManualReconnect
 
 
-def _chat(store: SessionStore) -> ChatSession:
+def _chat(store: SessionStore, *, compaction: CompactionConfig | None = None) -> ChatSession:
     chat = ChatSession(
-        DataConnectorRegistry(), model="test", reasoning="medium", conversation_store=store, compaction=None
+        DataConnectorRegistry(), model="test", reasoning="medium", conversation_store=store, compaction=compaction
     )
     chat._pydantic_ai_agent = cast(Any, Agent(TestModel(custom_output_text="ANSWER:\nok")))
     return chat
 
 
-async def test_resume_then_clear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True)
+def _disable_cost_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("tabulaflow.agents.trace.compute_api_cost", lambda *args, **kwargs: 0)
+
+
+async def test_resume_then_clear(tmp_path: Path) -> None:
     path = tmp_path / "session.sqlite"
     original: list[str | BinaryContent] = ["hello", BinaryContent(b"\xff", media_type="image/png")]
     with closing(SessionStore.create(path)) as store:
@@ -107,8 +113,7 @@ def test_migrate_preserves_sources_and_offline_answers(tmp_path: Path) -> None:
             store.load_conversation()
 
 
-async def test_storage_failure_does_not_publish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("tabulaflow.agents.trace.compute_api_cost", lambda *args, **kwargs: 0)
+async def test_storage_failure_does_not_publish(tmp_path: Path) -> None:
     path = tmp_path / "session.sqlite"
     with closing(SessionStore.create(path)) as store:
         async with _chat(store) as chat:
@@ -138,3 +143,88 @@ async def test_failure_before_agent_run(tmp_path: Path, monkeypatch: pytest.Monk
             first, second = store.list_turns()
             assert first.status == "failed" and first.error == "ValueError"
             assert second.status == "interrupted"
+
+
+async def test_resume_after_compaction(tmp_path: Path) -> None:
+    path = tmp_path / "session.sqlite"
+    config = CompactionConfig(trigger_tokens=1000, target_tokens=800)
+    with closing(SessionStore.create(path)) as store:
+        async with _chat(store, compaction=config) as chat:
+            await chat.run("first")
+            await chat.run("next " * 1000)
+            context = encode_messages(chat._context_messages)
+            transcript = encode_messages(chat._transcript_messages)
+            assert "tabulaflow.context-checkpoint" in context
+            assert context != transcript
+    with closing(SessionStore.open(path)) as store:
+        async with _chat(store) as restored:
+            assert encode_messages(restored._context_messages) == context
+            assert encode_messages(restored._transcript_messages) == transcript
+            await restored.run("continue")
+            assert len(store.list_turns()) == 3
+
+
+async def test_resume_after_stream_cancellation(tmp_path: Path) -> None:
+    path = tmp_path / "session.sqlite"
+    streaming = asyncio.Event()
+
+    async def stream(messages: Any, info: Any) -> AsyncIterator[str]:
+        yield "ANSWER:\npartial"
+        streaming.set()
+        await asyncio.Event().wait()
+
+    with closing(SessionStore.create(path)) as store:
+        async with _chat(store) as chat:
+            chat._pydantic_ai_agent = cast(Any, Agent(FunctionModel(stream_function=stream)))
+            task = asyncio.create_task(chat.run("start"))
+            await asyncio.wait_for(streaming.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    with closing(SessionStore.open(path)) as store:
+        assert store.list_turns()[0].status == "interrupted"
+        async with _chat(store) as restored:
+            assert any(isinstance(m, ModelResponse) and m.state == "interrupted" for m in restored._context_messages)
+            assert (await restored.run("continue")).text == "ok"
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_resume_after_tool_cancellation(tmp_path: Path, parallel: bool) -> None:
+    path = tmp_path / "session.sqlite"
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def quick_tool() -> str:
+        finished.set()
+        return "done"
+
+    async def pending_tool() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    with closing(SessionStore.create(path)) as store:
+        async with _chat(store) as chat:
+            chat._pydantic_ai_agent = cast(
+                Any, Agent(TestModel(), tools=[quick_tool, pending_tool] if parallel else [pending_tool])
+            )
+            task = asyncio.create_task(chat.run("start"))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            if parallel:
+                await asyncio.wait_for(finished.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert store.list_turns()[0].status == "interrupted"
+            context = encode_messages(chat._context_messages)
+    with closing(SessionStore.open(path)) as store:
+        async with _chat(store) as restored:
+            assert encode_messages(restored._context_messages) == context
+            parts = [part for message in restored._context_messages for part in message.parts]
+            calls = [part.tool_call_id for part in parts if isinstance(part, ToolCallPart)]
+            returns = [part for part in parts if isinstance(part, ToolReturnPart)]
+            assert calls and sorted(calls) == sorted(part.tool_call_id for part in returns)
+            assert any(isinstance(m, ModelRequest) and m.state == "interrupted" for m in restored._context_messages)
+            assert next(p for p in returns if p.tool_name == "pending_tool").outcome == "interrupted"
+            if parallel:
+                assert next(p for p in returns if p.tool_name == "quick_tool").content == "done"
+            assert (await restored.run("continue")).text == "ok"
