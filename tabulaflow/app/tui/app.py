@@ -16,7 +16,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.geometry import Offset
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widget import Widget
 from textual.worker import Worker
@@ -220,7 +220,9 @@ def _format_agent_turn_failure(error: Exception, *, model: str | None = None) ->
     is_model_failure = _is_model_request_failure(chain)
     status_code = _http_status_code(chain) if is_model_failure else None
     if status_code is not None:
-        return f"Model provider{provider_suffix} request failed (HTTP {status_code}): {_http_failure_detail(status_code)}"
+        return (
+            f"Model provider{provider_suffix} request failed (HTTP {status_code}): {_http_failure_detail(status_code)}"
+        )
 
     names = {type(item).__name__ for item in chain}
     is_timeout = any(isinstance(item, TimeoutError) for item in chain) or bool(
@@ -323,6 +325,30 @@ def _focused_has_binding_for(widget: object, key: str) -> bool:
             if binding_key == key:
                 return True
     return False
+
+
+class _ConfirmClear(ModalScreen[bool]):
+    BINDINGS = [("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    _ConfirmClear { align: center middle; }
+    _ConfirmClear > Vertical { width: 58; max-width: 95%; height: auto; background: $surface; padding: 1 2; }
+    _ConfirmClear Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(
+                "[bold]Clear conversation history?[/bold]\n\nThis removes saved chat history. Data sources, workspace tables and results will be kept."
+            )
+            with Horizontal():
+                yield Button("Cancel", id="cancel")
+                yield Button("Clear history", id="clear", variant="error")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "clear")
 
 
 class _SelectionGuardScreen(Screen[None]):
@@ -1108,7 +1134,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             inp.notify("Images cannot be attached to slash commands", severity="error")
             return
 
-        _, contains_credentials = redact_command_credentials(display_text) if is_registered_command(display_text) else (display_text, False)
+        _, contains_credentials = (
+            redact_command_credentials(display_text) if is_registered_command(display_text) else (display_text, False)
+        )
         inp.record_submission(display_text, persist=not contains_credentials)
         inp.clear()
         inp.placeholder = _DEFAULT_INPUT_PLACEHOLDER
@@ -1210,6 +1238,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
 
         try:
             session = await self._ensure_session()
+            if cmd == "/clear" and session.has_conversation_history():
+                if not await self.push_screen_wait(_ConfirmClear()):
+                    return
             result = await handle_command(text, session)
         finally:
             if spinner is not None:
@@ -1235,7 +1266,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
                 alias for alias in session.registry.list_aliases() if alias not in {WORKSPACE_ALIAS, SAMPLE_ALIAS}
             ]
             if aliases:
-                connected = Text("Connected sources: ", style="dim")
+                connected = Text("Data sources: ", style="dim")
                 connected.append(", ".join(aliases), style="bold dim")
                 await chat_log.mount(SystemMessage(connected))
             if self._browser_pane is not None:

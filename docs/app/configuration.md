@@ -192,7 +192,7 @@ before sharing or disposing of a machine.
 | `/config` | Open model configuration |
 | `/connect <source...> [--alias name]` | Connect a data source |
 | `/disconnect [alias]` | Disconnect a user source |
-| `/clear` | Start a new conversation in the current session |
+| `/clear` | Clear saved conversation history while keeping data sources, workspace tables and results. |
 | `/exit` | Close the app |
 
 Commands autocomplete as you type. `/connect` also completes local paths.

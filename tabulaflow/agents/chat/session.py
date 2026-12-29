@@ -67,6 +67,7 @@ if TYPE_CHECKING:
     from tabulaflow.data.registry import DataConnectorRegistry
     from tabulaflow.data.sql import SQLConnector
     from tabulaflow.agents.trace import Usage
+    from tabulaflow.agents.chat.history import ConversationStore
     from tabulaflow.agents.tools.protocols import ToolProgressUpdate
     from tabulaflow.agents.tools.shell.tool import ExecuteBashTool
     from tabulaflow.output.store import OutputStore
@@ -122,6 +123,7 @@ class ChatSession:
         extra_instructions: Instructions appended to the fixed baseline prompt.
         record_trajectories: Save diagnostic conversation traces under ``session_dir``.
         workspace: Writable SQL scratch database for derived data and message spill.
+        conversation_store: Optional caller-owned store for this conversation.
         output_store: Existing store for results and artifacts. If omitted, a new store
             spills temporary results under the session runtime directory when configured.
         project_dir: Host project directory; enables filesystem tools.
@@ -146,6 +148,7 @@ class ChatSession:
         record_trajectories: bool = False,
         workspace: SQLConnector | None = None,
         output_store: OutputStore | None = None,
+        conversation_store: ConversationStore | None = None,
         project_dir: Path | None = None,
         session_dir: Path | None = None,
         allow_new_connections: bool = False,
@@ -174,6 +177,7 @@ class ChatSession:
         self._main_scope = self._message_store.scoped("main")
 
         self._last_usage: Usage | None = None
+        self._history = conversation_store
         self._context_messages: list[ModelMessage] = []
         self._transcript_messages: list[ModelMessage] = []
         self._system_prompt = _SYSTEM_PROMPT
@@ -200,8 +204,14 @@ class ChatSession:
             if workspace is not None:
                 self._tools.add_canonical_name.attach_connector(workspace)
             self._system_prompt = self._compose_system_prompt()
-            self._seed_conversation_context()
             self._pydantic_ai_agent = self._make_agent(model)
+            saved = self._history.load_conversation() if self._history is not None else None
+            if saved is None:
+                self.reset_conversation()
+            else:
+                self._context_messages = saved.context
+                self._transcript_messages = saved.transcript
+                self._last_usage = saved.last_usage
             self._resources = resources.pop_all()
 
     @property
@@ -580,14 +590,20 @@ class ChatSession:
         prompt-cached, and each event is a pure append to the history tail — itself
         cache-friendly. The message also gives the agent temporal awareness (it
         knows the event *just* happened)."""
+        message = self._event_message(description)
+        if self._history is not None:
+            self._history.append_event(message)
+        self._context_messages.append(message)
+        self._transcript_messages.append(message)
+
+    @staticmethod
+    def _event_message(description: str) -> ModelMessage:
         from pydantic_ai.messages import ModelRequest, UserPromptPart
 
-        message = ModelRequest(
+        return ModelRequest(
             parts=[UserPromptPart(content=f"[system: {description}]")],
             metadata={HOST_EVENT_METADATA_KEY: True},
         )
-        self._context_messages.append(message)
-        self._transcript_messages.append(message)
 
     def _note_profile_change(
         self,
@@ -609,24 +625,27 @@ class ChatSession:
         if parts:
             self.note_event("; ".join(parts) + ".")
 
-    def _note_initial_registry(self) -> None:
+    def _registry_description(self) -> str | None:
         aliases = self._registry.list_aliases()
         if not aliases:
-            return
+            return None
 
         entries = []
         for alias in aliases:
             connector = self._registry.get_connected(alias)
             if connector is None:
-                status = "user reconnection required" if self._registry.connection_status(alias) == "manual_reconnect_required" else "not connected yet"
+                status = (
+                    "user reconnection required"
+                    if self._registry.connection_status(alias) == "manual_reconnect_required"
+                    else "not connected yet"
+                )
                 entries.append(f"`{alias}` ({status})")
                 continue
             entries.append(f"`{alias}` ({format_connector_summary(connector)})")
 
-        if entries:
-            self.note_event("the following data sources are already registered: " + ", ".join(entries) + ".")
+        return "the following data sources are already registered: " + ", ".join(entries) + "."
 
-    def _seed_conversation_context(self) -> None:
+    def _initial_messages(self) -> list[ModelMessage]:
         details = [f"you are powered by {model_label(self.model)}."]
         if self._project_dir is not None:
             details.append(f"Project directory: {self._project_dir}")
@@ -634,17 +653,21 @@ class ChatSession:
             details.append(f"Scratch directory: {self._paths.scratch_dir}")
         details.append(f"Platform: {sys.platform}")
         details.append(f"Today's date: {date.today().isoformat()}")
-        self.note_event("\n".join(details))
-        self._note_initial_registry()
+        messages = [self._event_message("\n".join(details))]
+        if description := self._registry_description():
+            messages.append(self._event_message(description))
+        return messages
 
     def reset_conversation(self) -> None:
         """Start a fresh conversation while preserving the session environment."""
         if self._running:
             raise RuntimeError("cannot reset conversation while a turn is running")
-        self._context_messages.clear()
-        self._transcript_messages.clear()
+        initial = self._initial_messages()
+        if self._history is not None:
+            self._history.reset_history(initial)
+        self._context_messages = initial
+        self._transcript_messages = initial.copy()
         self._last_usage = None
-        self._seed_conversation_context()
 
     async def aclose(self) -> None:
         """Release session-scoped resources, including active shell jobs."""
@@ -765,6 +788,12 @@ class ChatSession:
         and a terminating ``None`` sentinel. Uses ``agent.iter()`` so that on
         cancellation we can still snapshot the partial trajectory and accumulated
         usage from the live run."""
+        try:
+            await self._execute_turn(question, queue)
+        finally:
+            queue.put_nowait(None)
+
+    async def _execute_turn(self, question: ChatInput, queue: asyncio.Queue[ChatEvent | None]) -> None:
         from pydantic_ai import CallToolsNode, ModelRequestNode
         from pydantic_ai.messages import FunctionToolResultEvent, ToolReturnPart
 
@@ -775,11 +804,9 @@ class ChatSession:
         assert self._pydantic_ai_agent is not None
 
         question = question if isinstance(question, str) else list(question)
-        stored_question = describe_chat_input(question)
-        message_id = await self._main_scope.add(kind="user_prompt", content=stored_question)
-        if message_id is not None:
-            question = _shorten_stored_input(question, message_id)
-
+        turn_id = self._history.start_turn(question) if self._history is not None else None
+        new_messages: list[ModelMessage] = []
+        context = self._context_messages
         answer_text = ""
         final_usage: Usage | None = None
         interrupted = False
@@ -789,68 +816,93 @@ class ChatSession:
         turn_usage = RunUsage()
 
         try:
-            try:
-                await self._compact_before_turn(question, turn_usage)
-                async with self._pydantic_ai_agent.iter(
-                    question,
-                    message_history=self._context_messages or None,
-                    # Merged over the agent's construction-time settings (per-key,
-                    # run level wins). Passed here rather than baked into the agent
-                    # so effort-only profile changes never trigger a rebuild.
-                    model_settings=self._thinking_settings(),
-                    usage=turn_usage,
-                ) as agent_run:
-                    try:
-                        async for node in agent_run:
-                            if not isinstance(node, (ModelRequestNode, CallToolsNode)):
-                                continue
-                            async with node.stream(agent_run.ctx) as stream:
-                                async for event in stream:
-                                    if isinstance(event, FunctionToolResultEvent) and isinstance(
-                                        event.part, ToolReturnPart
-                                    ):
-                                        completed_results[event.tool_call_id] = event.part
-                                    await _emit_stream_event(event, emit, text_router)
-                                    await asyncio.sleep(0)
-                            emit(UsageUpdated(usage=Usage.from_pydantic_ai_usage(agent_run.usage, self.model)))
-                        completed_normally = True
-                    except asyncio.CancelledError:
-                        interrupted = True
-                        raise
-                    finally:
-                        final_usage = Usage.from_pydantic_ai_usage(agent_run.usage, self.model)
-                        partial_messages = list(agent_run.all_messages())
-                        new_messages = list(agent_run.new_messages())
-                        # Any abnormal exit — user interrupt or an error (LLM API
-                        # failure, a tool raising) — can leave the trailing
-                        # ModelResponse with unanswered ToolCallParts, which every
-                        # provider rejects on the next turn. Patch them either way;
-                        # only a clean finish keeps the history verbatim.
-                        if completed_normally:
-                            self._context_messages = partial_messages
-                            self._transcript_messages.extend(new_messages)
-                        else:
-                            self._context_messages = _patch_incomplete_messages(
-                                partial_messages, completed_results, interrupted=interrupted
-                            )
-                            self._transcript_messages.extend(
-                                _patch_incomplete_messages(new_messages, completed_results, interrupted=interrupted)
-                            )
-                        self._last_usage = final_usage
-                        if agent_run.result is not None:
-                            answer_text = agent_run.result.output
-            finally:
-                self._save_trajectory_for_debug()
+            stored_question = describe_chat_input(question)
+            message_id = await self._main_scope.add(kind="user_prompt", content=stored_question)
+            if message_id is not None:
+                question = _shorten_stored_input(question, message_id)
 
-            # Only reached on normal completion (cancellation re-raised above): emit
-            # the authoritative final usage, then the terminal result.
+            await self._compact_before_turn(question, turn_usage)
+            async with self._pydantic_ai_agent.iter(
+                question,
+                message_history=self._context_messages or None,
+                # Merged over the agent's construction-time settings (per-key,
+                # run level wins). Passed here rather than baked into the agent
+                # so effort-only profile changes never trigger a rebuild.
+                model_settings=self._thinking_settings(),
+                usage=turn_usage,
+            ) as agent_run:
+                try:
+                    async for node in agent_run:
+                        if not isinstance(node, (ModelRequestNode, CallToolsNode)):
+                            continue
+                        async with node.stream(agent_run.ctx) as stream:
+                            async for event in stream:
+                                if isinstance(event, FunctionToolResultEvent) and isinstance(
+                                    event.part, ToolReturnPart
+                                ):
+                                    completed_results[event.tool_call_id] = event.part
+                                await _emit_stream_event(event, emit, text_router)
+                                await asyncio.sleep(0)
+                        emit(UsageUpdated(usage=Usage.from_pydantic_ai_usage(agent_run.usage, self.model)))
+                    completed_normally = True
+                except asyncio.CancelledError:
+                    interrupted = True
+                    raise
+                finally:
+                    final_usage = Usage.from_pydantic_ai_usage(agent_run.usage, self.model)
+                    partial_messages = list(agent_run.all_messages())
+                    new_messages = list(agent_run.new_messages())
+                    # Any abnormal exit — user interrupt or an error (LLM API
+                    # failure, a tool raising) — can leave the trailing
+                    # ModelResponse with unanswered ToolCallParts, which every
+                    # provider rejects on the next turn. Patch them either way;
+                    # only a clean finish keeps the history verbatim.
+                    context = partial_messages
+                    if not completed_normally:
+                        context = _patch_incomplete_messages(
+                            partial_messages, completed_results, interrupted=interrupted
+                        )
+                        new_messages = _patch_incomplete_messages(
+                            new_messages, completed_results, interrupted=interrupted
+                        )
+                    if agent_run.result is not None:
+                        answer_text = agent_run.result.output
             if final_usage is not None:
                 emit(UsageUpdated(usage=final_usage))
             result = await _build_chat_result(answer_text, _declared_bundle(completed_results), self._output_store)
             result.usage = final_usage
-            emit(TurnFinished(result=result))
-        finally:
-            queue.put_nowait(None)  # sentinel: stream exhausted (success, error, or cancel)
+        except (Exception, asyncio.CancelledError) as exc:
+            interrupted = isinstance(exc, asyncio.CancelledError)
+            if self._history is not None and turn_id is not None:
+                self._history.finish_turn(
+                    turn_id,
+                    new_messages,
+                    status="interrupted" if interrupted else "failed",
+                    usage=final_usage,
+                    error=None if interrupted else type(exc).__name__,
+                    checkpoint=context if new_messages and self._context_messages + new_messages != context else None,
+                )
+            if new_messages:
+                self._publish_history(context, new_messages, final_usage)
+            raise
+        if self._history is not None and turn_id is not None:
+            self._history.finish_turn(
+                turn_id,
+                new_messages,
+                status="completed",
+                usage=final_usage,
+                checkpoint=context if self._context_messages + new_messages != context else None,
+                answer=result.text,
+                output_id=result.output.id,
+            )
+        self._publish_history(context, new_messages, final_usage)
+        emit(TurnFinished(result=result))
+
+    def _publish_history(self, context: list[ModelMessage], messages: list[ModelMessage], usage: Usage | None) -> None:
+        self._context_messages = context
+        self._transcript_messages.extend(messages)
+        self._last_usage = usage
+        self._save_trajectory_for_debug()
 
     async def _compact_before_turn(self, question: ChatInput, usage: RunUsage) -> None:
         """Checkpoint completed history before a new prompt would exceed its budget."""
@@ -889,13 +941,17 @@ class ChatSession:
                 logger.warning("Conversation checkpoint was empty or truncated; keeping original history")
                 return
 
-            self._transcript_messages.extend(result.new_messages())
-            self._context_messages = compact_history(
+            context = compact_history(
                 self._context_messages,
                 checkpoint_request=checkpoint_request,
                 checkpoint_text=checkpoint_text,
                 config=config,
             )
+            messages = list(result.new_messages())
+            if self._history is not None:
+                self._history.save_checkpoint(messages, context)
+            self._transcript_messages.extend(messages)
+            self._context_messages = context
         finally:
             if emit is not None:
                 emit(CompactionFinished())
