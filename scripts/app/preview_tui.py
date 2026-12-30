@@ -26,7 +26,7 @@ async def run() -> None:
     app = PreviewApp(
         app_config=AppConfig(llm_enabled=False),
         session_paths=create_session_paths(),
-        project_dir=Path.cwd(),
+        working_dir=Path.cwd(),
     )
     await run_app_session(app)
 

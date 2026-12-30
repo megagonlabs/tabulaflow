@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 import logging
 import os
 import shutil
+import stat
 import threading
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -30,6 +31,13 @@ if TYPE_CHECKING:
 
 WORKSPACE_ALIAS = "workspace"
 logger = logging.getLogger(__name__)
+
+
+def _check_directory(path: Path) -> None:
+    if not stat.S_ISDIR(path.stat().st_mode):
+        raise NotADirectoryError(path)
+    if not os.access(path, os.X_OK):
+        raise PermissionError(f"Cannot enter working directory: {path}")
 
 
 def discard_runtime(paths: SessionPaths) -> None:
@@ -82,14 +90,15 @@ class AppSession:
         *,
         llm_config: LLMConfig | None,
         session_paths: SessionPaths,
-        project_dir: Path,
+        working_dir: Path,
         llm_service_tier: ServiceTier = "default",
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         enable_schema_cache: bool = False,
     ) -> AppSession:
         """Create an isolated session without replacing existing state."""
+        _check_directory(working_dir)
         return await cls._start(
-            session_paths, project_dir, llm_config, llm_service_tier, data_source_definitions, enable_schema_cache
+            session_paths, working_dir, llm_config, llm_service_tier, data_source_definitions, enable_schema_cache
         )
 
     @classmethod
@@ -98,31 +107,40 @@ class AppSession:
         *,
         llm_config: LLMConfig | None,
         session_paths: SessionPaths,
+        launch_dir: Path | None = None,
         llm_service_tier: ServiceTier = "default",
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         enable_schema_cache: bool = False,
     ) -> AppSession:
         """Restore a session without replaying turns or connecting external sources."""
         return await cls._start(
-            session_paths, None, llm_config, llm_service_tier, data_source_definitions, enable_schema_cache
+            session_paths,
+            None,
+            llm_config,
+            llm_service_tier,
+            data_source_definitions,
+            enable_schema_cache,
+            launch_dir=launch_dir,
         )
 
     @classmethod
     async def _start(
         cls,
         paths: SessionPaths,
-        project_dir: Path | None,
+        working_dir: Path | None,
         llm_config: LLMConfig | None,
         llm_service_tier: ServiceTier,
         definitions: Sequence[DataSourceDefinition] | None,
         enable_schema_cache: bool,
+        *,
+        launch_dir: Path | None = None,
     ) -> AppSession:
         import asyncio
 
         from tabulaflow.app.session_store import SessionStore
         from tabulaflow.output.store import OutputStore
 
-        create = project_dir is not None
+        create = working_dir is not None
         if create:
             paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         elif not paths.root.is_dir():
@@ -144,11 +162,24 @@ class AppSession:
                 outputs = (OutputStore.create if create else OutputStore.open)(paths.outputs_dir)
                 startup.callback(outputs.close)
                 store = (
-                    SessionStore.create(paths.session_db_path, project_dir=project_dir)
+                    SessionStore.create(paths.session_db_path, working_dir=working_dir)
                     if create
                     else SessionStore.open(paths.session_db_path)
                 )
                 startup.callback(store.close)
+                directory = store.working_dir
+                notice = None
+                if not create:
+                    if directory is not None:
+                        try:
+                            _check_directory(directory)
+                        except FileNotFoundError:
+                            notice = f"Working directory {directory} no longer exists."
+                            directory = None
+                    if directory is None:
+                        directory = (launch_dir or Path.cwd()).resolve(strict=True)
+                        _check_directory(directory)
+                        notice = f"{notice or 'No working directory was saved.'} Using {directory} for this session."
                 session = cls(
                     llm_config=llm_config,
                     session_paths=paths,
@@ -156,11 +187,12 @@ class AppSession:
                     session_store=store,
                     output_store=outputs,
                     llm_service_tier=llm_service_tier,
-                    project_dir=store.project_dir,
+                    working_dir=directory,
                     data_source_definitions=definitions,
                     connector_configs=configs,
                 )
                 startup.pop_all()
+            session.directory_notice = notice
             resources.push_async_callback(session.close)
             if not create:
                 store.recover()
@@ -183,7 +215,7 @@ class AppSession:
         session_paths: SessionPaths,
         workspace: SQLConnector | None,
         llm_service_tier: ServiceTier = "default",
-        project_dir: Path | None = None,
+        working_dir: Path | None = None,
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         connector_configs: DataSourceConnectorConfigs | None = None,
         session_store: SessionStore | None = None,
@@ -197,7 +229,8 @@ class AppSession:
         self._selected_llm_config = llm_config
         self._llm_service_tier = llm_service_tier
         self._workspace = workspace
-        self.project_dir = project_dir
+        self.working_dir = working_dir
+        self.directory_notice: str | None = None
         definitions = tuple(
             DEFAULT_DATA_SOURCE_DEFINITIONS if data_source_definitions is None else data_source_definitions
         )
@@ -265,7 +298,7 @@ class AppSession:
             subagent_model=config.subagent.model,
             subagent_reasoning=config.subagent.effort,
             fanout_concurrency=fanout_concurrency_for_rpm(config.requests_per_minute),
-            project_dir=self.project_dir,
+            working_dir=self.working_dir,
             session_dir=self._session_paths.root,
             use_apply_patch=model_supports_apply_patch(config.main.model),
         )
@@ -290,6 +323,8 @@ class AppSession:
             if self._chat_session is None:
                 agent = self._build_chat_session(config=config)
                 keys = agent.resolve_api_keys()
+                if self.directory_notice:
+                    agent.note_event(self.directory_notice)
                 self._chat_session = agent
                 return keys
             return self._chat_session.activate_llm_profile(

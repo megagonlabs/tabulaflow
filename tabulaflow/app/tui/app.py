@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from contextlib import chdir
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -118,8 +119,8 @@ class BottomSeparator(Static):
         return Text("━" * max(1, self.size.width), style="#333333", overflow="crop", no_wrap=True)
 
 
-def _compact_project_dir(path: Path) -> str:
-    """Return a compact display path for the project directory."""
+def _compact_working_dir(path: Path) -> str:
+    """Return a compact display path for the working directory."""
     try:
         return f"~/{path.resolve().relative_to(Path.home()).as_posix()}"
     except ValueError:
@@ -379,7 +380,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         *,
         app_config: AppConfig,
         session_paths: SessionPaths,
-        project_dir: Path,
+        working_dir: Path,
         llm_service_tier: ServiceTier = "default",
         enable_schema_cache: bool = False,
         log_level: int = logging.INFO,
@@ -400,7 +401,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         self._browser_pane_public_url = browser_pane_public_url
         self._session_paths = session_paths
         self._pane_dir = session_paths.runtime_dir / "pane"
-        self._project_dir = project_dir
+        self._working_dir = working_dir
         self._model_catalog = ModelCatalog()
         self._vllm_discovery = VLLMModelDiscovery()
         self._session: AppSession | None = None
@@ -459,6 +460,10 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         self.query_one("#input-bar", HistoryInput).focus()
         chat_log.follow_new_content(force=True)
         self._ensure_browser_pane()
+        if self._session is not None:
+            self._enable_explorer_button()
+            if self._session.directory_notice:
+                chat_log.mount(SystemMessage(Text(self._session.directory_notice, style="dim")))
         self.run_worker(self._model_catalog.warm(), exclusive=True, group="model-catalog")
         self.run_worker(self._vllm_discovery.warm(), exclusive=True, group="vllm-discovery")
         self.call_after_refresh(self._start_llm_activation, self._app_config)
@@ -819,7 +824,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         url = self._browser_pane.url if self._browser_pane is not None else None
         config = self._app_config.llm_config
         model_status_label = model_label(config.main.model) if config is not None else "No model"
-        model_status.update(Text(f"{model_status_label} · {_compact_project_dir(self._project_dir)}", style="dim"))
+        model_status.update(Text(f"{model_status_label} · {_compact_working_dir(self._working_dir)}", style="dim"))
         url_status.update(Text(f"View in browser: {url}" if url else "", style="dim"))
 
     def _start_llm_activation(self, selection: AppConfig) -> None:
@@ -1061,7 +1066,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             session = await AppSession.create(
                 llm_config=self._app_config.runtime_config,
                 session_paths=self._session_paths,
-                project_dir=self._project_dir,
+                working_dir=self._working_dir,
                 llm_service_tier=self._llm_service_tier,
                 enable_schema_cache=self._enable_schema_cache,
             )
@@ -1457,6 +1462,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
 async def run_tui(
     app_config: AppConfig,
     *,
+    resume_paths: SessionPaths | None = None,
     llm_service_tier: ServiceTier = "default",
     enable_schema_cache: bool = False,
     log_level: int = logging.INFO,
@@ -1467,8 +1473,8 @@ async def run_tui(
     """Launch the Textual TUI app."""
     app = TabulaflowApp(
         app_config=app_config,
-        session_paths=create_session_paths(),
-        project_dir=Path.cwd(),
+        session_paths=resume_paths or create_session_paths(),
+        working_dir=Path.cwd(),
         llm_service_tier=llm_service_tier,
         enable_schema_cache=enable_schema_cache,
         log_level=log_level,
@@ -1476,13 +1482,26 @@ async def run_tui(
         browser_pane_port=browser_pane_port,
         browser_pane_public_url=browser_pane_public_url,
     )
-    await run_app_session(app)
+    await run_app_session(app, resume=resume_paths is not None)
 
 
-async def run_app_session(app: TabulaflowApp) -> None:
+async def run_app_session(app: TabulaflowApp, *, resume: bool = False) -> None:
     """Run the TUI and release its session on exit."""
     try:
-        await app.run_async(mouse=True)
+        if resume:
+            app._session = await AppSession.open(
+                session_paths=app._session_paths,
+                launch_dir=app._working_dir,
+                llm_config=app._app_config.runtime_config,
+                llm_service_tier=app._llm_service_tier,
+                enable_schema_cache=app._enable_schema_cache,
+            )
+            assert app._session.working_dir is not None
+            app._working_dir = app._session.working_dir
+            with chdir(app._working_dir):
+                await app.run_async(mouse=True)
+        else:
+            await app.run_async(mouse=True)
     finally:
         try:
             app._close_browser_pane()

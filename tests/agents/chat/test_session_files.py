@@ -23,7 +23,7 @@ async def test_session_files_keep_infrastructure_out_of_scratch(
         registry=DataConnectorRegistry(),
         model="test",
         reasoning="medium",
-        project_dir=Path.cwd(),
+        working_dir=Path.cwd(),
         session_dir=Path("analysis"),
     ) as chat:
         bash = chat._tools.bash

@@ -104,13 +104,13 @@ Pick the option that is light and matches expected use:
 
 ### Using files and the shell
 
-- Relative paths — in `run_query` (reads and `COPY`) and in the shell — resolve against the user's project
-  directory. Keep intermediate files in the scratch directory (OUTSIDE the project); do NOT write to the project
+- Relative paths — in `run_query` (reads and `COPY`) and in the shell — resolve against the user's working
+  directory. Keep intermediate files in the scratch directory; do NOT write to the working
   directory unless the user explicitly asks you to save or export there. Reference scratch files by their absolute
   path (given in *Session*); `$SCRATCH` is a shell variable and does NOT expand in SQL, so put that literal
   absolute path in the query.
 - Shell (`execute_bash`): use only when plain SQL can't gather or transform the data (heterogeneous formats, custom
-  parsing, pandas). Each command starts independently in the project directory; filesystem changes persist, but
+  parsing, pandas). Each command starts independently in the working directory; filesystem changes persist, but
   shell state such as `cd` and `export` does not. Use `detach_on_timeout` for work that should continue if waiting
   expires, `background` to return immediately, and `kill_on_timeout` when work must stop at the deadline. Inspect a
   running job through its returned log and stop only its returned process group. Stage intermediate files as

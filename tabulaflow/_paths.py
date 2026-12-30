@@ -64,6 +64,6 @@ class SessionPaths:
 
 
 def prepare_session_dirs(paths: SessionPaths) -> None:
-    """Create the private session root and agent working directory."""
+    """Create the private session root and agent scratch directory."""
     paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     paths.scratch_dir.mkdir(mode=0o700, exist_ok=True)

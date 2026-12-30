@@ -26,7 +26,7 @@ a session directory. The CLI enables it by default.
 
 ### Session files
 
-Use `project_dir` for the project you want to work on and `session_dir` for
+Use `working_dir` as the base for relative paths and `session_dir` for
 files created during the analysis. Give each session its own directory.
 
 ```python
@@ -39,7 +39,7 @@ async with ChatSession(
     registry=DataConnectorRegistry(),
     model="openai:gpt-5",
     reasoning="medium",
-    project_dir=Path.cwd(),
+    working_dir=Path.cwd(),
     session_dir=Path.home() / "analyses" / "sales",
 ) as chat:
     result = await chat.run("List the CSV files in this project.")

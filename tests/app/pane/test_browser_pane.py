@@ -428,7 +428,7 @@ def test_manual_table_send_includes_data_view_meta(tmp_path: Path) -> None:
     app = TabulaflowApp(
         app_config=AppConfig(llm_enabled=False),
         session_paths=session_paths,
-        project_dir=tmp_path,
+        working_dir=tmp_path,
     )
     app._browser_pane = FakePane()  # type: ignore[assignment]  # noqa: SLF001
 
@@ -1021,7 +1021,7 @@ def test_view_card_in_browser_pane_marks_turn_as_manual(tmp_path: Path) -> None:
     app = TabulaflowApp(
         app_config=AppConfig(llm_enabled=False),
         session_paths=_session_paths(tmp_path),
-        project_dir=tmp_path,
+        working_dir=tmp_path,
     )
     app._browser_pane = FakePane()  # type: ignore[assignment]  # noqa: SLF001
 

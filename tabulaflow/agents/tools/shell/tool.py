@@ -394,7 +394,7 @@ class ExecuteBashTool:
         """Run a Bash command as an independent non-PTY job.
 
         Calls may execute concurrently. Every command starts in the configured
-        project directory with a snapshot of TabulaFlow's launch environment;
+        working directory with a snapshot of TabulaFlow's launch environment;
         shell state such as ``cd`` and ``export`` does not persist across calls.
 
         Waiting commands use a wall-clock budget. ``detach_on_timeout`` preserves
