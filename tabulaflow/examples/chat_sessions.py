@@ -67,7 +67,7 @@ async def main() -> None:
             # --8<-- [end:usage]
 
             # --8<-- [start:reset]
-            session.reset_conversation()
+            await session.reset_conversation()
             # --8<-- [end:reset]
 
 

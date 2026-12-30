@@ -17,6 +17,8 @@ from tabulaflow.app.config import (
 
 CHATGPT_ACCOUNT_LABEL = "ChatGPT account"
 
+CLAUDE_SUBSCRIPTION_MODELS = ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5", "anthropic:claude-fable-5-2")
+
 KIMI_SUBSCRIPTION_MODELS = (
     "moonshotai:k3.1-pro",
     "moonshotai:k3.1-pro-highspeed",

@@ -87,9 +87,9 @@ async def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
         await app.close()
 
 
-def _activate_selected(session: AppSession) -> ChatSession:
+async def _activate_selected(session: AppSession) -> ChatSession:
     assert session.selected_llm_config is not None
-    session.activate_llm_config(session.selected_llm_config)
+    await session.activate_llm_config(session.selected_llm_config)
     agent = session.active_chat_session
     assert agent is not None
     return agent
@@ -169,7 +169,7 @@ async def main():
     from tabulaflow.output.specs import OutputSpec, TableArtifactSpec
     for value in (1, 2):
         if value == 2:
-            session.reset_conversation()
+            await session.reset_conversation()
         query = f'SELECT {value} AS n'
         source = await session.output_store.add_fixed_artifact_source('workspace', 'duckdb', query, await db.run_query_async(query))
         output = session.output_store.add_output(OutputSpec(sources=[source], artifacts=[TableArtifactSpec(id='table', source_id=source.id)]))
@@ -218,7 +218,7 @@ async def test_reopen_preserves_shell_files_and_logs(tmp_path: Path) -> None:
     config = _llm_config()
     session = await AppSession.create(llm_config=config, session_paths=paths, working_dir=Path.cwd())
     try:
-        bash = _activate_selected(session)._tools.bash
+        bash = (await _activate_selected(session))._tools.bash
         assert bash is not None
         await bash.execute('echo hello > "$SCRATCH/note.txt"; echo original')
     finally:
@@ -229,7 +229,7 @@ async def test_reopen_preserves_shell_files_and_logs(tmp_path: Path) -> None:
     reopened = await AppSession.open(llm_config=config, session_paths=paths)
     try:
         assert not stale.exists()
-        bash = _activate_selected(reopened)._tools.bash
+        bash = (await _activate_selected(reopened))._tools.bash
         assert bash is not None
         assert "hello" in await bash.execute('cat "$SCRATCH/note.txt"')
         assert "original" in (paths.bash_logs_dir / "J1.log").read_text()
@@ -364,14 +364,14 @@ async def test_turn_only_queries_for_explicit_selections(session: AppSession) ->
     assert "workspace" in missing.reason
 
 
-def test_reset_conversation_preserves_session_environment(session: AppSession) -> None:
+async def test_reset_conversation_preserves_session_environment(session: AppSession) -> None:
     session.select_llm_config(_llm_config())
-    agent = _activate_selected(session)
+    agent = await _activate_selected(session)
     initial_history = list(agent._context_messages)
     output_store = session.output_store
     agent.note_event("old conversation detail")
 
-    session.reset_conversation()
+    await session.reset_conversation()
 
     assert session.active_chat_session is agent
     assert len(agent._context_messages) == len(initial_history)
@@ -382,7 +382,7 @@ def test_reset_conversation_preserves_session_environment(session: AppSession) -
     assert agent._registry is session.registry
 
 
-def test_session_starts_with_unverified_llm_config(session: AppSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_session_starts_with_unverified_llm_config(session: AppSession, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
     session.select_llm_config(
@@ -401,11 +401,13 @@ def test_session_starts_with_unverified_llm_config(session: AppSession, monkeypa
     session.note_event("ignored without an LLM")
 
     with pytest.raises(Exception, match="ANTHROPIC_API_KEY"):
-        _activate_selected(session)
+        await _activate_selected(session)
     assert session.active_chat_session is None
 
 
-def test_initial_activation_requires_subagent_provider(session: AppSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_initial_activation_requires_subagent_provider(
+    session: AppSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     session.select_llm_config(
         _llm_config(
@@ -415,7 +417,7 @@ def test_initial_activation_requires_subagent_provider(session: AppSession, monk
     )
 
     with pytest.raises(Exception, match="ANTHROPIC_API_KEY"):
-        _activate_selected(session)
+        await _activate_selected(session)
     assert session.active_chat_session is None
 
 
@@ -424,10 +426,10 @@ def test_session_starts_without_llm_config(session: AppSession) -> None:
     assert session.active_chat_session is None
 
 
-def test_llm_off_keeps_initialized_agent_dormant(session: AppSession) -> None:
+async def test_llm_off_keeps_initialized_agent_dormant(session: AppSession) -> None:
     config = _llm_config()
     session.select_llm_config(config)
-    agent = _activate_selected(session)
+    agent = await _activate_selected(session)
 
     session.select_llm_config(None)
 
@@ -437,7 +439,7 @@ def test_llm_off_keeps_initialized_agent_dormant(session: AppSession) -> None:
     assert session.active_chat_session is agent
 
 
-def test_unverified_session_can_select_and_then_build_valid_llm(
+async def test_unverified_session_can_select_and_then_build_valid_llm(
     session: AppSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -451,18 +453,18 @@ def test_unverified_session_can_select_and_then_build_valid_llm(
     )
 
     session.select_llm_config(_llm_config())
-    session.activate_llm_config(_llm_config())
+    await session.activate_llm_config(_llm_config())
 
     assert session.selected_llm_config == _llm_config()
     assert session.active_chat_session is not None
 
 
-def test_selecting_unusable_llm_config_defers_error_until_agent_build(
+async def test_selecting_unusable_llm_config_defers_error_until_agent_build(
     session: AppSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     session.select_llm_config(_llm_config())
-    old_agent = _activate_selected(session)
+    old_agent = await _activate_selected(session)
     old_model = old_agent.model
 
     selected_llm_config = _llm_config(
@@ -473,7 +475,7 @@ def test_selecting_unusable_llm_config_defers_error_until_agent_build(
     )
     session.select_llm_config(selected_llm_config)
     with pytest.raises(Exception, match="ANTHROPIC_API_KEY"):
-        session.activate_llm_config(selected_llm_config)
+        await session.activate_llm_config(selected_llm_config)
     assert session.selected_llm_config == selected_llm_config
     assert session.active_chat_session is None
     assert old_agent.model == old_model
@@ -481,7 +483,7 @@ def test_selecting_unusable_llm_config_defers_error_until_agent_build(
     assert session.active_chat_session is old_agent
 
 
-def test_switching_llm_config_preserves_live_chat_session_state(
+async def test_switching_llm_config_preserves_live_chat_session_state(
     session: AppSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
@@ -493,7 +495,7 @@ def test_switching_llm_config_preserves_live_chat_session_state(
             subagent_reasoning="low",
         )
     )
-    agent = _activate_selected(session)
+    agent = await _activate_selected(session)
     agent.note_event("remember this")
     message_history = agent._context_messages
     output_store = session.output_store
@@ -505,7 +507,7 @@ def test_switching_llm_config_preserves_live_chat_session_state(
         subagent_reasoning="medium",
     )
     session.select_llm_config(selected_llm_config)
-    session.activate_llm_config(selected_llm_config)
+    await session.activate_llm_config(selected_llm_config)
 
     assert session.active_chat_session is agent
     assert agent.resolve_api_keys()[0] == "sk-test123456789ab4x"

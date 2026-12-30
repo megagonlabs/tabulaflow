@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import AsyncExitStack
 import logging
 import os
 import shutil
 import stat
-import threading
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -151,7 +151,6 @@ class AppSession:
         *,
         launch_dir: Path | None = None,
     ) -> AppSession:
-        import asyncio
 
         from tabulaflow.app.session_store import SessionStore
         from tabulaflow.output.store import OutputStore
@@ -273,7 +272,7 @@ class AppSession:
         self.output_store = output_store
         self._lock: FileLock | None = None
         self._chat_session: ChatSession | None = None
-        self._activation_lock = threading.Lock()
+        self._activation_lock = asyncio.Lock()
         self._closed = False
 
     @property
@@ -339,19 +338,25 @@ class AppSession:
 
         set_llm_requests_per_minute(requests_per_minute)
 
-    def activate_llm_config(self, config: LLMConfig | None) -> tuple[str | None, str | None]:
+    async def activate_llm_config(self, config: LLMConfig | None) -> tuple[str | None, str | None]:
         """Activate ``config`` without changing the session's current selection."""
-        if config is None:
-            return None, None
-        with self._activation_lock:
+        async with self._activation_lock:
+            if config is None:
+                if self._chat_session is not None:
+                    await self._chat_session.suspend()
+                return None, None
             if self._chat_session is None:
-                agent = self._build_chat_session(config=config)
-                keys = agent.resolve_api_keys()
+                agent = await asyncio.to_thread(self._build_chat_session, config=config)
+                try:
+                    keys = await asyncio.to_thread(agent.resolve_api_keys)
+                except BaseException:
+                    await agent.aclose()
+                    raise
                 if self.directory_notice:
                     agent.note_event(self.directory_notice)
                 self._chat_session = agent
                 return keys
-            keys = self._chat_session.activate_llm_profile(
+            keys = await self._chat_session.activate_llm_profile(
                 model=config.main.model,
                 reasoning=config.main.effort,
                 subagent_model=config.subagent.model,
@@ -366,11 +371,11 @@ class AppSession:
         if self._chat_session is not None:
             self._chat_session.note_event(description)
 
-    def reset_conversation(self) -> None:
+    async def reset_conversation(self) -> None:
         """Start a new conversation in the same analytical environment."""
-        with self._activation_lock:
+        async with self._activation_lock:
             if self._chat_session is not None:
-                self._chat_session.reset_conversation()
+                await self._chat_session.reset_conversation()
             else:
                 self._store.active_conversation.start_new([])
 
@@ -390,7 +395,7 @@ class AppSession:
         """Read history before committing a change of active conversation."""
         from tabulaflow.app.session_store import StoredConversation
 
-        with self._activation_lock:
+        async with self._activation_lock:
             active = self._store.active_conversation
             if conversation_id is None or active.id == conversation_id:
                 return active.list_turns()

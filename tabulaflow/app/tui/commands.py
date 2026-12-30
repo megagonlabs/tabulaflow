@@ -219,7 +219,7 @@ async def _cmd_exit(args: list[str], session: AppSession) -> CommandResult:
 
 
 async def _cmd_clear(args: list[str], session: AppSession) -> CommandResult:
-    session.reset_conversation()
+    await session.reset_conversation()
     return CommandResult(action="clear")
 
 

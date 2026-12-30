@@ -6,11 +6,13 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
 import re
 import shutil
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, Field, ValidationError
 
 
 class ClaudeCodeError(Exception):
@@ -77,23 +79,44 @@ async def _auth(*args: str) -> AsyncIterator[asyncio.subprocess.Process]:
         raise ClaudeCodeError("Could not run Claude Code. Check your installation.") from None
 
 
+class _AuthStatus(BaseModel):
+    logged_in: bool = Field(alias="loggedIn", strict=True)
+    method: str = Field(alias="authMethod")
+    email: str | None = None
+    plan: str | None = Field(default=None, alias="subscriptionType")
+
+
 async def account() -> ClaudeAccount | None:
     """Return the shared Claude account, not an API key or Console login."""
     async with _auth("status", "--json") as process, asyncio.timeout(20):
         output, _ = await process.communicate()
     try:
-        info = json.loads(output)
-    except (ValueError, UnicodeError):
+        info = _AuthStatus.model_validate_json(output)
+    except ValidationError:
         info = None
-    if not isinstance(info, dict) or process.returncode not in (0, 1):
+    if info is None or process.returncode not in (0, 1):
         raise ClaudeCodeError("Could not check Claude Code sign-in. Run claude auth status in a terminal.")
-    if info.get("loggedIn") is False:
+    if not info.logged_in:
         return None
-    if process.returncode or info.get("loggedIn") is not True or info.get("authMethod") != "claude.ai":
+    if process.returncode or info.method != "claude.ai":
         raise ClaudeCodeError(
             "Claude Code is not using a Claude subscription. Run claude auth login or select an API key."
         )
-    return ClaudeAccount(info.get("email"), info.get("subscriptionType"))
+    return ClaudeAccount(info.email, info.plan)
+
+
+def _authorization_url(line: str) -> str | None:
+    for match in re.finditer(r"https://[^\s\x1b\x07]+", line):
+        url = match.group()
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        if parsed.netloc in {"claude.ai", "platform.claude.com", "console.anthropic.com"} and parsed.path.rstrip(
+            "/"
+        ).endswith("/authorize"):
+            return url
+    return None
 
 
 class ClaudeLogin:
@@ -113,9 +136,8 @@ class ClaudeLogin:
             self._stdin = process.stdin
             try:
                 async for line in process.stdout:
-                    match = re.search(r"https://[^\s\x1b\x07]+", line.decode(errors="replace"))
-                    if match:
-                        show_url(match.group())
+                    if url := _authorization_url(line.decode(errors="replace")):
+                        show_url(url)
                 result = await process.wait()
             finally:
                 self._stdin = None

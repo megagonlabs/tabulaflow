@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from tabulaflow._paths import DEFAULT_HOME_DIR
-from tabulaflow.agents.llm import ReasoningLevel, uses_openai_responses
+from tabulaflow.agents.llm import ReasoningLevel, default_fanout_concurrency, uses_claude_agent, uses_openai_responses
 
 APP_CONFIG_PATH = str(DEFAULT_HOME_DIR / "app_config.json")
 LLMRequestsPerMinute: TypeAlias = Literal[300, 600, 1500, 3000, 6000]
@@ -131,11 +131,11 @@ class LLMConfig(BaseModel):
 
     @property
     def uses_claude_workers(self) -> bool:
-        return self.subagent_model.startswith("claude-agent:")
+        return uses_claude_agent(self.subagent_model)
 
     @property
     def request_limit(self) -> int | None:
-        if self.uses_claude_workers and self.main.model.startswith("claude-agent:"):
+        if self.uses_claude_workers and uses_claude_agent(self.main.model):
             return None
         return self.requests_per_minute
 
@@ -143,7 +143,16 @@ class LLMConfig(BaseModel):
     def fanout_concurrency(self) -> int:
         if self.subagent.concurrency is not None:
             return self.subagent.concurrency
-        return 2 if self.uses_claude_workers else fanout_concurrency_for_rpm(self.requests_per_minute)
+        return default_fanout_concurrency(
+            self.subagent_model, fallback=fanout_concurrency_for_rpm(self.requests_per_minute)
+        )
+
+    def resolved(self, preferences: Mapping[str, ConnectionPreference]) -> LLMConfig:
+        """Resolve the automatic subagent before routing both models through their connections."""
+        config = self.model_copy(deep=True)
+        config.main.model = runtime_model(self.main.model, preferences)
+        config.subagent.model = runtime_model(self.subagent_model, preferences)
+        return config
 
 
 def fanout_concurrency_for_rpm(requests_per_minute: int) -> int:
@@ -248,13 +257,7 @@ class AppConfig(BaseModel):
     @property
     def runtime_config(self) -> LLMConfig | None:
         """Return the configured models, with an automatic subagent resolved, routed through their connections."""
-        if self.llm_config is None:
-            return None
-        config = self.llm_config.model_copy(deep=True)
-        config.subagent.model = self.llm_config.subagent_model
-        for role in (config.main, config.subagent):
-            role.model = runtime_model(role.model, self.connection_preferences)
-        return config
+        return self.llm_config.resolved(self.connection_preferences) if self.llm_config else None
 
 
 def load_app_config(path: str = APP_CONFIG_PATH) -> AppConfig:

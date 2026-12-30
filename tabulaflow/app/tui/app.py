@@ -859,8 +859,6 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             self._llm_activation_in_progress = False
 
     async def _activate_llm_selection(self, selection: AppConfig) -> None:
-        import asyncio
-
         self._app_config = selection
         config = selection.runtime_config
         if self._session is None:
@@ -872,7 +870,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             await self._report_session_initialization_failure(error)
             return
         if config is None:
-            session.activate_llm_config(None)
+            await session.activate_llm_config(None)
             if selection.llm is None and selection.llm_enabled:
                 await self._remove_initialization_spinner()
                 self.run_worker(self._connect_first_model(selection), exclusive=True, group="first-model")
@@ -881,7 +879,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         await self._show_initialization_spinner("Initializing agent...")
         try:
-            keys = await asyncio.to_thread(session.activate_llm_config, config)
+            keys = await session.activate_llm_config(config)
         except Exception as error:
             logger.exception("LLM configuration initialization failed")
             await self._finish_llm_activation(selection, result=error)
@@ -1389,11 +1387,6 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         session = self._session
         if session is None:
             raise RuntimeError("Config closed before the session was initialized.")
-        previous = self._app_config.runtime_config
-        if previous is not None and previous.main.model.startswith("claude-agent:"):
-            chat = session.active_chat_session
-            if chat is not None:
-                await chat.release_agent()
         activate_connections(selection.connection_preferences, selection.endpoint_connections)
         if selection.llm_config is not None:
             session.apply_llm_request_rate(selection.requests_per_minute)

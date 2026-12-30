@@ -141,7 +141,7 @@ async def test_claude_agent_runtime() -> None:
         assert tool.max_concurrency == 2
         chat.set_fanout_concurrency(20)
         assert tool.max_concurrency == 20
-        chat.activate_llm_profile(
+        await chat.activate_llm_profile(
             model="test", reasoning="medium", subagent_model="test", subagent_reasoning="medium", use_apply_patch=False
         )
         assert tool.max_concurrency == 20

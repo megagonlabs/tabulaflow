@@ -52,6 +52,7 @@ from tabulaflow.app.model_catalog import (
 )
 from tabulaflow.app.providers import (
     CHATGPT_ACCOUNT_LABEL,
+    CLAUDE_SUBSCRIPTION_MODELS,
     ProviderConnectionSpec,
     ConnectionRoute,
     ProviderSpec,
@@ -414,7 +415,7 @@ class ModelPickerScreen(Screen[str | None]):
 
     def _provider_models(self) -> tuple[str, ...]:
         if isinstance(self._connection_preferences.get(self._provider), ClaudeCodePreference):
-            return ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5", "anthropic:claude-fable-5-2")
+            return CLAUDE_SUBSCRIPTION_MODELS
         if self._lists_provider_models():
             return self._discovered_models or ()
         connection = self._provider_connection()
@@ -574,7 +575,7 @@ class ConfigScreen(Screen[AppConfig | None]):
 
     @property
     def _runtime(self) -> LLMConfig | None:
-        return AppConfig(llm=self._llm, connection_preferences=self._connection_preferences).runtime_config
+        return self._llm.resolved(self._connection_preferences) if self._llm else None
 
     @property
     def _fields(self) -> tuple[str, ...]:

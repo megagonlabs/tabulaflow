@@ -61,7 +61,7 @@ class _InactiveSession:
     def apply_llm_request_rate(self, requests_per_minute: int) -> None:
         self.requests_per_minute = requests_per_minute
 
-    def activate_llm_config(self, config: LLMConfig | None) -> tuple[None, None]:
+    async def activate_llm_config(self, config: LLMConfig | None) -> tuple[None, None]:
         return None, None
 
 
@@ -566,7 +566,7 @@ async def test_switch_saved_conversations_offline(tmp_path: Path, monkeypatch: p
     chat.finish_turn(
         chat.start_turn("Original"), [], status="completed", answer="Answer", output_id="missing", usage=None
     )
-    original.reset_conversation()
+    await original.reset_conversation()
     app = _app(None, session_paths=paths)
     app._session = original
     _stub_app_startup(app, monkeypatch)
@@ -668,7 +668,7 @@ async def test_resume_uses_saved_directory_for_sql_and_shell(tmp_path: Path, mon
         assert not result.error
         assert (saved / "out.csv").read_text() == "n\n42\n"
         assert not (launch / "out.csv").exists()
-        active.activate_llm_config(config)
+        await active.activate_llm_config(config)
         assert active.active_chat_session is not None
         bash = active.active_chat_session._tools.bash
         if bash is not None:
@@ -789,7 +789,7 @@ async def test_startup_llm_activation_reports_session_then_agent_progress(
         labels.append(label)
 
     class FakeSession:
-        def activate_llm_config(self, _llm_config: LLMConfig) -> tuple[None, None]:
+        async def activate_llm_config(self, _llm_config: LLMConfig) -> tuple[None, None]:
             return None, None
 
     async def fake_ensure_session() -> object:
@@ -1071,7 +1071,7 @@ async def test_unconfigured_startup_applies_connected_model(
     activated: list[LLMConfig | None] = []
 
     class FakeSession(_InactiveSession):
-        def activate_llm_config(self, llm_config: LLMConfig | None) -> tuple[None, None]:
+        async def activate_llm_config(self, llm_config: LLMConfig | None) -> tuple[None, None]:
             activated.append(llm_config)
             return None, None
 
@@ -1200,7 +1200,7 @@ async def test_startup_reports_masked_api_key_in_chat_log(
     app = _app(config)
 
     class FakeSession:
-        def activate_llm_config(self, selected: LLMConfig) -> tuple[str | None, str | None]:
+        async def activate_llm_config(self, selected: LLMConfig) -> tuple[str | None, str | None]:
             assert selected == config
             return "sk-main123456789E0QA", "sk-main123456789E0QA"
 
@@ -1233,7 +1233,7 @@ async def test_failed_startup_activation_reports_error_on_first_submission(
         registry = FakeRegistry()
         llm_available = False
 
-        def activate_llm_config(self, _selected: LLMConfig) -> tuple[str | None, str | None]:
+        async def activate_llm_config(self, _selected: LLMConfig) -> tuple[str | None, str | None]:
             raise RuntimeError("missing credential")
 
     async def fake_ensure_session() -> object:
