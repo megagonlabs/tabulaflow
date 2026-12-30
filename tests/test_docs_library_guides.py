@@ -388,10 +388,10 @@ async def test_chat_sessions_keep_history_and_stream_followup(
                 0: DeltaToolCall(name="run_query", json_args=json.dumps({"connector_alias": "stock", "query": query}))
             }
         elif followup:
-            yield "ANSWER:\nOrder 8 HDMI cables"
+            yield "FINAL_ANSWER:\nOrder 8 HDMI cables"
             yield " and 7 USB-C docks."
         else:
-            yield "ANSWER:\nHDMI cable and USB-C dock are below their reorder points."
+            yield "FINAL_ANSWER:\nHDMI cable and USB-C dock are below their reorder points."
 
     def make_test_agent(model: Any, **kwargs: Any) -> Any:
         return make_agent(FunctionModel(stream_function=respond), **kwargs)

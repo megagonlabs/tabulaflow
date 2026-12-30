@@ -90,7 +90,7 @@ async def test_quick_start(
             assert isinstance(part.content, str)
             assert "(error:" not in part.content
         if len(returns) == len(steps):
-            yield "ANSWER:\nCustomer 101 has $2,000 revenue and one open high-priority ticket."
+            yield "FINAL_ANSWER:\nCustomer 101 has $2,000 revenue and one open high-priority ticket."
         else:
             name, arguments = steps[len(returns)]
             yield {0: DeltaToolCall(name=name, json_args=json.dumps(arguments))}

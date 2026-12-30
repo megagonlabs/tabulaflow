@@ -36,7 +36,7 @@ def _result_id(artifact: object, source_id: str | None = None) -> str:
 
 
 def test_strip_answer_prefix_removes_the_prefix() -> None:
-    assert _strip_answer_prefix("ANSWER:\nThere are 3 rows.") == "There are 3 rows."
+    assert _strip_answer_prefix("FINAL_ANSWER:\nThere are 3 rows.") == "There are 3 rows."
 
 
 def test_strip_answer_prefix_leaves_unmarked_text_alone() -> None:
@@ -48,7 +48,7 @@ def test_strip_answer_prefix_leaves_unmarked_text_alone() -> None:
 def test_text_stream_router_waits_for_the_answer_prefix() -> None:
     router = _TextStreamRouter()
 
-    assert router.feed("ANS") == ""
+    assert router.feed("FINAL_ANS") == ""
     assert router.feed("WER:") == ""
     assert router.feed("\nThere") == "There"
     assert router.is_answer
@@ -62,13 +62,14 @@ def test_text_stream_router_routes_plain_prose_as_narration() -> None:
     assert not router.is_answer
 
 
-def test_text_stream_router_resets_between_runs() -> None:
+def test_text_stream_router_only_streams_the_final_answer_as_answer() -> None:
     router = _TextStreamRouter()
 
-    assert router.feed("Looking at the schema.") == "Looking at the schema."
+    intermediate = "ANSWER:\nChecking the preliminary count."
+    assert router.feed(intermediate) == intermediate
     assert not router.is_answer
     router.reset()
-    assert router.feed("ANSWER:\nDone.") == "Done."
+    assert router.feed("FINAL_ANSWER:\nDone.") == "Done."
     assert router.is_answer
 
 
@@ -102,7 +103,7 @@ async def test_build_chat_result_resolves_the_declared_bundle() -> None:
     )
     bundle = ArtifactBundle(artifacts=(ArtifactRef(id="S1", label="row count"),))
 
-    result = await _build_chat_result("ANSWER:\nThere is 1 row.", bundle, output_store)
+    result = await _build_chat_result("FINAL_ANSWER:\nThere is 1 row.", bundle, output_store)
 
     assert result.text == "There is 1 row."
     assert [artifact.id for artifact in result.output.artifacts] == ["S1"]
@@ -110,7 +111,7 @@ async def test_build_chat_result_resolves_the_declared_bundle() -> None:
     assert output_store.get_output(result.output.id) == result.output
     assert result.output.sources[0].kind == "fixed"
 
-    without = await _build_chat_result("ANSWER:\nNothing to show.", None, output_store)
+    without = await _build_chat_result("FINAL_ANSWER:\nNothing to show.", None, output_store)
     assert without.output.artifacts == []
     assert without.output.id is None
     assert output_store.list_outputs() == [result.output]
@@ -166,7 +167,7 @@ async def test_build_chat_result_resolves_a_panel(tmp_path: Path) -> None:
         artifacts=(ArtifactRef(id="S1", label="top customers"), ArtifactRef(id="S2", label="order count")),
     )
 
-    result = await _build_chat_result("ANSWER:\nAcme leads.", bundle, output_store)
+    result = await _build_chat_result("FINAL_ANSWER:\nAcme leads.", bundle, output_store)
 
     assert result.output.default_selection == {"ranking": "net", "period": "q2"}
     resolved_output = await OutputResolver(output_store).resolve(result.output, {"ranking": "count", "period": "q3"})
@@ -211,7 +212,7 @@ async def test_build_chat_result_resolves_source_backed_chart_in_panel(tmp_path:
     await RenderChartTool(output_store=output_store)(source_id="S1", vegalite_spec=json.dumps(spec))
     bundle = ArtifactBundle(artifacts=(ArtifactRef(id="CHART1", label="top customers"),))
 
-    result = await _build_chat_result("ANSWER:\nChart shown.", bundle, output_store)
+    result = await _build_chat_result("FINAL_ANSWER:\nChart shown.", bundle, output_store)
 
     assert result.output.artifacts[0].kind == "chart"
     resolved_output = await OutputResolver(output_store).resolve(result.output, {"period": "q3"})
@@ -246,7 +247,7 @@ async def test_build_chat_result_placeholders_a_partially_covered_card(tmp_path:
     )
     bundle = ArtifactBundle(artifacts=(ArtifactRef(id="S1", label="net revenue"),))
 
-    result = await _build_chat_result("ANSWER:\n17 in the last quarter.", bundle, output_store)
+    result = await _build_chat_result("FINAL_ANSWER:\n17 in the last quarter.", bundle, output_store)
 
     assert result.output.default_selection == {"period": "q2"}
     with pytest.raises(Exception, match="not a valid choice"):

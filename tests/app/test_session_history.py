@@ -27,7 +27,7 @@ def _chat(store: SessionStore, *, compaction: CompactionConfig | None = None) ->
         conversation_store=store.active_conversation,
         compaction=compaction,
     )
-    chat._pydantic_ai_agent = cast(Any, Agent(TestModel(custom_output_text="ANSWER:\nok")))
+    chat._pydantic_ai_agent = cast(Any, Agent(TestModel(custom_output_text="FINAL_ANSWER:\nok")))
     return chat
 
 
@@ -200,7 +200,7 @@ async def test_resume_after_stream_cancellation(tmp_path: Path) -> None:
     streaming = asyncio.Event()
 
     async def stream(messages: Any, info: Any) -> AsyncIterator[str]:
-        yield "ANSWER:\npartial"
+        yield "FINAL_ANSWER:\npartial"
         streaming.set()
         await asyncio.Event().wait()
 
