@@ -139,7 +139,7 @@ async def test_chat_session_file_tools_are_unrestricted(tmp_path: Path, monkeypa
         registry=DataConnectorRegistry(),
         model="test",
         reasoning="medium",
-        project_dir=project,
+        working_dir=project,
         session_dir=tmp_path,
     )
 
@@ -161,7 +161,7 @@ async def test_chat_session_file_tools_are_unrestricted(tmp_path: Path, monkeypa
     assert target.read_text() == "edited outside\n"
 
 
-def test_chat_session_file_editing_tools_follow_project_dir(tmp_path: Path) -> None:
+def test_chat_session_file_editing_tools_follow_working_dir(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
 
@@ -170,7 +170,7 @@ def test_chat_session_file_editing_tools_follow_project_dir(tmp_path: Path) -> N
         registry=DataConnectorRegistry(),
         model="test",
         reasoning="medium",
-        project_dir=project,
+        working_dir=project,
     )
 
     assert without_project._tools.view is None
@@ -197,21 +197,21 @@ def test_chat_session_tool_list_includes_file_tools_for_every_model(
         registry=DataConnectorRegistry(),
         model="test",
         reasoning="medium",
-        project_dir=project,
+        working_dir=project,
         use_apply_patch=True,
     )
     openai_non_responses_gpt = ChatSession(
         registry=DataConnectorRegistry(),
         model="openai-chat:gpt-5",
         reasoning="medium",
-        project_dir=project,
+        working_dir=project,
         use_apply_patch=True,
     )
     gpt = ChatSession(
         registry=DataConnectorRegistry(),
         model="openai:gpt-5",
         reasoning="medium",
-        project_dir=project,
+        working_dir=project,
         use_apply_patch=True,
     )
 
@@ -243,7 +243,7 @@ def test_chat_session_file_tool_list_is_stable_across_model_switch(
         registry=DataConnectorRegistry(),
         model="test",
         reasoning="medium",
-        project_dir=project,
+        working_dir=project,
         use_apply_patch=True,
     )
 
@@ -285,7 +285,7 @@ def test_apply_patch_capability_controls_tool_schema(tmp_path: Path) -> None:
         model="test",
         reasoning="medium",
         subagent_model="test",
-        project_dir=project,
+        working_dir=project,
     )
 
     initial_tools = cast(Any, agent._pydantic_ai_agent)._function_toolset.tools
@@ -331,24 +331,24 @@ def test_startup_note_states_model() -> None:
 
 
 def test_session_facts_are_history_not_system_instructions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    project_dir = tmp_path / "project"
+    working_dir = tmp_path / "project"
     scratch_dir = tmp_path / "scratch"
-    project_dir.mkdir()
+    working_dir.mkdir()
     scratch_dir.mkdir()
-    monkeypatch.chdir(project_dir)
+    monkeypatch.chdir(working_dir)
     agent = ChatSession(
         registry=DataConnectorRegistry(),
         model="test",
         reasoning="medium",
-        project_dir=project_dir,
+        working_dir=working_dir,
         session_dir=tmp_path,
     )
 
-    assert "Project directory:" not in agent._system_prompt
+    assert "Working directory:" not in agent._system_prompt
     assert "Scratch directory:" not in agent._system_prompt
     assert "Today's date:" not in agent._system_prompt
     startup_note = cast(str, cast(Any, agent._context_messages[0]).parts[0].content)
-    assert f"Project directory: {project_dir}" in startup_note
+    assert f"Working directory: {working_dir}" in startup_note
     assert f"Scratch directory: {scratch_dir}" in startup_note
     assert f"Platform: {sys.platform}" in startup_note
     assert f"Today's date: {date.today().isoformat()}" in startup_note
@@ -362,7 +362,7 @@ def test_activate_llm_profile_notes_model_change(tmp_path: Path, monkeypatch: py
         registry=DataConnectorRegistry(),
         model="test",
         reasoning="medium",
-        project_dir=project,
+        working_dir=project,
     )
 
     agent.activate_llm_profile(

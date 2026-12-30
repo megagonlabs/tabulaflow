@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 from pydantic_ai.messages import BinaryContent
@@ -92,7 +93,7 @@ def _app_for_selection(
     selection: AppConfig,
     *,
     session_paths: SessionPaths | None = None,
-    project_dir: Path | None = None,
+    working_dir: Path | None = None,
     llm_service_tier: str = "default",
     enable_schema_cache: bool = False,
 ) -> TabulaflowApp:
@@ -101,7 +102,7 @@ def _app_for_selection(
     return TabulaflowApp(
         app_config=selection,
         session_paths=session_paths or session_paths_for_id("test-session"),
-        project_dir=project_dir or Path.cwd(),
+        working_dir=working_dir or Path.cwd(),
         llm_service_tier=cast(ServiceTier, llm_service_tier),
         enable_schema_cache=enable_schema_cache,
     )
@@ -111,9 +112,9 @@ def _app(
     config: LLMConfig | None,
     *,
     session_paths: SessionPaths | None = None,
-    project_dir: Path | None = None,
+    working_dir: Path | None = None,
 ) -> TabulaflowApp:
-    return _app_for_selection(_selection(config), session_paths=session_paths, project_dir=project_dir)
+    return _app_for_selection(_selection(config), session_paths=session_paths, working_dir=working_dir)
 
 
 def _stub_app_startup(app: TabulaflowApp, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,8 +318,8 @@ async def test_huggingface_subset_selection_connects_inline(monkeypatch: pytest.
     app = _app(None)
     _stub_app_startup(app, monkeypatch)
     monkeypatch.setattr(app, "_start_llm_activation", lambda _selection: None)
-    session = object()
-    app._session = session  # type: ignore[assignment]
+    session = Mock(spec=AppSession, directory_notice=None)
+    app._session = session
     selected: list[str] = []
 
     async def complete_selection(
@@ -341,7 +342,7 @@ async def test_huggingface_subset_selection_connects_inline(monkeypatch: pytest.
         chat_log = app.query_one(ChatLog)
         await app._show_command_result(
             CommandResult(action=request),
-            session,  # type: ignore[arg-type]
+            session,
             chat_log,
         )
 
@@ -383,8 +384,8 @@ async def test_huggingface_subset_connection_uses_submission_worker(monkeypatch:
     app = _app(None)
     _stub_app_startup(app, monkeypatch)
     monkeypatch.setattr(app, "_start_llm_activation", lambda _selection: None)
-    session = object()
-    app._session = session  # type: ignore[assignment]
+    session = Mock(spec=AppSession, directory_notice=None)
+    app._session = session
     started = asyncio.Event()
     cancelled = asyncio.Event()
     opened_explorer: list[bool] = []
@@ -414,7 +415,7 @@ async def test_huggingface_subset_connection_uses_submission_worker(monkeypatch:
         await pilot.pause()
         await app._show_command_result(
             CommandResult(action=request),
-            session,  # type: ignore[arg-type]
+            session,
             app.query_one(ChatLog),
         )
         await pilot.press("enter")
@@ -565,20 +566,59 @@ async def test_table_result_focus_does_not_scroll_chat_to_banner(monkeypatch: py
         assert focus_scroll_visible == [False]
 
 
+async def test_resume_uses_saved_directory_for_sql_and_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tabulaflow.data.sql import SQLConnector
+
+    launch = tmp_path / "launch"
+    saved = tmp_path / "saved"
+    launch.mkdir()
+    saved.mkdir()
+    monkeypatch.chdir(launch)
+    (saved / "input.csv").write_text("n\n42\n")
+    (launch / "input.csv").write_text("n\n99\n")
+    paths = SessionPaths(tmp_path / "session")
+    session = await AppSession.create(llm_config=None, session_paths=paths, working_dir=saved)
+    await session.close()
+    config = _llm_config()
+    app = _app(config, session_paths=paths)
+
+    async def run(*, mouse: bool) -> None:
+        assert Path.cwd() == saved.resolve()
+        active = await app._ensure_session()
+        db = active.registry.get_connected("workspace")
+        assert isinstance(db, SQLConnector)
+        result = await db.run_query_async("COPY (SELECT * FROM read_csv_auto('input.csv')) TO 'out.csv' (HEADER)")
+        assert not result.error
+        assert (saved / "out.csv").read_text() == "n\n42\n"
+        assert not (launch / "out.csv").exists()
+        active.activate_llm_config(config)
+        assert active.active_chat_session is not None
+        bash = active.active_chat_session._tools.bash
+        if bash is not None:
+            assert "42" in await bash.execute("cat out.csv")
+        raise RuntimeError("simulated exit")
+
+    monkeypatch.setattr(app, "run_async", run)
+    monkeypatch.setattr(tui, "_restore_terminal_modes", lambda: None)
+    with pytest.raises(RuntimeError, match="simulated exit"):
+        await tui.run_app_session(app, resume=True)
+    assert Path.cwd() == launch.resolve()
+
+
 async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    project_dir = tmp_path / "project"
-    project_dir.mkdir()
+    working_dir = tmp_path / "project"
+    working_dir.mkdir()
     home_dir = tmp_path / "home"
     home_dir.mkdir()
     monkeypatch.setenv("HOME", str(home_dir))
-    monkeypatch.chdir(project_dir)
+    monkeypatch.chdir(working_dir)
 
     config = _llm_config(model="test:model", subagent_model="test:subagent")
     session_paths = session_paths_for_id("test-session")
     app = _app_for_selection(
         _selection(config),
         session_paths=session_paths,
-        project_dir=project_dir,
+        working_dir=working_dir,
         enable_schema_cache=True,
     )
 
@@ -598,7 +638,7 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
     assert captured["session_kwargs"] == {
         "llm_config": config,
         "session_paths": session_paths,
-        "project_dir": project_dir,
+        "working_dir": working_dir,
         "llm_service_tier": "default",
         "enable_schema_cache": True,
     }
@@ -630,7 +670,7 @@ def test_bottom_status_uses_selected_startup_profile(
         if llm_enabled
         else None
     )
-    app = _app_for_selection(_selection(config, unset=unset), project_dir=tmp_path)
+    app = _app_for_selection(_selection(config, unset=unset), working_dir=tmp_path)
     if session_ready:
         app._session = _session(llm_config=config, tmp_path=tmp_path)
     model_status = _StatusCapture()
@@ -647,7 +687,7 @@ def test_bottom_status_uses_selected_startup_profile(
 
 def test_bottom_status_hides_priority_llm_service_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = _llm_config(model="openai:gpt-5.6-sol")
-    app = _app_for_selection(_selection(config), project_dir=tmp_path, llm_service_tier="priority")
+    app = _app_for_selection(_selection(config), working_dir=tmp_path, llm_service_tier="priority")
     model_status = _StatusCapture()
     url_status = _StatusCapture()
 

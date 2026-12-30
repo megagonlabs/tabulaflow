@@ -105,7 +105,7 @@ async def test_app_session_owns_runtime_creation_and_cleanup(tmp_path: Path, mon
     monkeypatch.setattr(session_module, "_create_workspace_connector", create_workspace)
     monkeypatch.setattr(sample_data, "autoconnect_sample", connect_sample)
 
-    session = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
+    session = await AppSession.create(llm_config=None, session_paths=paths, working_dir=tmp_path)
 
     assert created_paths == [paths.workspace_db_path]
     assert session.registry.list_aliases() == ["workspace"]
@@ -149,7 +149,7 @@ from tabulaflow.agents.message_store import MessageStore
 
 async def main():
     paths = SessionPaths(Path(sys.argv[1]))
-    session = await AppSession.create(llm_config=None, session_paths=paths, project_dir=Path.cwd())
+    session = await AppSession.create(llm_config=None, session_paths=paths, working_dir=Path.cwd())
     db = session.registry.get_connected('workspace')
     file = paths.scratch_dir / 'numbers.csv'
     file.write_text('n\\n42\\n')
@@ -176,7 +176,7 @@ os._exit(0)
     )
     session = await AppSession.open(llm_config=None, session_paths=paths)
     try:
-        assert session.project_dir == Path.cwd().resolve()
+        assert session.working_dir == Path.cwd().resolve()
         assert session.active_chat_session is None
         assert session._store is not None
         for value in (2, 1):
@@ -206,7 +206,7 @@ os._exit(0)
 async def test_reopen_preserves_shell_files_and_logs(tmp_path: Path) -> None:
     paths = create_session_paths(home_dir=tmp_path)
     config = _llm_config()
-    session = await AppSession.create(llm_config=config, session_paths=paths, project_dir=Path.cwd())
+    session = await AppSession.create(llm_config=config, session_paths=paths, working_dir=Path.cwd())
     try:
         bash = _activate_selected(session)._tools.bash
         assert bash is not None
@@ -228,9 +228,34 @@ async def test_reopen_preserves_shell_files_and_logs(tmp_path: Path) -> None:
         await reopened.close()
 
 
+async def test_missing_directory_fallback_is_temporary(tmp_path: Path) -> None:
+    paths = create_session_paths(home_dir=tmp_path)
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    session = await AppSession.create(llm_config=None, session_paths=paths, working_dir=saved)
+    await session.close()
+    original = Path.cwd()
+    moved = saved.rename(tmp_path / "moved")
+    resumed = await AppSession.open(llm_config=None, session_paths=paths, launch_dir=tmp_path)
+    try:
+        assert resumed.working_dir == tmp_path.resolve()
+        assert resumed.directory_notice and str(saved) in resumed.directory_notice
+        assert Path.cwd() == original
+    finally:
+        await resumed.close()
+    moved.rename(saved)
+    reopened = await AppSession.open(llm_config=None, session_paths=paths)
+    try:
+        assert reopened.working_dir == saved.resolve()
+        assert reopened.directory_notice is None
+        assert Path.cwd() == original
+    finally:
+        await reopened.close()
+
+
 async def test_exclusive_session_and_failed_open(tmp_path: Path) -> None:
     paths = create_session_paths(home_dir=tmp_path)
-    session = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
+    session = await AppSession.create(llm_config=None, session_paths=paths, working_dir=tmp_path)
     try:
         paths.runtime_dir.mkdir(exist_ok=True)
         marker = paths.runtime_dir / "live"
@@ -259,7 +284,7 @@ async def test_workspace_never_replaces_existing_work(tmp_path: Path) -> None:
     assert not paths.workspace_db_path.exists()
     paths.workspace_db_path.write_text("invalid database")
     with pytest.raises(FileExistsError):
-        await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
+        await AppSession.create(llm_config=None, session_paths=paths, working_dir=tmp_path)
     with pytest.raises(Exception, match="not a valid DuckDB|not a valid database"):
         await AppSession.open(llm_config=None, session_paths=paths)
     assert marker.read_text() == "original"

@@ -126,9 +126,9 @@ class ChatSession:
         conversation_store: Optional caller-owned store for this conversation.
         output_store: Existing store for results and artifacts. If omitted, a new store
             spills temporary results under the session runtime directory when configured.
-        project_dir: Host project directory; enables filesystem tools.
+        working_dir: Host working directory; enables filesystem tools.
         session_dir: Root for working files, source materializations and logs. With
-            ``project_dir``, enables shell tools and exposes ``scratch/`` as ``$SCRATCH``.
+            ``working_dir``, enables shell tools and exposes ``scratch/`` as ``$SCRATCH``.
         allow_new_connections: Allow the agent to register additional read-only sources.
         compaction: Automatic context-compaction policy, or ``None`` to disable it.
     """
@@ -149,7 +149,7 @@ class ChatSession:
         workspace: SQLConnector | None = None,
         output_store: OutputStore | None = None,
         conversation_store: ConversationStore | None = None,
-        project_dir: Path | None = None,
+        working_dir: Path | None = None,
         session_dir: Path | None = None,
         allow_new_connections: bool = False,
         compaction: CompactionConfig | None = CompactionConfig(),
@@ -164,7 +164,7 @@ class ChatSession:
         self._use_apply_patch = use_apply_patch
         self._extra_instructions = extra_instructions
         self._workspace = workspace
-        self._project_dir = project_dir
+        self._working_dir = working_dir
         self._compaction = compaction
 
         self._paths = SessionPaths(session_dir.absolute()) if session_dir is not None else None
@@ -344,26 +344,26 @@ class ChatSession:
             bash=self._build_bash_tool(),
             view=(
                 ViewTool(
-                    str(self._project_dir),
+                    str(self._working_dir),
                     allowed_roots=None,
                 )
-                if self._project_dir is not None
+                if self._working_dir is not None
                 else None
             ),
             edit_file=(
                 EditFileTool(
-                    str(self._project_dir),
+                    str(self._working_dir),
                     allowed_roots=None,
                 )
-                if self._project_dir is not None
+                if self._working_dir is not None
                 else None
             ),
             apply_patch=(
                 ApplyPatchTool(
-                    str(self._project_dir),
+                    str(self._working_dir),
                     allowed_roots=None,
                 )
-                if self._project_dir is not None
+                if self._working_dir is not None
                 else None
             ),
             add_canonical_name=AddCanonicalNameTool(
@@ -382,9 +382,9 @@ class ChatSession:
     def _build_bash_tool(self) -> ExecuteBashTool | None:
         """Build the shell tool, or ``None`` when the host dirs aren't available.
 
-        Runs commands in the user's project dir, exposes the session scratch dir as
+        Runs commands in the user's working directory, exposes the session scratch dir as
         ``$SCRATCH``, and guards against catastrophic commands via the denylist."""
-        if self._project_dir is None or self._paths is None:
+        if self._working_dir is None or self._paths is None:
             return None
         import os
 
@@ -394,13 +394,13 @@ class ChatSession:
             logger.warning("execute_bash is unavailable on this platform; the agent runs without a shell tool")
             return None
 
-        # The shell tool runs with cwd=project_dir, while in-process run_query/DuckDB
-        # resolve relative paths against the live process cwd. The "relative = project
+        # The shell tool runs with cwd=working_dir, while in-process run_query/DuckDB
+        # resolve relative paths against the live process cwd. The "relative = working
         # dir" design requires these to be equal — assert it loudly rather than silently
         # reading/writing the wrong files if something ever changed cwd.
-        if os.path.realpath(os.getcwd()) != os.path.realpath(self._project_dir):
+        if os.path.realpath(os.getcwd()) != os.path.realpath(self._working_dir):
             raise RuntimeError(
-                f"process cwd ({os.getcwd()!r}) != project_dir ({str(self._project_dir)!r}); "
+                f"process cwd ({os.getcwd()!r}) != working_dir ({str(self._working_dir)!r}); "
                 "relative-path resolution would diverge between the shell tool and run_query."
             )
 
@@ -408,7 +408,7 @@ class ChatSession:
         from tabulaflow.agents.tools.shell.tool import ExecuteBashTool
 
         return ExecuteBashTool(
-            working_dir=str(self._project_dir),
+            working_dir=str(self._working_dir),
             job_dir=self._paths.bash_logs_dir,
             env_overrides={"SCRATCH": str(self._paths.scratch_dir)},
             command_filter=dangerous_command_reason,
@@ -651,8 +651,8 @@ class ChatSession:
 
     def _initial_messages(self) -> list[ModelMessage]:
         details = [f"you are powered by {model_label(self.model)}."]
-        if self._project_dir is not None:
-            details.append(f"Project directory: {self._project_dir}")
+        if self._working_dir is not None:
+            details.append(f"Working directory: {self._working_dir}")
         if self._paths is not None:
             details.append(f"Scratch directory: {self._paths.scratch_dir}")
         details.append(f"Platform: {sys.platform}")
@@ -810,10 +810,10 @@ class ChatSession:
 
         question = question if isinstance(question, str) else list(question)
         if self._resumed:
-            project = f"Project directory: {self._project_dir}. " if self._project_dir is not None else ""
+            directory = f"Working directory: {self._working_dir}. " if self._working_dir is not None else ""
             self.note_event(
                 f"Conversation resumed on {date.today().isoformat()} with {model_label(self.model)}. "
-                f"{project}The workspace may have changed. Check current state before retrying interrupted work. "
+                f"{directory}The workspace may have changed. Check current state before retrying interrupted work. "
                 + (self._registry_description() or "No data sources are registered.")
             )
             self._resumed = False

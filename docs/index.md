@@ -655,7 +655,7 @@ all/Manhattan-only choice control and a minimum-zone-area slider.
 
 Connected sources are read-only. When necessary, the agent can transform
 tables in a local workspace and keep intermediate files in a temporary scratch
-directory, so your source data and project directory remain unchanged by
+directory, so your source data and working directory remain unchanged by
 default. You can ask the agent at any time to export results to local files in
 any format you need for sharing or further use.
 

@@ -35,7 +35,7 @@ async def test_reopen_sources_offline(tmp_path: Path, monkeypatch: pytest.Monkey
     sales.write_text("amount\n1\n")
     other = tmp_path / "other.csv"
     other.write_text("amount\n2\n")
-    app = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
+    app = await AppSession.create(llm_config=None, session_paths=paths, working_dir=tmp_path)
     try:
         await handle_command("/connect sales.csv --alias sales", app)
         await ConnectDataSourceTool(app.registry).execute("other.csv", "other")
@@ -205,12 +205,31 @@ def test_registration_requires_usable_paths_and_safe_endpoints() -> None:
         URLSource(url="neo4j://example.org?token=private_marker")
 
 
+def test_v3_directory_migration(tmp_path: Path) -> None:
+    path = tmp_path / "session.sqlite"
+    with sqlite3.connect(path) as db:
+        db.executescript("""PRAGMA user_version=3;
+        CREATE TABLE data_sources(id, alias, source);
+        CREATE TABLE conversations(id);
+        INSERT INTO conversations VALUES (7);
+        CREATE TABLE session(id, active_conversation_id, project_dir TEXT);
+        """)
+        db.execute("INSERT INTO session VALUES (1, 7, ?)", (str(tmp_path),))
+    db.close()
+    store = SessionStore.open(path)
+    try:
+        assert store.working_dir == tmp_path
+        assert store.active_conversation.id == 7
+    finally:
+        store.close()
+
+
 def test_store_rejects_unsupported_version(tmp_path: Path) -> None:
     path = tmp_path / "session.sqlite"
     SessionStore.create(path).close()
     db = sqlite3.connect(path)
     try:
-        assert db.execute("PRAGMA user_version").fetchone() == (3,)
+        assert db.execute("PRAGMA user_version").fetchone() == (4,)
         db.execute("PRAGMA user_version = 999")
     finally:
         db.close()
@@ -221,7 +240,7 @@ def test_store_rejects_unsupported_version(tmp_path: Path) -> None:
 @pytest.mark.parametrize("alias", ["", " sales", "sales "])
 async def test_invalid_saved_alias_preserves_runtime(tmp_path: Path, alias: str) -> None:
     paths = SessionPaths(tmp_path / "session")
-    app = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
+    app = await AppSession.create(llm_config=None, session_paths=paths, working_dir=tmp_path)
     await app.close()
     paths.runtime_dir.mkdir()
     marker = paths.runtime_dir / "marker"
