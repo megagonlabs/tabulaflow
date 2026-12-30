@@ -139,50 +139,35 @@ def _patch_incomplete_messages(
     *,
     interrupted: bool,
 ) -> list[ModelMessage]:
-    """Make ``messages`` valid as ``message_history`` for the next agent run.
-
-    A run that ends before completing — the user interrupts it, or it raises
-    (an LLM API failure, a tool error) — leaves the trailing ``ModelResponse``
-    with unanswered ``ToolCallPart``s, because pydantic-ai's ``CallToolsNode``
-    only appends the aggregated tool-return ``ModelRequest`` once all tools
-    finish. Every provider rejects a tool call with no matching result, so each
-    pending call must be answered: with its real ``ToolReturnPart`` if the result
-    event reached us before the break, otherwise a synthetic placeholder. A
-    trailing system turn records why the run stopped. ``interrupted`` selects
-    the wording (user cancel vs. error).
-    """
-    from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
-
-    cause = "was interrupted by the user" if interrupted else "failed with an error"
+    """Repair only the unfinished exchange, leaving prior transcript boundaries intact."""
+    from pydantic_ai.messages import SYNTHESIZED_TOOL_RETURN_METADATA_KEY, ModelRequest, UserPromptPart, repair_messages
 
     out = list(messages)
-    last = out[-1] if out else None
-    if isinstance(last, ModelResponse):
-        last = _make_incomplete_response_portable(last)
-        out[-1] = last
-    pending = [p for p in last.parts if isinstance(p, ToolCallPart)] if isinstance(last, ModelResponse) else []
+    partial = out[-1] if out and isinstance(out[-1], ModelRequest) and out[-1].state == "interrupted" else None
+    start = len(out) - (2 if partial else 1)
+    warning = ""
+    if start >= 0 and isinstance(response := out[start], ModelResponse):
+        out[start] = _make_incomplete_response_portable(response)
+        repaired = repair_messages(out[start:])
+        if repaired and isinstance(request := repaired[-1], ModelRequest):
+            parts = list(request.parts)
+            for i, part in enumerate(parts):
+                if not isinstance(part, ToolReturnPart) or not (part.metadata or {}).get(
+                    SYNTHESIZED_TOOL_RETURN_METADATA_KEY
+                ):
+                    continue
+                captured = completed_results.get(part.tool_call_id)
+                if captured is not None and captured.tool_name == part.tool_name:
+                    parts[i] = captured
+                else:
+                    warning = " Tool side effects may already have occurred. Check the current state before retrying."
+            repaired[-1] = replace(request, parts=parts)
+        out[start:] = repaired
 
-    if pending:
-        out.append(
-            ModelRequest(
-                parts=[
-                    completed_results.get(p.tool_call_id)
-                    or ToolReturnPart(
-                        tool_name=p.tool_name,
-                        tool_call_id=p.tool_call_id,
-                        content=(
-                            f"[system: the run {cause} before this result was captured. "
-                            "The tool may have completed first — any side effects "
-                            "(e.g. writes) may or may not have taken effect.]"
-                        ),
-                    )
-                    for p in pending
-                ]
-            )
-        )
+    cause = "was interrupted by the user" if interrupted else "failed with an error"
     out.append(
         ModelRequest(
-            parts=[UserPromptPart(content=f"[system: the previous run {cause}.]")],
+            parts=[UserPromptPart(content=f"[system: the previous run {cause}.{warning}]")],
             metadata={HOST_EVENT_METADATA_KEY: True},
         )
     )

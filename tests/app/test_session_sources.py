@@ -210,7 +210,7 @@ def test_store_rejects_unsupported_version(tmp_path: Path) -> None:
     SessionStore.create(path).close()
     db = sqlite3.connect(path)
     try:
-        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
         db.execute("PRAGMA user_version = 999")
     finally:
         db.close()
