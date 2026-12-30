@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from rich.text import Text
 from textual import events
@@ -16,9 +16,11 @@ from textual.screen import Screen
 from textual.widgets import Input, Static
 
 from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
+from tabulaflow.app.claude_code import ClaudeCodeError, ClaudeLogin
 from tabulaflow.app.config import (
     APIKeyPreference,
     ChatGPTPreference,
+    ClaudeCodePreference,
     ConnectionPreference,
     EndpointConnection,
     normalize_endpoint_url,
@@ -226,7 +228,7 @@ class ChatGPTSelection:
     account: ChatGPTAccount
 
 
-ConnectionSelection = APIKeySelection | ChatGPTSelection
+ConnectionSelection = APIKeySelection | ChatGPTSelection | ClaudeCodePreference
 
 
 @dataclass(frozen=True)
@@ -238,7 +240,7 @@ class _ConnectionOption:
 
 
 class APIKeyScreen(Screen[ConnectionSelection | None]):
-    """Select an API key or ChatGPT account for one provider."""
+    """Select an API key or subscription for one provider."""
 
     can_focus = True
 
@@ -248,7 +250,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     APIKeyScreen #api-key-header { height: auto; margin-bottom: 1; }
     APIKeyScreen #api-key-title, APIKeyScreen #api-key-help { height: auto; }
     APIKeyScreen #api-key-options { height: auto; }
-    APIKeyScreen #chatgpt-login-label { height: 1; }
+    APIKeyScreen #subscription-login-label { height: 1; }
     APIKeyScreen #api-key-paste { height: auto; }
     APIKeyScreen #api-key-paste-label { width: auto; height: 1; }
     APIKeyScreen #api-key-paste > #api-key-help { margin-left: 4; }
@@ -316,14 +318,16 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
 
     @property
     def _login_index(self) -> int | None:
-        return len(self._options) if self._provider.id == "openai" else None
+        return len(self._options) if self._provider.id in ("openai", "anthropic") else None
 
     @property
     def _paste_index(self) -> int:
-        return len(self._options) + (self._provider.id == "openai")
+        return len(self._options) + (self._login_index is not None)
 
     def _active_option_index(self) -> int | None:
         preference = self._preferred_connection
+        if isinstance(preference, ClaudeCodePreference):
+            return self._login_index
         if isinstance(preference, ChatGPTPreference):
             return next(
                 (
@@ -355,7 +359,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
                 if connection_help:
                     yield Static(Text(connection_help, style="dim"), id="api-key-help")
             yield Static(id="api-key-options")
-            yield Static(id="chatgpt-login-label")
+            yield Static(id="subscription-login-label")
             with Vertical(id="api-key-paste"):
                 yield Static(id="api-key-paste-label")
                 if not connection_help and self._provider.credential_help:
@@ -376,6 +380,9 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
 
     def action_select(self) -> None:
         if self._cursor == self._login_index:
+            if self._provider.id == "anthropic":
+                self.app.push_screen(ClaudeLoginScreen(), self._claude_login_completed)
+                return
             self.app.push_screen(
                 ChatGPTLoginScreen(store=self._chatgpt_store, oauth=self._oauth), self._chatgpt_login_completed
             )
@@ -389,6 +396,10 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
             return
         assert option.source != "chatgpt"
         self.dismiss(APIKeySelection(option.variable, option.source, self._connection))
+
+    def _claude_login_completed(self, preference: ClaudeCodePreference | None) -> None:
+        if preference is not None:
+            self.dismiss(preference)
 
     def _chatgpt_login_completed(self, account: ChatGPTAccount | None) -> None:
         if account is not None:
@@ -434,12 +445,15 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         options_widget.update(options)
         options_widget.display = bool(self._options)
 
-        login_widget = self.query_one("#chatgpt-login-label", Static)
-        login_widget.display = self._provider.id == "openai"
+        login_widget = self.query_one("#subscription-login-label", Static)
+        login_widget.display = self._login_index is not None
         login_selected = self._cursor == self._login_index
         login_label = Text()
         login_label.append("❯   " if login_selected else "    ", style=ACCENT_BOLD if login_selected else "")
-        if any(option.account is not None for option in self._options):
+        if self._provider.id == "anthropic":
+            login_label.append("Claude subscription", style="bold" if login_selected else "")
+            login_label.append(" · via Claude Code", style="dim")
+        elif any(option.account is not None for option in self._options):
             login_label.append("Sign in with another ChatGPT account", style="bold" if login_selected else "")
         else:
             login_label.append("Sign in with ChatGPT", style="bold" if login_selected else "")
@@ -448,7 +462,7 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         login_widget.styles.margin = (1 if self._options else 0, 0, 0, 0)
 
         self.query_one("#api-key-paste").styles.margin = (
-            1 if self._options or self._provider.id == "openai" else 0,
+            1 if self._login_index is not None or self._options else 0,
             0,
             0,
             0,
@@ -544,24 +558,31 @@ class ProviderConnectionScreen(Screen[ConnectionSelection | None]):
         self.query_one("#connection-picker-options", Static).update(options)
 
 
-class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
-    """Sign in to ChatGPT in the browser and save the account."""
+_Result = TypeVar("_Result")
 
+
+class _LoginScreen(Screen[_Result | None]):
+    """Browser authorization with an optional manual response."""
+
+    login_title: str
+    manual_label: str
+    placeholder: str
+    secret = False
     can_focus = True
 
     DEFAULT_CSS = """
-    ChatGPTLoginScreen { background: $background; }
-    ChatGPTLoginScreen #oauth-body { height: auto; padding: 1 0; }
-    ChatGPTLoginScreen #oauth-title { height: auto; margin: 0 3 1 3; }
-    ChatGPTLoginScreen #oauth-status, #oauth-url, #oauth-copy-hint { height: auto; color: $text-muted; }
-    ChatGPTLoginScreen #oauth-status { margin: 0 3; }
-    ChatGPTLoginScreen #oauth-url { margin: 1 0 0 0; padding: 0; }
-    ChatGPTLoginScreen #oauth-copy-hint { margin: 1 3 0 3; }
-    ChatGPTLoginScreen #oauth-manual { height: auto; margin: 1 3 0 3; }
-    ChatGPTLoginScreen #oauth-manual-label { width: 1fr; height: auto; color: $text-muted; }
-    ChatGPTLoginScreen #oauth-manual-input { height: 3; width: 1fr; max-width: 80; margin: 0; border: round #6a737d; padding: 0 1; background: transparent; }
-    ChatGPTLoginScreen #oauth-manual-input:focus { border: round $foreground; background: transparent; }
-    ChatGPTLoginScreen #oauth-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
+    _LoginScreen { background: $background; }
+    _LoginScreen #oauth-body { height: auto; padding: 1 0; }
+    _LoginScreen #oauth-title { height: auto; margin: 0 3 1 3; }
+    _LoginScreen #oauth-status, #oauth-url, #oauth-copy-hint { height: auto; color: $text-muted; }
+    _LoginScreen #oauth-status { margin: 0 3; }
+    _LoginScreen #oauth-url { margin: 1 0 0 0; padding: 0; }
+    _LoginScreen #oauth-copy-hint { margin: 1 3 0 3; }
+    _LoginScreen #oauth-manual { height: auto; margin: 1 3 0 3; }
+    _LoginScreen #oauth-manual-label { width: 1fr; height: auto; color: $text-muted; }
+    _LoginScreen #oauth-manual-input { height: 3; width: 1fr; max-width: 80; margin: 0; border: round #6a737d; padding: 0 1; background: transparent; }
+    _LoginScreen #oauth-manual-input:focus { border: round $foreground; background: transparent; }
+    _LoginScreen #oauth-hint { dock: bottom; padding: 0 1; color: #f5f5f5; background: #2a2a2a; }
     """
 
     BINDINGS = [
@@ -569,27 +590,24 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
         Binding("enter", "submit", "Submit", show=False, priority=True),
     ]
 
-    def __init__(self, *, store: ChatGPTAccountStore, oauth: ChatGPTOAuth) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._store = store
-        self._oauth = oauth
-        self._session: ChatGPTLoginSession | None = None
         self._authorization_url = ""
         self._error = ""
         self._waiting = True
 
     def compose(self) -> ComposeResult:
         with Vertical(id="oauth-body"):
-            yield Static(Text("Sign in with ChatGPT", style="bold"), id="oauth-title")
+            yield Static(Text(self.login_title, style="bold"), id="oauth-title")
             yield Static(id="oauth-status")
             yield Static(id="oauth-url")
             yield Static(id="oauth-copy-hint")
             with Vertical(id="oauth-manual"):
                 yield Static(
-                    "After signing in, if the page fails to load, copy the full URL from the address bar and paste it here.",
+                    self.manual_label,
                     id="oauth-manual-label",
                 )
-                yield Input(placeholder="Full redirect URL", id="oauth-manual-input")
+                yield Input(placeholder=self.placeholder, password=self.secret, id="oauth-manual-input")
         yield Static(id="oauth-hint")
 
     def on_mount(self) -> None:
@@ -600,8 +618,90 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
         self._waiting = True
         self._error = ""
         self.query_one("#oauth-manual-input", Input).value = ""
+        self._authorization_url = ""
         self._refresh()
         self.run_worker(self._login(), exclusive=True)
+
+    async def _login(self) -> None:
+        raise NotImplementedError
+
+    def action_cancel(self) -> None:
+        self.workers.cancel_node(self)
+        self.dismiss(None)
+
+    def _fail(self, error: str) -> None:
+        self._waiting = False
+        self._error = error
+        self._refresh()
+
+    def _set_authorization_url(self, url: str) -> None:
+        self._authorization_url = url
+        self._refresh()
+
+    def _refresh(self) -> None:
+        status = self._error or (
+            "Complete sign-in in your browser. Waiting for authorization…"
+            if self._authorization_url
+            else "Checking sign-in…"
+        )
+        self.query_one("#oauth-status", Static).update(Text(status, style="dim"))
+        self.query_one("#oauth-url", Static).update(
+            Text(f"   {self._authorization_url}" if self._authorization_url else "", style="dim")
+        )
+        copy_hint = self.query_one("#oauth-copy-hint", Static)
+        copy_hint.update("To copy the URL with your terminal, hold Fn while selecting it.")
+        copy_hint.display = bool(self._authorization_url)
+        manual = self.query_one("#oauth-manual")
+        manual.display = bool(self._authorization_url)
+        self.query_one("#oauth-manual-input", Input).disabled = not self._waiting
+        action = "Submit" if self._waiting else "Retry"
+        self.query_one("#oauth-hint", Static).update(
+            Text.assemble(("Esc", KEY_HINT), (" Cancel    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
+        )
+
+
+class ClaudeLoginScreen(_LoginScreen[ClaudeCodePreference]):
+    login_title = "Sign in with Claude"
+    manual_label = "If Claude shows an authorization code, paste it here."
+    placeholder = "Authorization code"
+    secret = True
+
+    async def _login(self) -> None:
+        self._login_process = ClaudeLogin()
+        try:
+            await self._login_process.connect(self._set_authorization_url)
+        except ClaudeCodeError as error:
+            self._fail(str(error))
+        else:
+            self.dismiss(ClaudeCodePreference())
+
+    def action_submit(self) -> None:
+        if not self._waiting:
+            self._start()
+        elif self._authorization_url:
+            field = self.query_one("#oauth-manual-input", Input)
+            try:
+                self._login_process.submit(field.value.strip())
+            except ClaudeCodeError as error:
+                self._error = str(error)
+            else:
+                field.value = ""
+                self._error = ""
+            self._refresh()
+
+
+class ChatGPTLoginScreen(_LoginScreen[ChatGPTAccount]):
+    login_title = "Sign in with ChatGPT"
+    manual_label = (
+        "After signing in, if the page fails to load, copy the full URL from the address bar and paste it here."
+    )
+    placeholder = "Full redirect URL"
+
+    def __init__(self, *, store: ChatGPTAccountStore, oauth: ChatGPTOAuth) -> None:
+        super().__init__()
+        self._store = store
+        self._oauth = oauth
+        self._session: ChatGPTLoginSession | None = None
 
     async def _login(self) -> None:
         session: ChatGPTLoginSession | None = None
@@ -619,15 +719,6 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
             if session is not None:
                 await session.close()
             self._session = None
-
-    def _fail(self, error: str) -> None:
-        self._waiting = False
-        self._error = error
-        self._refresh()
-
-    def _set_authorization_url(self, url: str) -> None:
-        self._authorization_url = url
-        self._refresh()
 
     def action_submit(self) -> None:
         if not self._waiting:
@@ -652,23 +743,6 @@ class ChatGPTLoginScreen(Screen[ChatGPTAccount | None]):
         if self._session is not None:
             self.run_worker(self._session.close(), exclusive=True)
         self.dismiss(None)
-
-    def _refresh(self) -> None:
-        status = self._error or "Complete sign-in in your browser. Waiting for authorization…"
-        self.query_one("#oauth-status", Static).update(Text(status, style="dim"))
-        self.query_one("#oauth-url", Static).update(
-            Text(f"   {self._authorization_url}" if self._authorization_url else "", style="dim")
-        )
-        copy_hint = self.query_one("#oauth-copy-hint", Static)
-        copy_hint.update("To copy the URL with your terminal, hold Fn while selecting it.")
-        copy_hint.display = bool(self._authorization_url)
-        manual = self.query_one("#oauth-manual")
-        manual.display = bool(self._authorization_url)
-        self.query_one("#oauth-manual-input", Input).disabled = not self._waiting
-        action = "Submit" if self._waiting else "Retry"
-        self.query_one("#oauth-hint", Static).update(
-            Text.assemble(("Esc", KEY_HINT), (" Cancel    ", "dim"), ("Enter", KEY_HINT), (f" {action}", "dim"))
-        )
 
 
 @dataclass(frozen=True)
@@ -963,7 +1037,9 @@ async def connect_provider(
     )
     if selected is None:
         return None
-    if isinstance(selected, ChatGPTSelection):
+    if isinstance(selected, ClaudeCodePreference):
+        preferences["anthropic"] = selected
+    elif isinstance(selected, ChatGPTSelection):
         preferences["openai"] = ChatGPTPreference(source="chatgpt", credential_id=selected.account.id)
     else:
         if selected.connection is not None:

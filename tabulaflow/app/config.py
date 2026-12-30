@@ -152,7 +152,16 @@ class ChatGPTPreference(BaseModel):
     credential_id: str = Field(min_length=1)
 
 
-ConnectionPreference = Annotated[APIKeyPreference | ChatGPTPreference, Field(discriminator="source")]
+class ClaudeCodePreference(BaseModel):
+    """Use Claude Code's current login, not a stored API credential."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["claude-code"] = "claude-code"
+
+
+ConnectionPreference = Annotated[
+    APIKeyPreference | ChatGPTPreference | ClaudeCodePreference, Field(discriminator="source")
+]
 
 
 def runtime_model(model: str, preferences: Mapping[str, ConnectionPreference]) -> str:
@@ -165,6 +174,8 @@ def runtime_model(model: str, preferences: Mapping[str, ConnectionPreference]) -
     provider, _, name = model.partition(":")
     if provider == "openai" and isinstance(preferences.get("openai"), ChatGPTPreference):
         return f"openai-codex:{name}"
+    if provider == "anthropic" and isinstance(preferences.get(provider), ClaudeCodePreference):
+        return f"claude-agent:{name}"
     return model
 
 

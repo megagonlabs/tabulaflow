@@ -1594,7 +1594,7 @@ async def test_config_selection_persists_and_starts_one_activation(monkeypatch: 
         config = _llm_config(label="Selected")
 
         selection = AppConfig(llm=config)
-        app._apply_llm_selection(selection)
+        await app._apply_llm_selection(selection)
         await pilot.pause()
 
         assert session.selected_llm_config == config
@@ -1620,7 +1620,7 @@ async def test_closing_config_restores_input_focus(monkeypatch: pytest.MonkeyPat
         await pilot.pause()
         assert explorer_button.has_focus
 
-        app._apply_llm_selection(None)
+        await app._apply_llm_selection(None)
         await pilot.pause()
 
         assert app.query_one("#input-bar", HistoryInput).has_focus

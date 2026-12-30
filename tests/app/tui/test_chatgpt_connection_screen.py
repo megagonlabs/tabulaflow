@@ -125,7 +125,7 @@ async def test_saved_chatgpt_accounts_deduplicate_email(tmp_path: Path, monkeypa
     async with TestApp().run_test() as pilot:
         await pilot.pause()
         options = str(screen.query_one("#api-key-options", Static).render())
-        login_label = str(screen.query_one("#chatgpt-login-label", Static).render())
+        login_label = str(screen.query_one("#subscription-login-label", Static).render())
 
     assert options == "❯ ● ChatGPT account · user@example.com"
     assert login_label == "    Sign in with another ChatGPT account"
@@ -417,7 +417,9 @@ async def test_login_screen_rejects_invalid_redirect_without_closing(
     async with TestApp().run_test() as pilot:
         await asyncio.wait_for(url_ready.wait(), timeout=2)
         await _wait_for_layout(screen)
-        screen.query_one("#oauth-manual-input", Input).value = "http://localhost:1455/auth/callback?code=bad&state=wrong"
+        screen.query_one(
+            "#oauth-manual-input", Input
+        ).value = "http://localhost:1455/auth/callback?code=bad&state=wrong"
         await pilot.press("enter")
         await asyncio.wait_for(error_rendered.wait(), timeout=2)
 

@@ -20,11 +20,13 @@ from textual.widgets import Static
 
 from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.app.chatgpt_oauth import ChatGPTOAuth
+from tabulaflow.app import claude_code
 from tabulaflow.app.config import (
     APP_CONFIG_PATH,
     LLM_REQUEST_RATE_OPTIONS,
     SUBAGENT_AUTO,
     ChatGPTPreference,
+    ClaudeCodePreference,
     ConnectionPreference,
     EndpointConnection,
     LLMConfig,
@@ -411,6 +413,8 @@ class ModelPickerScreen(Screen[str | None]):
         return resolve_provider_connection(provider_spec(self._provider), self._endpoint_connections)
 
     def _provider_models(self) -> tuple[str, ...]:
+        if isinstance(self._connection_preferences.get(self._provider), ClaudeCodePreference):
+            return ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5", "anthropic:claude-fable-5-2")
         if self._lists_provider_models():
             return self._discovered_models or ()
         connection = self._provider_connection()
@@ -436,6 +440,8 @@ class ModelPickerScreen(Screen[str | None]):
         return "  (recommended)" if model in recommended else ""
 
     def _uses_model_catalog(self) -> bool:
+        if isinstance(self._connection_preferences.get(self._provider), ClaudeCodePreference):
+            return False
         if self._lists_provider_models():
             return False
         connection = self._provider_connection()
@@ -670,7 +676,7 @@ class ConfigScreen(Screen[AppConfig | None]):
         self._refresh()
 
     def _load_usage(self) -> None:
-        """Fetch the usage of the main model's ChatGPT account, if it uses one."""
+        """Fetch details of the selected subscription."""
         self._usage = None
         self.workers.cancel_group(self, "usage")
         if self._llm is None:
@@ -678,6 +684,21 @@ class ConfigScreen(Screen[AppConfig | None]):
         preference = self._connection_preferences.get(_provider_of(self._llm.main.model))
         if isinstance(preference, ChatGPTPreference):
             self.run_worker(self._show_usage(preference.credential_id), group="usage")
+        elif isinstance(preference, ClaudeCodePreference):
+            self.run_worker(self._show_claude_account(), group="usage")
+
+    async def _show_claude_account(self) -> None:
+        try:
+            account = await claude_code.account()
+        except claude_code.ClaudeCodeError:
+            self._provider = ("Claude subscription", "check Claude Code sign-in", _ERROR_DETAIL_STYLE)
+        else:
+            self._provider = (
+                "Claude subscription",
+                account.label if account else "not signed in",
+                _VALUE_DETAIL_STYLE if account else _ERROR_DETAIL_STYLE,
+            )
+        self._refresh()
 
     async def _show_usage(self, account_id: str) -> None:
         self._usage = await self._chatgpt_usage(account_id)
@@ -702,6 +723,8 @@ class ConfigScreen(Screen[AppConfig | None]):
         label = connection_label(
             provider, resolve_provider_connection(provider, self._endpoint_connections), preference
         )
+        if isinstance(preference, ClaudeCodePreference):
+            return label, "via Claude Code", _VALUE_DETAIL_STYLE
         if isinstance(preference, ChatGPTPreference):
             try:
                 account = ChatGPTAccountStore(self._credential_store.path).get(preference.credential_id)

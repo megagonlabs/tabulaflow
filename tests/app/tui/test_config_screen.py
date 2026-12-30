@@ -776,7 +776,8 @@ async def test_model_picker_lists_documented_kimi_subscription_models(base_url: 
 
 @pytest.mark.parametrize("saved_connection", [False, True])
 async def test_moonshot_api_connection_uses_metered_model_catalog(
-    monkeypatch: pytest.MonkeyPatch, saved_connection: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_connection: bool,
 ) -> None:
     monkeypatch.delenv("MOONSHOTAI_BASE_URL", raising=False)
 
@@ -1041,7 +1042,10 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         rendered = picker.query_one("#provider-options", Static).render()
         assert isinstance(rendered, Content)
         options = str(rendered)
-        assert options.splitlines()[:2] == ["❯ ● OpenAI  ChatGPT sign-in or API key", "    Anthropic"]
+        assert options.splitlines()[:2] == [
+            "❯ ● OpenAI  ChatGPT sign-in or API key",
+            "    Anthropic  Claude subscription or API key",
+        ]
         assert " · " not in options
         assert all(rendered.get_style_at_offset(index) == Style.parse(ACCENT_BOLD) for index in (0, 2, 4))
 
@@ -1049,7 +1053,10 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         rendered = picker.query_one("#provider-options", Static).render()
         assert isinstance(rendered, Content)
         options = str(rendered)
-        assert options.splitlines()[:2] == ["  ● OpenAI  ChatGPT sign-in or API key", "❯   Anthropic"]
+        assert options.splitlines()[:2] == [
+            "  ● OpenAI  ChatGPT sign-in or API key",
+            "❯   Anthropic  Claude subscription or API key",
+        ]
         assert rendered.get_style_at_offset(options.index("Anthropic")) == Style.parse("bold")
 
         assert _text(picker, "#provider-picker-filter") == "Type to filter"
@@ -1166,7 +1173,9 @@ async def test_kimi_connection_and_key_are_separate_steps(
 
 @pytest.mark.parametrize("saved", [False, True])
 async def test_kimi_key_replacement_preselects_configured_connection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    saved: bool,
 ) -> None:
     global_url = "https://api.kimi.ai/coding/v1"
     china_url = "https://api.kimi.com/coding/v1"
@@ -1213,10 +1222,19 @@ async def test_kimi_key_replacement_preselects_configured_connection(
     [
         ("openai", None, "an API key", "https://platform.openai.com/api-keys"),
         ("moonshotai", "Kimi subscription (Global)", "a Kimi Code membership key", "https://www.kimi.ai/code/console"),
-        ("moonshotai", "Kimi subscription (Mainland China)", "a Kimi Code membership key",
-         "https://www.kimi.com/code/console"),
+        (
+            "moonshotai",
+            "Kimi subscription (Mainland China)",
+            "a Kimi Code membership key",
+            "https://www.kimi.com/code/console",
+        ),
         ("moonshotai", "Moonshot API (Global)", "a Moonshot API key", "https://platform.kimi.ai/console/api-keys"),
-        ("moonshotai", "Moonshot API (Mainland China)", "a Moonshot API key", "https://platform.kimi.com/console/api-keys"),
+        (
+            "moonshotai",
+            "Moonshot API (Mainland China)",
+            "a Moonshot API key",
+            "https://platform.kimi.com/console/api-keys",
+        ),
         ("anthropic", None, "", ""),
     ],
 )
@@ -1231,7 +1249,9 @@ async def test_api_key_screen_shows_setup_help_for_the_selected_connection(
     provider = provider_spec(provider_id)
     for name in provider.api_key_vars:
         monkeypatch.delenv(name, raising=False)
-    connection = next(item for item in provider.connections if item.label == connection_label) if connection_label else None
+    connection = (
+        next(item for item in provider.connections if item.label == connection_label) if connection_label else None
+    )
     auth = APIKeyScreen(
         provider,
         connection=connection,
@@ -1357,10 +1377,12 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
         assert all(rendered.get_style_at_offset(index) == Style.parse(ACCENT_BOLD) for index in (0, 2, 4))
         paste = auth.query_one("#api-key-paste")
         assert paste.styles.margin.top == 1
-        assert paste.region.y == options_widget.region.y + options_widget.region.height + 1
+        login = auth.query_one("#subscription-login-label", Static)
+        assert "Claude subscription" in str(login.render())
+        assert paste.region.y == login.region.bottom + 1
         key_input = auth.query_one("#api-key-input", Input)
         assert not key_input.has_focus
-        await pilot.press("down")
+        await pilot.press("down", "down")
         await pilot.pause()
         assert key_input.has_focus
         paste_label = auth.query_one("#api-key-paste-label", Static).render()
@@ -1368,7 +1390,7 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
         assert str(paste_label).startswith("❯   Paste API key")
         assert paste_label.get_style_at_offset(0) == Style.parse(ACCENT_BOLD)
         assert paste_label.get_style_at_offset(4) == Style.parse("bold")
-        await pilot.press("up")
+        await pilot.press("up", "up")
         await pilot.pause()
         assert not key_input.has_focus
         await pilot.press("enter")
@@ -1688,9 +1710,7 @@ async def test_vllm_connection_requests_key_after_authentication_failure(
         await asyncio.wait_for(selection_made.wait(), timeout=2)
 
     assert calls == ["", "secret-key"]
-    assert selected == [
-        VLLMConnectionSelection("http://127.0.0.1:8001/v1", "secret-key", "saved", ("vllm:private",))
-    ]
+    assert selected == [VLLMConnectionSelection("http://127.0.0.1:8001/v1", "secret-key", "saved", ("vllm:private",))]
     assert store.get("VLLM_API_KEY") == "secret-key"
 
 
@@ -1733,7 +1753,9 @@ async def test_vllm_connection_switches_back_to_original_environment(
         await asyncio.wait_for(selection_made.wait(), timeout=2)
 
     assert selected == [
-        VLLMConnectionSelection("http://environment:8000/v1", "environment-key", "environment", ("vllm:main", "vllm:fast"))
+        VLLMConnectionSelection(
+            "http://environment:8000/v1", "environment-key", "environment", ("vllm:main", "vllm:fast")
+        )
     ]
     assert store.get("VLLM_API_KEY") == "saved-key"
 

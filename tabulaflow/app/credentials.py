@@ -18,7 +18,13 @@ from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICod
 
 from tabulaflow._paths import DEFAULT_HOME_DIR
 from tabulaflow.agents.runtime import ProviderCredentials, set_openai_codex_credentials, set_provider_credentials
-from tabulaflow.app.config import APIKeyPreference, ChatGPTPreference, ConnectionPreference, EndpointConnection
+from tabulaflow.app.config import (
+    APIKeyPreference,
+    ChatGPTPreference,
+    ClaudeCodePreference,
+    ConnectionPreference,
+    EndpointConnection,
+)
 from tabulaflow.app.providers import PROVIDER_SPECS, ProviderSpec
 
 CREDENTIALS_PATH = DEFAULT_HOME_DIR / "credentials.json"
@@ -255,6 +261,8 @@ def selected_api_key(
     A selected saved key applies first; otherwise the environment applies, then,
     unless the environment was selected, any saved key.
     """
+    if isinstance(preference, ClaudeCodePreference):
+        return None
     if isinstance(preference, APIKeyPreference) and preference.source == "saved":
         key = saved.get(preference.variable)
         return SelectedAPIKey(preference.variable, key, "saved") if key else None

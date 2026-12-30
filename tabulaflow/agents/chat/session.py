@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import ExitStack, suppress
+from contextlib import AsyncExitStack, ExitStack, suppress
 from datetime import date
 from importlib.resources import files
 import logging
@@ -182,6 +182,8 @@ class ChatSession:
         self._transcript_messages: list[ModelMessage] = []
         self._system_prompt = _SYSTEM_PROMPT
         self._pydantic_ai_agent: Agent[object, str] | None = None
+        self._active_agent: Agent[object, str] | None = None
+        self._agent_resources = AsyncExitStack()
         self._running = False
         self._active_emit: Callable[[ChatEvent], None] | None = None
 
@@ -243,6 +245,12 @@ class ChatSession:
         """Whether the active profile uses ``apply_patch`` instead of ``edit_file``."""
         return self._use_apply_patch
 
+    @property
+    def _worker_limit(self) -> int:
+        if self.subagent_model.startswith("claude-agent:"):
+            return min(2, self._fanout_concurrency)
+        return self._fanout_concurrency
+
     def set_fanout_concurrency(self, value: int) -> None:
         """Apply a concurrency limit to subsequent fan-out tool calls."""
         if value <= 0:
@@ -254,7 +262,7 @@ class ChatSession:
             self._tools.add_canonical_name,
         ):
             if tool is not None:
-                tool.apply_execution_limits(max_concurrency=value)
+                tool.apply_execution_limits(max_concurrency=self._worker_limit)
 
     @property
     def last_usage(self) -> Usage | None:
@@ -305,7 +313,7 @@ class ChatSession:
                 message_store=self._message_store,
                 subagent_llm=self.subagent_model,
                 model_settings=self._subagent_model_settings(),
-                max_concurrency=self._fanout_concurrency,
+                max_concurrency=self._worker_limit,
                 store_metadata=True,
                 trajectory_log_dir=subagent_dir,
             )
@@ -313,7 +321,7 @@ class ChatSession:
                 self._workspace,
                 subagent_llm=self.subagent_model,
                 model_settings=self._subagent_model_settings(),
-                max_concurrency=self._fanout_concurrency,
+                max_concurrency=self._worker_limit,
                 trajectory_log_dir=subagent_dir,
             )
 
@@ -369,7 +377,7 @@ class ChatSession:
             add_canonical_name=AddCanonicalNameTool(
                 subagent_llm=self.subagent_model,
                 model_settings=self._subagent_model_settings(),
-                max_concurrency=self._fanout_concurrency,
+                max_concurrency=self._worker_limit,
                 trajectory_log_dir=subagent_dir,
             ),
             render_chart=RenderChartTool(output_store=self._output_store),
@@ -442,7 +450,9 @@ class ChatSession:
     def _api_key_from_model(model: object | None) -> str | None:
         from pydantic_ai.providers.openai_codex import OpenAICodexProvider
 
-        if isinstance(getattr(model, "provider", None), OpenAICodexProvider):
+        if getattr(model, "system", None) == "claude-agent" or isinstance(
+            getattr(model, "provider", None), OpenAICodexProvider
+        ):
             return None
         key = getattr(getattr(model, "client", None), "api_key", None)
         return key if isinstance(key, str) and key else None
@@ -571,6 +581,7 @@ class ChatSession:
         self._reasoning = reasoning
         self._subagent_model = subagent_model
         self._subagent_reasoning = subagent_reasoning
+        self.set_fanout_concurrency(self._fanout_concurrency)
         self._use_apply_patch = use_apply_patch
         self._pydantic_ai_agent = runtime_agent
         if model != previous_model or use_apply_patch != previous_use_apply_patch:
@@ -674,11 +685,19 @@ class ChatSession:
         self._transcript_messages = initial.copy()
         self._last_usage = None
 
+    async def release_agent(self) -> None:
+        """End the interactive agent's lease between conversations or profiles."""
+        self._active_agent = None
+        await self._agent_resources.aclose()
+
     async def aclose(self) -> None:
         """Release session-scoped resources, including active shell jobs."""
         try:
-            if self._tools.bash is not None:
-                await self._tools.bash.close()
+            try:
+                await self.release_agent()
+            finally:
+                if self._tools.bash is not None:
+                    await self._tools.bash.close()
         finally:
             self._resources.close()
 
@@ -807,6 +826,12 @@ class ChatSession:
         emit = queue.put_nowait
 
         assert self._pydantic_ai_agent is not None
+
+        if self._active_agent is not self._pydantic_ai_agent:
+            await self.release_agent()
+            if self.model.startswith("claude-agent:"):
+                await self._agent_resources.enter_async_context(self._pydantic_ai_agent)
+                self._active_agent = self._pydantic_ai_agent
 
         question = question if isinstance(question, str) else list(question)
         if self._resumed:

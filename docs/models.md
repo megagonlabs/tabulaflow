@@ -14,6 +14,12 @@ provider, then paste an API key, sign in, or enter a server URL.
     choose **Kimi (Moonshot AI)**, then a **Kimi subscription** connection, and
     paste your Kimi Code membership key.
 
+For a Claude plan that includes Claude Code, choose **Anthropic → Claude subscription**.
+TabulaFlow uses your existing Claude Code login or opens Claude Code's browser sign-in.
+If the browser shows an authorization code, paste it into the sign-in screen.
+Claude Code manages the shared login. Changing providers doesn't sign you out.
+Subagents on this connection also use your plan, with up to two workers per fan-out.
+
 Without a model, you can still connect data and browse it in the
 [Data Explorer](app/connecting-data.md): choose **No model**. Run `/config`
 later to connect one.
@@ -85,7 +91,7 @@ export ANTHROPIC_API_KEY="your-api-key"
     ```
 
 With [`tabulaflow-slim`](library/quick-start.md#install-only-what-you-need), install
-the provider's extra: `openai`, `anthropic`, `google`, `xai`, `groq`, `mistral`,
+the provider's extra: `openai`, `anthropic`, `claude-agent`, `google`, `xai`, `groq`, `mistral`,
 or `bedrock`. The `openai` extra also covers OpenAI-compatible providers such
 as DeepSeek and OpenRouter. Use `google` for Gemini on Google Cloud, and both
 `openai` and `bedrock` for Bedrock Mantle.
@@ -96,7 +102,7 @@ as DeepSeek and OpenRouter. Use `google` for Gemini on Google Cloud, and both
 | --- | --- | --- | --- |
 | [Alibaba Cloud Model Studio](https://pydantic.dev/docs/ai/models/openai/#alibaba-cloud-model-studio-dashscope) | API key | `ALIBABA_API_KEY` or `DASHSCOPE_API_KEY` | `alibaba:` |
 | [Amazon Bedrock](https://pydantic.dev/docs/ai/models/bedrock/) | Environment variables only | AWS credential chain and `AWS_DEFAULT_REGION`, or `AWS_BEARER_TOKEN_BEDROCK` | `bedrock:` |
-| [Anthropic](https://pydantic.dev/docs/ai/models/anthropic/) | API key | `ANTHROPIC_API_KEY` | `anthropic:` |
+| [Anthropic](https://pydantic.dev/docs/ai/models/anthropic/) | Claude subscription or API key | `ANTHROPIC_API_KEY`, or [Claude Code login](https://pydantic.dev/docs/ai/models/claude-agent/) | `anthropic:`, or `claude-agent:` for a subscription |
 | [Azure OpenAI](https://pydantic.dev/docs/ai/models/openai/#azure-ai-foundry) | Environment variables only | `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT`; `OPENAI_API_VERSION` for versioned endpoints | `azure:` |
 | [Cerebras](https://pydantic.dev/docs/ai/models/cerebras/) | API key | `CEREBRAS_API_KEY` | `cerebras:` |
 | [Crusoe](https://pydantic.dev/docs/ai/models/crusoe/) | API key | `CRUSOE_API_KEY` | `crusoe:` |
