@@ -49,7 +49,7 @@ async def test_startup_refreshes_after_lock_race(tmp_path: Path, monkeypatch: py
         seen.append(session.in_use)
         if len(seen) == 1:
             lock.acquire()
-            return paths, session.active
+            return paths, session.summary.active
         return None
 
     monkeypatch.setattr(tui, "discover_sessions", lambda: discover_sessions(home_dir=tmp_path))
@@ -79,11 +79,12 @@ async def test_global_picker(tmp_path: Path) -> None:
     assert paths.session_db_path.read_bytes() == before
     assert [s.paths for s in sessions] == [other, paths]
     assert empty.session_db_path.is_file()
-    assert [c.title for c in sessions[0].conversations] == ["Open workspace"]
-    assert sessions[1].sources == "sales"
-    assert [c.title for c in sessions[1].conversations] == ["Next", "First question"]
+    assert not sessions[0].summary.conversations
+    assert sessions[1].summary.sources == ("sales",)
+    assert [c.title for c in sessions[1].summary.conversations] == ["Next", "First question"]
     picker = ResumePicker(sessions)
     async with picker.run_test() as pilot:
+        assert "Open workspace" in str(picker.screen.query_one("#resume-options", Static).render())
         await pilot.press("down")
         assert "❯   Next" in str(picker.screen.query_one("#resume-options", Static).render())
         await pilot.press("f", "i", "r", "s", "t", "enter")

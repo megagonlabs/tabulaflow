@@ -13,6 +13,10 @@ class SessionPaths:
     root: Path
 
     @property
+    def session_lock_path(self) -> Path:
+        return self.root / "session.lock"
+
+    @property
     def session_db_path(self) -> Path:
         """Application state independent of the SQL workspace."""
         return self.root / "session.sqlite"

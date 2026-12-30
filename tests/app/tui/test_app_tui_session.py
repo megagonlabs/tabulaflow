@@ -130,14 +130,6 @@ def _stub_app_startup(app: TabulaflowApp, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(app._vllm_discovery, "warm", warm_vllm_discovery)  # noqa: SLF001
 
 
-def _session(*, llm_config: LLMConfig | None, tmp_path: Path) -> AppSession:
-    return AppSession(
-        llm_config=llm_config,
-        session_paths=session_paths_for_id("test-session", home_dir=tmp_path),
-        workspace=None,
-    )
-
-
 def test_crash_console_disables_color(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Console, "_detect_color_system", lambda _console: "standard")
 
@@ -570,7 +562,6 @@ async def test_switch_saved_conversations_offline(tmp_path: Path, monkeypatch: p
     monkeypatch.chdir(tmp_path)
     paths = SessionPaths(tmp_path / "first")
     original = await AppSession.create(session_paths=paths, working_dir=tmp_path, llm_config=None)
-    assert original._store is not None
     chat = original._store.active_conversation
     chat.finish_turn(
         chat.start_turn("Original"), [], status="completed", answer="Answer", output_id="missing", usage=None
@@ -611,6 +602,45 @@ async def test_switch_saved_conversations_offline(tmp_path: Path, monkeypatch: p
     finally:
         if app._session is not None:
             await app._session.close()
+
+
+async def test_switch_failure_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from filelock import FileLock
+    from tabulaflow.app.session_store import StoredConversation
+
+    monkeypatch.chdir(tmp_path)
+    first = SessionPaths(tmp_path / "first")
+    second = SessionPaths(tmp_path / "second")
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    target = await AppSession.create(session_paths=second, working_dir=saved, llm_config=None)
+    await target.close()
+    original = await AppSession.create(session_paths=first, working_dir=tmp_path, llm_config=None)
+    app = _app(None, session_paths=first)
+    app._session = original
+    _stub_app_startup(app, monkeypatch)
+    monkeypatch.setattr(app, "_start_llm_activation", lambda _: None)
+    try:
+        async with app.run_test():
+            log = app.query_one(ChatLog)
+            with monkeypatch.context() as patch:
+                patch.setattr(StoredConversation, "list_turns", Mock(side_effect=ValueError("bad history")))
+                with pytest.raises(ValueError, match="bad history"):
+                    await app._switch_session(original, second, 1, log)
+            with FileLock(second.session_lock_path, timeout=0):
+                assert app._session is original and Path.cwd() == tmp_path.resolve()
+
+            async def close_then_fail() -> None:
+                await AppSession.close(original)
+                raise OSError("cleanup failed")
+
+            monkeypatch.setattr(original, "close", close_then_fail)
+            await app._switch_session(original, second, 1, log)
+            with FileLock(first.session_lock_path, timeout=0):
+                assert app._session is not original and Path.cwd() == saved.resolve()
+    finally:
+        if app._session is not None:
+            await AppSession.close(app._session)
 
 
 async def test_resume_uses_saved_directory_for_sql_and_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -719,7 +749,7 @@ def test_bottom_status_uses_selected_startup_profile(
     )
     app = _app_for_selection(_selection(config, unset=unset), working_dir=tmp_path)
     if session_ready:
-        app._session = _session(llm_config=config, tmp_path=tmp_path)
+        app._session = Mock(spec=AppSession)
     model_status = _StatusCapture()
     url_status = _StatusCapture()
 

@@ -13,7 +13,8 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from tabulaflow._paths import SessionPaths
-from tabulaflow.app.discovery import ConversationSummary, SessionSummary
+from tabulaflow.app.discovery import DiscoveredSession
+from tabulaflow.app.session_store import ConversationSummary
 from tabulaflow.app.tui.theme import ACCENT_BOLD, KEY_HINT, filter_line
 
 Selection = tuple[SessionPaths, int]
@@ -47,11 +48,11 @@ class ResumeScreen(Screen[Selection | None]):
         )
     ]
 
-    def __init__(self, sessions: list[SessionSummary], current: SessionPaths | None = None) -> None:
+    def __init__(self, sessions: list[DiscoveredSession], current: SessionPaths | None = None) -> None:
         super().__init__()
         self.sessions = sessions
         self.current = current
-        self.rows: list[tuple[SessionSummary, ConversationSummary]] = []
+        self.rows: list[tuple[DiscoveredSession, ConversationSummary]] = []
         self._targets: dict[int, int] = {}
         self._query = ""
         self._cursor = 0
@@ -82,13 +83,13 @@ class ResumeScreen(Screen[Selection | None]):
             self._query = self._query[:-1]
             self._filter()
 
-    def _locked(self, session: SessionSummary) -> bool:
+    def _locked(self, session: DiscoveredSession) -> bool:
         return session.in_use and session.paths != self.current
 
     def _line(self, index: int, width: int) -> Text:
         session, conversation = self.rows[index]
         selected = index == self._cursor and not self._locked(session)
-        active = session.paths == self.current and conversation.id == session.active
+        active = session.paths == self.current and conversation.id == session.summary.active
         line = Text(no_wrap=True, overflow="ellipsis")
         line.append("❯ " if selected else "  ", style=ACCENT_BOLD if selected else "")
         line.append("● " if active else "  ", style=ACCENT_BOLD if active else "")
@@ -105,8 +106,11 @@ class ResumeScreen(Screen[Selection | None]):
         query = self._query.casefold().strip()
         self.rows.clear()
         for session in self.sessions:
-            group = f"{session.paths.root.name} {session.sources} {session.working_dir}".casefold()
-            for conversation in session.conversations:
+            summary = session.summary
+            group = " ".join((session.paths.root.name, *summary.sources, summary.working_dir)).casefold()
+            for conversation in summary.conversations or [
+                ConversationSummary(summary.active, "Open workspace", summary.updated)
+            ]:
                 if query not in group and query not in conversation.title.casefold():
                     continue
                 self.rows.append((session, conversation))
@@ -117,7 +121,7 @@ class ResumeScreen(Screen[Selection | None]):
             newest = None
             for i in available:
                 session, conversation = self.rows[i]
-                active = conversation.id == session.active
+                active = conversation.id == session.summary.active
                 if self.current is None:
                     if session is first and active:
                         self._cursor = i
@@ -135,17 +139,21 @@ class ResumeScreen(Screen[Selection | None]):
         self.query_one("#resume-hint", Static).update(hint)
         self._render_rows()
 
-    def _header(self, session: SessionSummary, width: int) -> Text:
-        path = Path(session.working_dir)
-        directory = session.working_dir or "Session"
+    def _header(self, session: DiscoveredSession, width: int) -> Text:
+        path = Path(session.summary.working_dir)
+        directory = session.summary.working_dir or "Session"
         if path.is_relative_to(Path.home()):
             directory = str(Path("~") / path.relative_to(Path.home()))
         suffix = f" · {session.paths.root.name}"
         if self._locked(session):
             suffix += " · In use"
-        if session.paths == self.current and not any(c.id == session.active for c in session.conversations):
+        if (
+            session.paths == self.current
+            and session.summary.conversations
+            and not any(c.id == session.summary.active for c in session.summary.conversations)
+        ):
             suffix += " · Current session"
-        sources = f" · {session.sources}" if session.sources else ""
+        sources = f" · {', '.join(session.summary.sources)}" if session.summary.sources else ""
         limit = max(1, width - len(suffix) - min(width // 3, cell_len(sources)))
         if cell_len(directory) > limit:
             tail = "/" + path.name
@@ -221,7 +229,7 @@ class ResumeScreen(Screen[Selection | None]):
 
 
 class ResumePicker(App[Selection]):
-    def __init__(self, sessions: list[SessionSummary]) -> None:
+    def __init__(self, sessions: list[DiscoveredSession]) -> None:
         super().__init__()
         self.sessions = sessions
 

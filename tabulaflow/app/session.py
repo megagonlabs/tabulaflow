@@ -162,7 +162,7 @@ class AppSession:
         elif not paths.root.is_dir():
             raise FileNotFoundError(paths.root)
         async with AsyncExitStack() as resources:
-            lock = FileLock(paths.root / "session.lock", timeout=0, thread_local=False)
+            lock = FileLock(paths.session_lock_path, timeout=0, thread_local=False)
             try:
                 resources.enter_context(lock)
             except Timeout as error:
@@ -207,6 +207,7 @@ class AppSession:
                         directory = (launch_dir or Path.cwd()).resolve(strict=True)
                         _check_directory(directory)
                         notice = f"{notice or 'No working directory was saved.'} Using {directory} for this session."
+                assert directory is not None
                 session = cls(
                     llm_config=llm_config,
                     session_paths=paths,
@@ -240,17 +241,16 @@ class AppSession:
         self,
         llm_config: LLMConfig | None,
         session_paths: SessionPaths,
-        workspace: SQLConnector | None,
-        llm_service_tier: ServiceTier = "default",
-        working_dir: Path | None = None,
-        data_source_definitions: Sequence[DataSourceDefinition] | None = None,
-        connector_configs: DataSourceConnectorConfigs | None = None,
-        session_store: SessionStore | None = None,
-        output_store: OutputStore | None = None,
+        workspace: SQLConnector,
+        working_dir: Path,
+        session_store: SessionStore,
+        output_store: OutputStore,
+        llm_service_tier: ServiceTier,
+        data_source_definitions: Sequence[DataSourceDefinition] | None,
+        connector_configs: DataSourceConnectorConfigs,
     ) -> None:
         from tabulaflow.data.registry import DataConnectorRegistry
         from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS
-        from tabulaflow.output.store import OutputStore
 
         self._session_paths = session_paths
         self._selected_llm_config = llm_config
@@ -267,11 +267,10 @@ class AppSession:
             registration_store=session_store,
             data_dir=session_paths.data_dir,
             definitions=definitions,
-            configs=connector_configs or _app_connector_configs(),
+            configs=connector_configs,
         )
-        if workspace is not None:
-            self.registry.register(workspace, alias=WORKSPACE_ALIAS)
-        self.output_store = output_store if output_store is not None else OutputStore()
+        self.registry.register(workspace, alias=WORKSPACE_ALIAS)
+        self.output_store = output_store
         self._lock: FileLock | None = None
         self._chat_session: ChatSession | None = None
         self._activation_lock = threading.Lock()
@@ -314,7 +313,7 @@ class AppSession:
 
         return ChatSession(
             registry=self.registry,
-            conversation_store=self._store.active_conversation if self._store is not None else None,
+            conversation_store=self._store.active_conversation,
             output_store=self.output_store,
             model=config.main.model,
             reasoning=config.main.effort,
@@ -372,7 +371,7 @@ class AppSession:
         with self._activation_lock:
             if self._chat_session is not None:
                 self._chat_session.reset_conversation()
-            elif self._store is not None:
+            else:
                 self._store.active_conversation.start_new([])
 
     def run_stream(self, question: "ChatInput") -> AsyncIterator[ChatEvent]:
@@ -387,21 +386,27 @@ class AppSession:
         """Return usage from the most recent agent turn, if available."""
         return self._chat_session.last_usage if self._chat_session is not None else None
 
-    async def resume_conversation(self, conversation_id: int) -> None:
-        """Switch chat history between turns without replacing the workspace or registry."""
-        if self._store is None:
-            raise RuntimeError("Session has no saved conversations")
+    async def resume_conversation(self, conversation_id: int | None) -> list[StoredTurn]:
+        """Read history before committing a change of active conversation."""
+        from tabulaflow.app.session_store import StoredConversation
+
         with self._activation_lock:
-            if self._store.active_conversation.id == conversation_id:
-                return
+            active = self._store.active_conversation
+            if conversation_id is None or active.id == conversation_id:
+                return active.list_turns()
+            turns = StoredConversation(self._store, conversation_id).list_turns()
             self._store.select_conversation(conversation_id)
             previous, self._chat_session = self._chat_session, None
         if previous is not None:
-            await previous.aclose()
+            try:
+                await previous.aclose()
+            except Exception:
+                logger.warning("Failed to release previous conversation", exc_info=True)
+        return turns
 
     def list_turns(self) -> list[StoredTurn]:
         """Read the active conversation without activating a model or resolving outputs."""
-        return self._store.active_conversation.list_turns() if self._store is not None else []
+        return self._store.active_conversation.list_turns()
 
     def turn_output(self, output: OutputSpec) -> TurnOutput:
         """Bind an output specification to this session's result store."""
@@ -426,8 +431,7 @@ class AppSession:
                 cleanup.callback(self._lock.release)
                 cleanup.callback(discard_runtime, self._session_paths)
             cleanup.callback(self.output_store.close)
-            if self._store is not None:
-                cleanup.callback(self._store.close)
+            cleanup.callback(self._store.close)
             cleanup.push_async_callback(self.registry.close_async)
             if self._chat_session is not None:
                 await self._chat_session.aclose()
