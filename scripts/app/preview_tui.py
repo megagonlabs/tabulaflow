@@ -11,7 +11,7 @@ from _preview_fixtures import mount_preview_widgets
 from tabulaflow.app.paths import create_session_paths
 from tabulaflow.app.config import AppConfig
 from tabulaflow.app.tui import TabulaflowApp
-from tabulaflow.app.tui.app import run_ephemeral_session
+from tabulaflow.app.tui.app import run_app_session
 
 
 class PreviewApp(TabulaflowApp):
@@ -28,7 +28,7 @@ async def run() -> None:
         session_paths=create_session_paths(),
         project_dir=Path.cwd(),
     )
-    await run_ephemeral_session(app)
+    await run_app_session(app)
 
 
 if __name__ == "__main__":

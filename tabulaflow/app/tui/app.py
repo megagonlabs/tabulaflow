@@ -51,7 +51,6 @@ from tabulaflow.app.pane.contract import (
     turn_payload,
 )
 from tabulaflow.app.pane.paths import ensure_pane_dir
-from tabulaflow.app.session import discard_runtime, discard_working_files
 from tabulaflow._paths import SessionPaths
 from tabulaflow.app.sample_data import SAMPLE_ALIAS
 from tabulaflow.app.session import WORKSPACE_ALIAS, AppSession
@@ -1059,8 +1058,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         async with self._session_lock:
             if self._session is not None:
                 return self._session
-            session = await AppSession.start(
-                workspace_mode="create",
+            session = await AppSession.create(
                 llm_config=self._app_config.runtime_config,
                 session_paths=self._session_paths,
                 project_dir=self._project_dir,
@@ -1478,11 +1476,11 @@ async def run_tui(
         browser_pane_port=browser_pane_port,
         browser_pane_public_url=browser_pane_public_url,
     )
-    await run_ephemeral_session(app)
+    await run_app_session(app)
 
 
-async def run_ephemeral_session(app: TabulaflowApp) -> None:
-    """Run a non-resumable CLI session with the existing working-file retention policy."""
+async def run_app_session(app: TabulaflowApp) -> None:
+    """Run the TUI and release its session on exit."""
     try:
         await app.run_async(mouse=True)
     finally:
@@ -1490,8 +1488,5 @@ async def run_ephemeral_session(app: TabulaflowApp) -> None:
             app._close_browser_pane()
             if app._session is not None:
                 await app._session.close()
-            else:
-                discard_runtime(app._session_paths)
-            discard_working_files(app._session_paths)
         finally:
             _restore_terminal_modes()
