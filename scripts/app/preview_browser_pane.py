@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import functools
 import json
 import signal
 import tempfile
@@ -883,8 +882,7 @@ def _long_text_json_result() -> ResultCardInput:
 
 def _serve_fixed_port(host: str, port: int, pane_dir: Path) -> pane_mod.BrowserPane:
     pane = pane_mod.BrowserPane(pane_dir, host=host, port=port, session_id=generate_session_id())
-    handler = functools.partial(_PreviewHandler, directory=str(pane_dir))
-    server = pane_server._PaneServer((host, port), handler, pane)  # noqa: SLF001
+    server = pane_server._PaneServer((host, port), _PreviewHandler, pane)  # noqa: SLF001
     pane._server = server  # noqa: SLF001
     pane._port = port  # noqa: SLF001
     threading.Thread(target=server.serve_forever, daemon=True).start()

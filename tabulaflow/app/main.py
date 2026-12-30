@@ -51,6 +51,7 @@ def _load_startup_config() -> AppConfig:
 
 def run_chat(
     *,
+    resume: str | None = None,
     llm_service_tier: AppLLMServiceTier = AppLLMServiceTier.DEFAULT,
     enable_schema_cache: bool = False,
     log_level: AppLogLevel = AppLogLevel.INFO,
@@ -72,6 +73,7 @@ def run_chat(
     logging.basicConfig(level=logging.WARNING)
     asyncio.run(
         run_tui(
+            resume=resume,
             app_config=app_config,
             llm_service_tier=llm_service_tier.value,
             enable_schema_cache=enable_schema_cache,

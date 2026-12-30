@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import AsyncIterator
 
 from datetime import date
 import os
@@ -9,14 +10,19 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 import pytest
-from filelock import Timeout
 
 from tabulaflow.app.paths import create_session_paths, session_paths_for_id
 from tabulaflow.app import sample_data, session as session_module
 from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.agents.message_store import MessageStore
 from tabulaflow.app.config import LLMConfig, LLMRoleConfig, SubagentConfig
-from tabulaflow.app.session import AppSession, _app_connector_configs, _create_workspace_connector
+from tabulaflow.app.session import (
+    AppSession,
+    ResumeError,
+    SessionInUseError,
+    _app_connector_configs,
+    _create_workspace_connector,
+)
 from tabulaflow.core import ExecResult
 from tabulaflow.data.config import SQLConnectorConfig
 from tabulaflow.data.sql import SQLConnector
@@ -69,12 +75,16 @@ def _llm_config(
     )
 
 
-def _session(*, llm_config: LLMConfig | None, tmp_path: Path) -> AppSession:
-    return AppSession(
-        llm_config=llm_config,
-        session_paths=session_paths_for_id("test-session", home_dir=tmp_path),
-        workspace=None,
+@pytest.fixture
+async def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AppSession]:
+    monkeypatch.chdir(tmp_path)
+    app = await AppSession.create(
+        llm_config=None, session_paths=create_session_paths(home_dir=tmp_path), working_dir=tmp_path
     )
+    try:
+        yield app
+    finally:
+        await app.close()
 
 
 def _activate_selected(session: AppSession) -> ChatSession:
@@ -260,13 +270,13 @@ async def test_exclusive_session_and_failed_open(tmp_path: Path) -> None:
         paths.runtime_dir.mkdir(exist_ok=True)
         marker = paths.runtime_dir / "live"
         marker.touch()
-        with pytest.raises(Timeout):
+        with pytest.raises(SessionInUseError, match="already open"):
             await AppSession.open(llm_config=None, session_paths=paths)
         assert marker.exists()
     finally:
         await session.close()
     backup = paths.outputs_dir.rename(paths.root / "backup")
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ResumeError, match="missing"):
         await AppSession.open(llm_config=None, session_paths=paths)
     assert not paths.outputs_dir.exists()
     backup.rename(paths.outputs_dir)
@@ -279,7 +289,7 @@ async def test_workspace_never_replaces_existing_work(tmp_path: Path) -> None:
     paths.scratch_dir.mkdir()
     marker = paths.scratch_dir / "script.py"
     marker.write_text("original")
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ResumeError, match="missing"):
         await AppSession.open(llm_config=None, session_paths=paths)
     assert not paths.workspace_db_path.exists()
     paths.workspace_db_path.write_text("invalid database")
@@ -313,8 +323,7 @@ def test_app_can_explicitly_enable_schema_cache(monkeypatch: pytest.MonkeyPatch)
     assert configs.neo4j.schema_cache_mode == "read_write"
 
 
-async def test_turn_output_resolves_without_llm(tmp_path: Path) -> None:
-    session = _session(llm_config=None, tmp_path=tmp_path)
+async def test_turn_output_resolves_without_llm(session: AppSession) -> None:
     df = pd.DataFrame({"value": [42]})
     source = await session.output_store.add_fixed_artifact_source(
         "workspace", "duckdb", "SELECT 42 AS value", ExecResult(df=df)
@@ -328,44 +337,35 @@ async def test_turn_output_resolves_without_llm(tmp_path: Path) -> None:
     pd.testing.assert_frame_equal(artifact.result.df, df)
 
 
-async def test_turn_only_queries_for_explicit_selections(tmp_path: Path) -> None:
-    session = _session(llm_config=None, tmp_path=tmp_path)
-    workspace = await _create_workspace_connector(tmp_path / "workspace.duckdb")
-    session.registry.register(workspace, alias="workspace")
+async def test_turn_only_queries_for_explicit_selections(session: AppSession) -> None:
     parameter = NumberParameter(id="n", label="Value", min=0, max=10, step=1, default=1)
     source = session.output_store.add_parameterized_artifact_source("workspace", [parameter], "SELECT {{ n }} AS n")
     output = OutputSpec(
         parameters=[parameter], sources=[source], artifacts=[TableArtifactSpec(id="table", source_id=source.id)]
     )
     turn = session.turn_output(output)
-    try:
-        assert isinstance((await turn.resolve()).artifacts[0], UnavailableArtifact)
-        assert isinstance((await turn.resolve({})).artifacts[0], UnavailableArtifact)
-        original = (await turn.resolve({"n": 1})).artifacts[0]
-        explored = (await turn.resolve({"n": 2})).artifacts[0]
-        assert isinstance(original, ResolvedTableArtifact)
-        assert isinstance(explored, ResolvedTableArtifact)
-        assert original.result.metadata.id != explored.result.metadata.id
-        await session.disconnect_source("workspace")
-        reopened = session.turn_output(output)
-        default = (await reopened.resolve()).artifacts[0]
-        revisited = (await reopened.resolve({"n": 2})).artifacts[0]
-        assert isinstance(default, ResolvedTableArtifact)
-        assert isinstance(revisited, ResolvedTableArtifact)
-        assert default.result.metadata.id == original.result.metadata.id
-        assert revisited.result.metadata.id == explored.result.metadata.id
-        missing = (await reopened.resolve({"n": 3})).artifacts[0]
-        assert isinstance(missing, UnavailableArtifact)
-        assert "workspace" in missing.reason
-    finally:
-        await session.close()
+    assert isinstance((await turn.resolve()).artifacts[0], UnavailableArtifact)
+    assert isinstance((await turn.resolve({})).artifacts[0], UnavailableArtifact)
+    original = (await turn.resolve({"n": 1})).artifacts[0]
+    explored = (await turn.resolve({"n": 2})).artifacts[0]
+    assert isinstance(original, ResolvedTableArtifact)
+    assert isinstance(explored, ResolvedTableArtifact)
+    assert original.result.metadata.id != explored.result.metadata.id
+    await session.disconnect_source("workspace")
+    reopened = session.turn_output(output)
+    default = (await reopened.resolve()).artifacts[0]
+    revisited = (await reopened.resolve({"n": 2})).artifacts[0]
+    assert isinstance(default, ResolvedTableArtifact)
+    assert isinstance(revisited, ResolvedTableArtifact)
+    assert default.result.metadata.id == original.result.metadata.id
+    assert revisited.result.metadata.id == explored.result.metadata.id
+    missing = (await reopened.resolve({"n": 3})).artifacts[0]
+    assert isinstance(missing, UnavailableArtifact)
+    assert "workspace" in missing.reason
 
 
-def test_reset_conversation_preserves_session_environment(tmp_path: Path) -> None:
-    session = _session(
-        llm_config=_llm_config(),
-        tmp_path=tmp_path,
-    )
+def test_reset_conversation_preserves_session_environment(session: AppSession) -> None:
+    session.select_llm_config(_llm_config())
     agent = _activate_selected(session)
     initial_history = list(agent._context_messages)
     output_store = session.output_store
@@ -382,23 +382,22 @@ def test_reset_conversation_preserves_session_environment(tmp_path: Path) -> Non
     assert agent._registry is session.registry
 
 
-def test_session_starts_with_unverified_llm_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_session_starts_with_unverified_llm_config(session: AppSession, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
-    session = _session(
-        llm_config=_llm_config(
+    session.select_llm_config(
+        _llm_config(
             model="anthropic:claude-sonnet-4-5-20250929",
             reasoning="medium",
             subagent_model="anthropic:claude-haiku-4-5-20251001",
             subagent_reasoning="medium",
-        ),
-        tmp_path=tmp_path,
+        )
     )
 
     assert session.active_chat_session is None
     assert session.selected_llm_config is not None
     assert session.selected_llm_config.main.model == "anthropic:claude-sonnet-4-5-20250929"
-    assert session.registry.list_aliases() == []
+    assert "workspace" in session.registry.list_aliases()
     session.note_event("ignored without an LLM")
 
     with pytest.raises(Exception, match="ANTHROPIC_API_KEY"):
@@ -406,14 +405,13 @@ def test_session_starts_with_unverified_llm_config(tmp_path: Path, monkeypatch: 
     assert session.active_chat_session is None
 
 
-def test_initial_activation_requires_subagent_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_initial_activation_requires_subagent_provider(session: AppSession, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    session = _session(
-        llm_config=_llm_config(
+    session.select_llm_config(
+        _llm_config(
             model="test",
             subagent_model="anthropic:claude-haiku-4-5-20251001",
-        ),
-        tmp_path=tmp_path,
+        )
     )
 
     with pytest.raises(Exception, match="ANTHROPIC_API_KEY"):
@@ -421,22 +419,14 @@ def test_initial_activation_requires_subagent_provider(tmp_path: Path, monkeypat
     assert session.active_chat_session is None
 
 
-def test_session_starts_without_llm_config(tmp_path: Path) -> None:
-    session = _session(
-        llm_config=None,
-        tmp_path=tmp_path,
-    )
-
+def test_session_starts_without_llm_config(session: AppSession) -> None:
     assert session.selected_llm_config is None
     assert session.active_chat_session is None
 
 
-def test_llm_off_keeps_initialized_agent_dormant(tmp_path: Path) -> None:
+def test_llm_off_keeps_initialized_agent_dormant(session: AppSession) -> None:
     config = _llm_config()
-    session = _session(
-        llm_config=config,
-        tmp_path=tmp_path,
-    )
+    session.select_llm_config(config)
     agent = _activate_selected(session)
 
     session.select_llm_config(None)
@@ -448,17 +438,16 @@ def test_llm_off_keeps_initialized_agent_dormant(tmp_path: Path) -> None:
 
 
 def test_unverified_session_can_select_and_then_build_valid_llm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    session: AppSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    session = _session(
-        llm_config=_llm_config(
+    session.select_llm_config(
+        _llm_config(
             model="anthropic:claude-sonnet-4-5-20250929",
             reasoning="medium",
             subagent_model="anthropic:claude-haiku-4-5-20251001",
             subagent_reasoning="medium",
-        ),
-        tmp_path=tmp_path,
+        )
     )
 
     session.select_llm_config(_llm_config())
@@ -469,13 +458,10 @@ def test_unverified_session_can_select_and_then_build_valid_llm(
 
 
 def test_selecting_unusable_llm_config_defers_error_until_agent_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    session: AppSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    session = _session(
-        llm_config=_llm_config(),
-        tmp_path=tmp_path,
-    )
+    session.select_llm_config(_llm_config())
     old_agent = _activate_selected(session)
     old_model = old_agent.model
 
@@ -496,17 +482,16 @@ def test_selecting_unusable_llm_config_defers_error_until_agent_build(
 
 
 def test_switching_llm_config_preserves_live_chat_session_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    session: AppSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
-    session = _session(
-        llm_config=_llm_config(
+    session.select_llm_config(
+        _llm_config(
             model="openai:gpt-5",
             reasoning="medium",
             subagent_model="openai:gpt-5-mini",
             subagent_reasoning="low",
-        ),
-        tmp_path=tmp_path,
+        )
     )
     agent = _activate_selected(session)
     agent.note_event("remember this")

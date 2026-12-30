@@ -90,6 +90,34 @@ async def test_restore_turn_without_model_messages(tmp_path: Path) -> None:
             assert store.active_conversation.list_turns()[0].user_input == "unfinished"
 
 
+def test_read_frozen_session_payloads(tmp_path: Path) -> None:
+    path = tmp_path / "session.sqlite"
+    SessionStore.create(path).close()
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            INSERT INTO turns(conversation_id,status,started_at,finished_at,user_input)
+            VALUES (1,'interrupted','2026-01-01T00:00:00Z','2026-01-01T00:01:00Z',
+                '["inspect",{"data":"YWJj","media_type":"image/png","kind":"binary","identifier":"a9993e"}]');
+            INSERT INTO messages(conversation_id,payload) VALUES
+                (1,'{"kind":"response","parts":[{"part_kind":"tool-call","tool_name":"query","args":{},"tool_call_id":"abc"}]}'),
+                (1,'{"kind":"request","parts":[{"part_kind":"tool-return","tool_name":"query","content":"ok","tool_call_id":"abc"}]}');
+            UPDATE conversations SET checkpoint_message_id=1,
+                checkpoint='[{"kind":"response","parts":[{"part_kind":"text","content":"summary"}]}]';
+        """)
+    with closing(SessionStore.open(path)) as store:
+        (turn,) = store.active_conversation.list_turns()
+        assert turn.status == "interrupted"
+        attachment = turn.user_input[1]
+        assert isinstance(attachment, BinaryContent) and attachment.data == b"abc"
+        history = store.active_conversation.load_conversation()
+        assert history is not None
+        call, reply = history.transcript
+        assert isinstance(call.parts[0], ToolCallPart) and call.parts[0].tool_call_id == "abc"
+        assert isinstance(reply.parts[0], ToolReturnPart) and reply.parts[0].content == "ok"
+        assert history.context[0].parts == [TextPart("summary")]
+        assert history.context[1:] == [reply]
+
+
 def test_checkpoint_and_tool_history(tmp_path: Path) -> None:
     path = tmp_path / "session.sqlite"
     call = ModelResponse(parts=[ToolCallPart("query", {}, "abc")])

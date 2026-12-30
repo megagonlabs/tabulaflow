@@ -106,6 +106,36 @@ def test_root_cli_help_only_uses_mint() -> None:
     assert rich_utils.STYLE_COMMANDS_TABLE_FIRST_COLUMN == f"bold {ACCENT}"
 
 
+def test_resume_errors(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from filelock import FileLock
+    from tabulaflow.app import paths
+    from tabulaflow.app.config import AppConfig
+    from tabulaflow.app.tui import run_tui
+
+    monkeypatch.setattr(paths, "DEFAULT_HOME_DIR", tmp_path)
+    monkeypatch.setattr(cli, "run_chat", lambda resume, **kwargs: asyncio.run(run_tui(AppConfig(), resume=resume)))
+    session = paths.create_session_paths(home_dir=tmp_path)
+    runner = CliRunner()
+    with FileLock(session.root / "session.lock"):
+        result = runner.invoke(app, ["-r", session.root.name])
+        assert result.exit_code == 1
+        assert result.output.strip() == (
+            f"Session {session.root.name} is already open in another TabulaFlow process. Close it there before resuming."
+        )
+    for key, message in [("../bad", "Invalid session ID"), ("unknown", "not found"), (session.root.name, "missing")]:
+        result = runner.invoke(app, ["-r", key])
+        assert result.exit_code == 1 and message in result.output
+
+
+def test_resume_options(monkeypatch: MonkeyPatch) -> None:
+    received: dict[str, object] = {}
+    monkeypatch.setattr(cli, "run_chat", lambda **kwargs: received.update(kwargs))
+    for args, expected in [(["-r"], ""), (["--resume", "abc123"], "abc123")]:
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 0
+        assert received["resume"] == expected
+
+
 def test_root_cli_starts_chat_by_default(monkeypatch: MonkeyPatch) -> None:
     received: dict[str, object] = {}
 
@@ -133,6 +163,7 @@ def test_root_cli_starts_chat_by_default(monkeypatch: MonkeyPatch) -> None:
 
     assert result.exit_code == 0
     assert received == {
+        "resume": None,
         "llm_service_tier": AppLLMServiceTier.PRIORITY,
         "enable_schema_cache": True,
         "log_level": AppLogLevel.DEBUG,

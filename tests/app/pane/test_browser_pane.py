@@ -247,7 +247,7 @@ def test_browser_pane_clear_resets_current_history(tmp_path: Path) -> None:
 
     pane.clear()
 
-    assert pane._wait_for_events(-1, timeout=0) == [(2, "clear", {})]  # noqa: SLF001
+    assert pane._wait_for_events(-1, timeout=0) == [(2, "clear", {"session": pane.session_id, "files": "files/2/"})]
     with pytest.raises(KeyError):
         pane.complete_turn(stale_turn_id, turn_payload(title="stale", cards=[]))
 
@@ -280,7 +280,7 @@ def test_browser_pane_replaces_pending_turn_in_browser(tmp_path: Path) -> None:
                 page.wait_for_selector(".pending-turn")
                 assert page.locator(".turnitem").count() == 1
                 assert page.locator(".turnmeta").text_content() == "working"
-                assert page.title() == "tabulaflow"
+                assert page.title() == f"tabulaflow · {pane.session_id}"
 
                 pane.complete_turn(
                     turn_id,
@@ -296,14 +296,26 @@ def test_browser_pane_replaces_pending_turn_in_browser(tmp_path: Path) -> None:
                 assert page.locator(".turnitem").count() == 1
                 assert page.locator(".pending-turn").count() == 0
                 assert page.locator(".message.assistant .message-body").inner_text() == "Done."
-                assert page.title() == "◆ tabulaflow"
+                assert page.title() == f"◆ tabulaflow · {pane.session_id}"
 
                 pane.clear()
 
                 page.wait_for_selector("#empty")
                 assert page.locator(".turnitem").count() == 0
                 assert page.locator(".turns-empty").inner_text() == "No output yet"
-                assert page.title() == "tabulaflow"
+                assert page.title() == f"tabulaflow · {pane.session_id}"
+                url = pane.url
+                other = tmp_path / "other"
+                other.mkdir()
+                pane.switch_session(other, "second")
+                page.wait_for_function("document.title === 'tabulaflow · second'")
+                assert page.url == pane.url == url
+                assert page.locator("#session-id code").inner_text() == "second"
+                card = render_result_data(ResultCardInput(df=pd.DataFrame({"a": [42]}), label="x"), other)
+                assert card is not None
+                with page.expect_response(lambda r: r.url.endswith(".data.json")) as response:
+                    pane.push(turn_payload(title="new", cards=[card]))
+                assert response.value.ok
             finally:
                 browser.close()
     finally:
@@ -474,11 +486,11 @@ def test_large_manual_table_scrolls_inside_viewport(tmp_path: Path) -> None:
                 )
                 page.on(
                     "response",
-                    lambda response: http_errors.append(
-                        f"{response.status}: {response.url.rsplit('/', 1)[-1].split('?', 1)[0]}"
-                    )
-                    if response.status >= 400
-                    else None,
+                    lambda response: (
+                        http_errors.append(f"{response.status}: {response.url.rsplit('/', 1)[-1].split('?', 1)[0]}")
+                        if response.status >= 400
+                        else None
+                    ),
                 )
                 stage = "page initialization"
                 try:
@@ -901,21 +913,15 @@ def test_container_chart_keeps_layout_after_data_view_switch(tmp_path: Path) -> 
             },
             {
                 "mark": {"type": "line"},
-                "encoding": {
-                    "y": {"field": "fitted", "type": "quantitative", "title": "Transactions per week"}
-                },
+                "encoding": {"y": {"field": "fitted", "type": "quantitative", "title": "Transactions per week"}},
             },
             {
                 "mark": {"type": "line", "point": True},
-                "encoding": {
-                    "y": {"field": "forecast", "type": "quantitative", "title": "Transactions per week"}
-                },
+                "encoding": {"y": {"field": "forecast", "type": "quantitative", "title": "Transactions per week"}},
             },
             {
                 "mark": {"type": "point", "filled": True},
-                "encoding": {
-                    "y": {"field": "actual", "type": "quantitative", "title": "Transactions per week"}
-                },
+                "encoding": {"y": {"field": "actual", "type": "quantitative", "title": "Transactions per week"}},
             },
         ],
     }
@@ -1160,6 +1166,16 @@ def test_browser_pane_serves_card_data_only_under_token(tmp_path: Path) -> None:
         with _open_pane_url(f"{pane.url}{card['id']}.data.json", timeout=2) as resp:
             payload = json.loads(resp.read())
         assert payload["dataset"]["rows"] == [{"c0": "a", "c1": 3}]
+        other = tmp_path / "next"
+        other.mkdir()
+        filename = f"{card['id']}.data.json"
+        (other / filename).write_text("[]")
+        pane.switch_session(other, "second")
+        with pytest.raises(urllib.error.HTTPError) as stale:
+            _open_pane_url(f"{pane.url}{filename}", timeout=2)
+        assert stale.value.code == 404
+        with _open_pane_url(f"{pane.url}files/0/{filename}", timeout=2) as resp:
+            assert json.loads(resp.read()) == []
 
         try:
             _open_pane_url(f"{_origin_url(pane.url)}{card['id']}.data.json", timeout=2)

@@ -105,7 +105,7 @@ tabulaflow \
 
 Allow the selected port through the server's firewall only for the trusted
 network. `--browser-pane-public-url` sets the address shown by the TUI;
-TabulaFlow automatically appends the session token. Do not expose the port
+TabulaFlow automatically appends the access token. Do not expose the port
 directly to the public internet.
 
 ### Reverse proxy
@@ -123,8 +123,9 @@ tabulaflow \
 
 !!! warning "Secure remote output access"
     The browser pane may display prompts, source data, and query results.
-    TabulaFlow includes a per-session token in every browser-pane URL as a safety
-    measure, and requests without that token are rejected. Keep the URL private.
+    Keep the URL private. Anyone with it can follow every session you open in
+    that running instance, including after `/resume` or `/new-session`.
+    Restarting TabulaFlow generates a new URL.
     When exposing the pane beyond a trusted machine, also restrict network
     access and use an authenticated HTTPS proxy.
 
@@ -184,6 +185,13 @@ Where supported, session directories use permissions for the current user
 only. They may still contain prompts, results, and source data. Review them
 before sharing or disposing of a machine.
 
+## Resume work
+
+Run `tabulaflow -r` to browse saved conversations across all working directories.
+Press Enter to resume the highlighted conversation, or run `tabulaflow -r <id>` to open
+a session by ID. Conversations in a session share its current workspace.
+Resuming an earlier conversation does not undo changes to tables or files.
+
 ## In-app commands
 
 | Command | Purpose |
@@ -193,6 +201,8 @@ before sharing or disposing of a machine.
 | `/connect <source...> [--alias name]` | Connect a data source |
 | `/disconnect [alias]` | Disconnect a user source |
 | `/clear` | Start a new conversation. Previous conversations, data sources, workspace tables and results are kept. |
+| `/resume` | Search saved conversations by title, source, session ID or working directory. |
+| `/new-session` | Start a separate workspace in the current working directory. |
 | `/exit` | Close the app |
 
 Commands autocomplete as you type. `/connect` also completes local paths.

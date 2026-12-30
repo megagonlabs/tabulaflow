@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,12 +84,60 @@ class StoredTurn:
     error: str | None
 
 
+@dataclass(frozen=True)
+class ConversationSummary:
+    id: int
+    title: str
+    updated: datetime
+
+
+@dataclass(frozen=True)
+class SessionSummary:
+    working_dir: str
+    sources: tuple[str, ...]
+    updated: datetime
+    active: int
+    conversations: list[ConversationSummary]
+
+
 class SessionStore:
     """Application state independent of live workspace connections."""
 
     def __init__(self, db: sqlite3.Connection) -> None:
         self._db = db
         self._lock = Lock()
+
+    @staticmethod
+    def read_summary(path: Path) -> SessionSummary:
+        """Read picker metadata without migrating or recovering the session."""
+        uri = path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+            db.execute("BEGIN")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (3, _SCHEMA_VERSION):
+                raise ValueError(f"Unsupported session version {version}")
+            column = "project_dir" if version == 3 else "working_dir"
+            row = db.execute(f"SELECT {column}, last_active_at, active_conversation_id FROM session").fetchone()
+            if not row:
+                raise ValueError("Missing session metadata")
+            directory, updated, active = row
+            sources = tuple(alias for (alias,) in db.execute("SELECT alias FROM data_sources ORDER BY id"))
+            rows = db.execute("""
+                WITH activity AS (
+                    SELECT conversation_id, min(id) AS first_id, max(started_at) AS updated
+                    FROM turns GROUP BY conversation_id
+                )
+                SELECT activity.conversation_id, updated, substr(CASE json_type(user_input)
+                    WHEN 'text' THEN json_extract(user_input, '$')
+                    ELSE (SELECT value FROM json_each(user_input) WHERE type='text' LIMIT 1)
+                END, 1, 180) FROM activity JOIN turns ON turns.id=first_id
+                ORDER BY updated DESC
+            """)
+            conversations = [
+                ConversationSummary(key, " ".join((title or "").split()) or "Attachment", datetime.fromisoformat(when))
+                for key, when, title in rows
+            ]
+            return SessionSummary(directory or "", sources, datetime.fromisoformat(updated), active, conversations)
 
     @classmethod
     def create(cls, path: Path, *, working_dir: Path | None = None) -> Self:
