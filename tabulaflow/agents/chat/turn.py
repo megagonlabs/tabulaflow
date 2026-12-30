@@ -174,7 +174,7 @@ def _patch_incomplete_messages(
     return out
 
 
-_ANSWER_PREFIX = "ANSWER:"
+_ANSWER_PREFIX = "FINAL_ANSWER:"
 
 
 def _strip_answer_prefix(text: str) -> str:
@@ -186,7 +186,7 @@ def _strip_answer_prefix(text: str) -> str:
 class _TextStreamRouter:
     """Routes a streamed text run into the final answer vs. mid-turn narration.
 
-    A run opening with ``ANSWER:`` is the **answer**: held back only until that
+    A run opening with ``FINAL_ANSWER:`` is the **answer**: held back only until that
     prefix is complete, then streamed without it. Any other run is **narration** and
     streams live. After the first chunk that yields text, :attr:`is_answer` says which
     it is. Reset via :meth:`reset` per text part.
