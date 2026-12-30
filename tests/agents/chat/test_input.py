@@ -34,7 +34,7 @@ async def test_chat_session_passes_ordered_multimodal_input_to_pydantic_ai(
     session = ChatSession(registry=DataConnectorRegistry(), model="test", reasoning="medium", compaction=None)
     session._pydantic_ai_agent = cast(
         Any,
-        Agent(TestModel(custom_output_text="ANSWER:\nok"), output_type=str),
+        Agent(TestModel(custom_output_text="FINAL_ANSWER:\nok"), output_type=str),
     )
     stored: list[str] = []
 

@@ -289,7 +289,7 @@ async def test_chat_session_compacts_before_pending_question() -> None:
             assert "pending question" not in prompt
 
             class Result:
-                output = "ANSWER:\ncheckpoint"
+                output = "FINAL_ANSWER:\ncheckpoint"
 
                 @staticmethod
                 def new_messages() -> list[ModelMessage]:
