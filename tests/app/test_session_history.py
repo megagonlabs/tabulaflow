@@ -55,6 +55,7 @@ async def test_resume_then_clear(tmp_path: Path) -> None:
             assert encode_messages(restored._context_messages) == encode_messages(expected)
             assert restored.last_usage == second.usage
             await restored.run("third")
+            assert encode_messages(restored._transcript_messages).count("Conversation resumed on") == 1
             state = store.active_conversation.load_conversation()
             assert state is not None
             assert encode_messages(state.context) == encode_messages(restored._context_messages)

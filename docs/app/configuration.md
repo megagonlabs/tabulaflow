@@ -178,7 +178,7 @@ TabulaFlow stores local state beneath `~/.tabulaflow/`:
 | `history.jsonl` | TUI input history |
 | `sample_data/` | Shared copy of the bundled sample database |
 | `cache/` | Optional persistent schemas and other cached data |
-| `sessions/<id>/` | Workspace database, logs, trajectories, temporary files, and browser-pane artifacts |
+| `sessions/<id>/` | Saved conversations, workspace, results, scratch files, logs and temporary browser-pane files |
 
 Where supported, session directories use permissions for the current user
 only. They may still contain prompts, results, and source data. Review them

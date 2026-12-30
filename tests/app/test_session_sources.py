@@ -35,7 +35,7 @@ async def test_reopen_sources_offline(tmp_path: Path, monkeypatch: pytest.Monkey
     sales.write_text("amount\n1\n")
     other = tmp_path / "other.csv"
     other.write_text("amount\n2\n")
-    app = await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="create")
+    app = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
     try:
         await handle_command("/connect sales.csv --alias sales", app)
         await ConnectDataSourceTool(app.registry).execute("other.csv", "other")
@@ -47,7 +47,7 @@ async def test_reopen_sources_offline(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.chdir(paths.root)
     connect = AsyncMock(wraps=open_source_async)
     monkeypatch.setattr(registry, "open_source_async", connect)
-    app = await AppSession.start(llm_config=None, session_paths=paths, project_dir=paths.root, workspace_mode="open")
+    app = await AppSession.open(llm_config=None, session_paths=paths)
     try:
         assert set(app.registry.list_aliases()) == {"workspace", "sales", "other"}
         connect.assert_not_called()
@@ -210,7 +210,7 @@ def test_store_rejects_unsupported_version(tmp_path: Path) -> None:
     SessionStore.create(path).close()
     db = sqlite3.connect(path)
     try:
-        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA user_version").fetchone() == (3,)
         db.execute("PRAGMA user_version = 999")
     finally:
         db.close()
@@ -221,7 +221,7 @@ def test_store_rejects_unsupported_version(tmp_path: Path) -> None:
 @pytest.mark.parametrize("alias", ["", " sales", "sales "])
 async def test_invalid_saved_alias_preserves_runtime(tmp_path: Path, alias: str) -> None:
     paths = SessionPaths(tmp_path / "session")
-    app = await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="create")
+    app = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
     await app.close()
     paths.runtime_dir.mkdir()
     marker = paths.runtime_dir / "marker"
@@ -232,7 +232,7 @@ async def test_invalid_saved_alias_preserves_runtime(tmp_path: Path, alias: str)
     finally:
         store.close()
     with pytest.raises(ValueError, match="Alias must be nonempty"):
-        await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="open")
+        await AppSession.open(llm_config=None, session_paths=paths)
     assert marker.exists()
 
 

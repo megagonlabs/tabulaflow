@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from tabulaflow.agents.trace import Usage
 
 _SAVED_SOURCE: TypeAdapter[SavedSource] = TypeAdapter(SavedSource)
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _SOURCES = """
 CREATE TABLE data_sources (
     id INTEGER PRIMARY KEY,
@@ -91,10 +91,10 @@ class SessionStore:
         self._lock = Lock()
 
     @classmethod
-    def create(cls, path: Path) -> Self:
+    def create(cls, path: Path, *, project_dir: Path | None = None) -> Self:
         """Reserve a new private database without replacing existing state."""
         path.touch(mode=0o600, exist_ok=False)
-        return cls._connect(path, create=True)
+        return cls._connect(path, create=True, project_dir=project_dir)
 
     @classmethod
     def open(cls, path: Path) -> Self:
@@ -104,18 +104,28 @@ class SessionStore:
         return cls._connect(path, create=False)
 
     @classmethod
-    def _connect(cls, path: Path, *, create: bool) -> Self:
+    def _connect(cls, path: Path, *, create: bool, project_dir: Path | None = None) -> Self:
         db = sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, check_same_thread=False)
         try:
             db.execute("PRAGMA foreign_keys = ON")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if not create:
-                if version not in (1, _SCHEMA_VERSION):
+                if version not in (1, 2, _SCHEMA_VERSION):
                     raise ValueError(f"Unsupported session version {version}; expected {_SCHEMA_VERSION}")
                 db.execute("SELECT id, alias, source FROM data_sources LIMIT 0")
-            if create or version == 1:
-                schema = _SOURCES + _HISTORY if create else _HISTORY
-                db.executescript(f"BEGIN;\n{schema}\nPRAGMA user_version = {_SCHEMA_VERSION};\nCOMMIT;")
+            if version < _SCHEMA_VERSION:
+                schema = (_SOURCES if create else "") + (_HISTORY if version < 2 else "")
+                db.executescript(f"BEGIN;\n{schema}")
+                with db:
+                    db.execute("ALTER TABLE session ADD COLUMN project_dir TEXT")
+                    db.execute("ALTER TABLE session ADD COLUMN created_at TEXT")
+                    db.execute("ALTER TABLE session ADD COLUMN last_active_at TEXT")
+                    db.execute(
+                        "UPDATE session SET project_dir=?, created_at=(SELECT min(created_at) FROM conversations), "
+                        "last_active_at=coalesce((SELECT max(started_at) FROM turns), ?)",
+                        (str(project_dir.resolve()) if project_dir is not None else None, _now()),
+                    )
+                    db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             active = db.execute(
                 "SELECT 1 FROM session s JOIN conversations c ON c.id=s.active_conversation_id WHERE s.id=1"
             ).fetchone()
@@ -125,6 +135,20 @@ class SessionStore:
         except BaseException:
             db.close()
             raise
+
+    @property
+    def project_dir(self) -> Path | None:
+        """Original project, unknown for sessions created before project tracking."""
+        with self._lock:
+            (directory,) = self._db.execute("SELECT project_dir FROM session").fetchone()
+        return Path(directory) if directory else None
+
+    def recover(self) -> None:
+        """Interrupt abandoned turns only after the caller has exclusive ownership."""
+        with self._lock, self._db:
+            now = _now()
+            self._db.execute("UPDATE turns SET status='interrupted', finished_at=? WHERE status='running'", (now,))
+            self._db.execute("UPDATE session SET last_active_at=?", (now,))
 
     def list_registrations(self) -> dict[str, SavedSource]:
         """Decode saved registrations without connecting to any sources."""
@@ -153,7 +177,7 @@ class SessionStore:
     def select_conversation(self, conversation_id: int) -> StoredConversation:
         """Select the conversation to restore on the next chat activation."""
         with self._lock, self._db:
-            self._db.execute("UPDATE session SET active_conversation_id=?", (conversation_id,))
+            self._db.execute("UPDATE session SET active_conversation_id=?, last_active_at=?", (conversation_id, _now()))
         return StoredConversation(self, conversation_id)
 
     def close(self) -> None:
@@ -180,7 +204,7 @@ class StoredConversation:
             assert cursor.lastrowid is not None
             new = StoredConversation(self._store, cursor.lastrowid)
             new._append(initial)
-            self._db.execute("UPDATE session SET active_conversation_id=?", (new.id,))
+            self._db.execute("UPDATE session SET active_conversation_id=?, last_active_at=?", (new.id, _now()))
         return new
 
     def list_turns(self) -> list[StoredTurn]:
@@ -269,6 +293,7 @@ class StoredConversation:
                 (self.id, _now(), encode_input(question)),
             )
             assert cursor.lastrowid is not None
+            self._db.execute("UPDATE session SET last_active_at=?", (_now(),))
             return cursor.lastrowid
 
     def finish_turn(
