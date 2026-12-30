@@ -43,7 +43,8 @@ function setFavicon() {
 }
 
 function applyPageStatus(status) {
-  document.title = status === 'ready' ? '◆ tabulaflow' : 'tabulaflow';
+  var session = document.querySelector('#session-id code').textContent;
+  document.title = (status === 'ready' ? '◆ ' : '') + 'tabulaflow · ' + session;
 }
 
 function startPageStatus() {
@@ -305,7 +306,7 @@ function resolveTurnSelection(turn, index, selection) {
     refreshActiveTurnControls(index);
     setActiveTurnArtifactsLoading(index, true);
   }, ANSWER_LOADING_DELAY_MS);
-  fetch('resolve', {
+  fetch(new URL('resolve', window.location.href), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ turn_id: turn.id, selection: selection })
@@ -1522,6 +1523,10 @@ function showEmptyPane() {
 }
 
 function clearTurns() {
+  Object.values(navState).forEach(function (state) {
+    if (state.resolveTimer) window.clearTimeout(state.resolveTimer);
+    state.resolveSeq = -1;
+  });
   var inner = document.getElementById('content-inner');
   if (activeTurnTransition) activeTurnTransition.skipTransition();
   activeTurnTransition = null;
@@ -1571,8 +1576,13 @@ function startEvents() {
   source.addEventListener('turn-remove', function (event) {
     removeTurn(JSON.parse(event.data).id);
   });
-  source.addEventListener('clear', function () {
+  source.addEventListener('clear', function (event) {
+    var reset = JSON.parse(event.data);
     clearTurns();
+    document.querySelector('#session-id code').textContent = reset.session;
+    var base = document.querySelector('base') || document.createElement('base');
+    base.href = new URL(reset.files, window.location.href).href;
+    document.head.appendChild(base);
     applyPageStatus('idle');
   });
 }

@@ -3,7 +3,7 @@
 A stdlib ``http.server`` running in a daemon thread serves the single-page pane,
 structured card-data files written to the session pane dir, and a Server-Sent
 Events stream of turns. Session data routes are protected by a
-per-session URL token; bundled assets are public and cacheable.
+per-instance URL token; bundled assets are public and cacheable.
 
 The pane is an *additive, output-only* surface: the TUI remains the primary
 interface, and every failure here is swallowed so it can never block a chat turn.
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import functools
 import hashlib
 import html
 import http.server
@@ -159,7 +158,7 @@ class _PaneServer(http.server.ThreadingHTTPServer):
         self.pane = pane
 
 
-class _Handler(http.server.SimpleHTTPRequestHandler):
+class _Handler(http.server.BaseHTTPRequestHandler):
     """Serves the pane page, protected session data, and bundled assets."""
 
     def do_GET(self) -> None:  # noqa: N802 (http.server API name)
@@ -335,7 +334,12 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         """Serve explicitly allowed session artifact files."""
         assert isinstance(self.server, _PaneServer)
         pane = self.server.pane
-        clean = posixpath.normpath(unquote(rel.split("?", 1)[0])).lstrip("/")
+        with pane._condition:
+            directory, prefix = pane._pane_dir, pane._file_prefix
+        if not rel.startswith(prefix):
+            self.send_error(404)
+            return
+        clean = posixpath.normpath(rel.removeprefix(prefix)).lstrip("/")
         if clean in ("", ".") or clean.startswith("../") or clean == "..":
             self.send_error(404)
             return
@@ -343,10 +347,10 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         if not allowed:
             self.send_error(404)
             return
-        path = pane._pane_dir / clean
+        path = directory / clean
         try:
             resolved = path.resolve()
-            root = pane._pane_dir.resolve()
+            root = directory.resolve()
             resolved.relative_to(root)
         except (OSError, ValueError):
             self.send_error(404)
@@ -416,6 +420,7 @@ class BrowserPane:
         session_id: str | None = None,
     ) -> None:
         self._pane_dir = pane_dir
+        self._file_prefix = ""
         self._session_id = (session_id or generate_session_id()).strip() or "unknown"
         self._host = host.strip()
         if not self._host:
@@ -458,14 +463,13 @@ class BrowserPane:
         except RuntimeError:
             self._loop = None
         host = self._host
-        handler = functools.partial(_Handler, directory=str(self._pane_dir))
         ports = (self._port_config,) if self._port_config is not None else self._port_range
         last_error: OSError | None = None
         for port in ports:
             if not 1 <= port <= 65535:
                 raise ValueError(f"Browser pane port must be between 1 and 65535, got {port}.")
             try:
-                self._server = _PaneServer((host, port), handler, self)
+                self._server = _PaneServer((host, port), _Handler, self)
                 break
             except OSError as exc:
                 last_error = exc
@@ -508,7 +512,7 @@ class BrowserPane:
         return _PANE_HTML.replace(_SESSION_ID_PLACEHOLDER, session_id)
 
     def _tokenized_url(self, base_url: str) -> str:
-        """Append the session token as the final path segment of ``base_url``."""
+        """Append the instance token as the final path segment of ``base_url``."""
         parsed = urlsplit(base_url)
         if not parsed.scheme or not parsed.netloc:
             raise ValueError(f"Browser pane public URL must be absolute, got {base_url!r}.")
@@ -576,13 +580,21 @@ class BrowserPane:
             self._live_outputs.pop(turn_id, None)
             self._publish_event("turn-remove", {"id": turn_id})
 
+    def switch_session(self, pane_dir: Path, session_id: str) -> None:
+        """Retarget the running pane without disconnecting its clients."""
+        with self._condition:
+            self._pane_dir = pane_dir
+            self._session_id = session_id
+            self.clear()
+
     def clear(self) -> None:
         """Clear all turns from connected and future browser clients."""
         with self._condition:
             self._turns.clear()
             self._live_outputs.clear()
             self._events.clear()
-            self._publish_event("clear", {})
+            self._file_prefix = f"files/{self._next_event_id}/"
+            self._publish_event("clear", {"session": self._session_id, "files": self._file_prefix})
 
     def _publish_turn(
         self,
@@ -619,10 +631,16 @@ class BrowserPane:
     async def resolve_turn(self, turn_id: int, selection: dict[str, object]) -> list[PaneCard]:
         with self._condition:
             live = self._live_outputs.get(turn_id)
+            directory = self._pane_dir
         if live is None:
             raise KeyError(turn_id)
         resolved_output = await live.resolve(selection)
-        return await render_resolved_output(resolved_output, self._pane_dir)
+        if turn_id not in self._live_outputs:
+            raise KeyError(turn_id)
+        cards = await render_resolved_output(resolved_output, directory)
+        if turn_id not in self._live_outputs:
+            raise KeyError(turn_id)
+        return cards
 
     def resolve_turn_threadsafe(self, turn_id: int, selection: dict[str, object]) -> list[PaneCard]:
         """Resolve a live turn on the app loop from the HTTP server thread."""

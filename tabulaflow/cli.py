@@ -91,7 +91,7 @@ def root(
     browser_pane_public_url: str | None = typer.Option(
         None,
         "--browser-pane-public-url",
-        help="Public base URL for the browser pane. The session token is appended automatically.",
+        help="Public base URL for the browser pane. The access token is appended automatically.",
     ),
 ) -> None:
     """Start an interactive chat by default or run a subcommand."""

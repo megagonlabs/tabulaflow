@@ -105,7 +105,7 @@ tabulaflow \
 
 Allow the selected port through the server's firewall only for the trusted
 network. `--browser-pane-public-url` sets the address shown by the TUI;
-TabulaFlow automatically appends the session token. Do not expose the port
+TabulaFlow automatically appends the access token. Do not expose the port
 directly to the public internet.
 
 ### Reverse proxy
@@ -123,8 +123,9 @@ tabulaflow \
 
 !!! warning "Secure remote output access"
     The browser pane may display prompts, source data, and query results.
-    TabulaFlow includes a per-session token in every browser-pane URL as a safety
-    measure, and requests without that token are rejected. Keep the URL private.
+    Keep the URL private. Anyone with it can follow every session you open in
+    that running instance, including after `/resume` or `/new-session`.
+    Restarting TabulaFlow generates a new URL.
     When exposing the pane beyond a trusted machine, also restrict network
     access and use an authenticated HTTPS proxy.
 

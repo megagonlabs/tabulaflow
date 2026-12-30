@@ -1241,6 +1241,15 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         await self._show_command_result(result, session, chat_log)
         self._refresh_bottom_status()
 
+    async def _reset_chat_log(self, session: AppSession, chat_log: ChatLog) -> None:
+        await chat_log.remove_children()
+        await chat_log.mount(self._banner())
+        aliases = [alias for alias in session.registry.list_aliases() if alias not in {WORKSPACE_ALIAS, SAMPLE_ALIAS}]
+        if aliases:
+            connected = Text("Data sources: ", style="dim")
+            connected.append(", ".join(aliases), style="bold dim")
+            await chat_log.mount(SystemMessage(connected))
+
     async def _show_command_result(
         self,
         result: CommandResult,
@@ -1271,20 +1280,12 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
 
         if result.action == "clear":
-            await chat_log.remove_children()
-            await chat_log.mount(self._banner())
-            aliases = [
-                alias for alias in session.registry.list_aliases() if alias not in {WORKSPACE_ALIAS, SAMPLE_ALIAS}
-            ]
-            if aliases:
-                connected = Text("Data sources: ", style="dim")
-                connected.append(", ".join(aliases), style="bold dim")
-                await chat_log.mount(SystemMessage(connected))
             if self._browser_pane is not None:
                 try:
                     self._browser_pane.clear()
                 except Exception:
                     logger.warning("clearing browser pane failed", exc_info=True)
+            await self._reset_chat_log(session, chat_log)
             return
 
         if result.action == "open_config":
@@ -1438,10 +1439,8 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             self._working_dir = target.working_dir
             self._pane_dir = paths.runtime_dir / "pane"
             self._explorer_state = ExplorerState()
-            try:
-                self._close_browser_pane()
-            except Exception:
-                logger.warning("Failed to stop previous browser pane", exc_info=True)
+            if self._browser_pane is not None:
+                self._browser_pane.switch_session(self._pane_dir, paths.root.name)
             try:
                 await previous.close()
             except Exception:
@@ -1453,7 +1452,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
                 logger.warning("Could not open the new session log", exc_info=True)
             self._ensure_browser_pane()
         try:
-            await self._show_command_result(CommandResult(action="clear"), target, chat_log)
+            if target is previous and self._browser_pane is not None:
+                self._browser_pane.clear()
+            await self._reset_chat_log(target, chat_log)
             if target.directory_notice:
                 await chat_log.mount(SystemMessage(Text(target.directory_notice, style="dim")))
             await self._show_history(target, chat_log, turns)
