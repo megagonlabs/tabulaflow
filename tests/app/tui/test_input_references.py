@@ -199,6 +199,8 @@ async def test_slash_suggestions_can_be_navigated_and_accepted(tmp_path: Path) -
             "/exit",
             "/clear",
             "/config",
+            "/resume",
+            "/new-session",
             "/connect",
             "/disconnect",
         ]

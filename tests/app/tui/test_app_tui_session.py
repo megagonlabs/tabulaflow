@@ -28,7 +28,7 @@ from tabulaflow.app.config import AppConfig, LLMConfig, LLMRoleConfig, SubagentC
 from tabulaflow.app.credentials import mask_api_key
 from tabulaflow.app.session import discard_runtime
 from tabulaflow._paths import SessionPaths
-from tabulaflow.app.session import AppSession
+from tabulaflow.app.session import AppSession, ResumeError, SessionInUseError
 from tabulaflow.app.tui import TabulaflowApp
 from tabulaflow.app.tui.widgets.chat import BannerWidget, SpinnerWidget, SystemMessage, UserMessage
 from tabulaflow.app.tui.widgets.chat_log import ChatLog
@@ -564,6 +564,53 @@ async def test_table_result_focus_does_not_scroll_chat_to_banner(monkeypatch: py
         assert chat_log.scroll_y > 0
         assert chat_log.is_vertical_scroll_end
         assert focus_scroll_visible == [False]
+
+
+async def test_switch_saved_conversations_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    paths = SessionPaths(tmp_path / "first")
+    original = await AppSession.create(session_paths=paths, working_dir=tmp_path, llm_config=None)
+    assert original._store is not None
+    chat = original._store.active_conversation
+    chat.finish_turn(
+        chat.start_turn("Original"), [], status="completed", answer="Answer", output_id="missing", usage=None
+    )
+    original.reset_conversation()
+    app = _app(None, session_paths=paths)
+    app._session = original
+    _stub_app_startup(app, monkeypatch)
+    monkeypatch.setattr(app, "_start_llm_activation", lambda _: None)
+    try:
+        async with app.run_test():
+            log = app.query_one(ChatLog)
+            await app._switch_session(original, paths, chat.id, log)
+            assert app._session is original
+            assert original.list_turns()[0].answer == "Answer"
+            assert len(log.query(UserMessage)) == 1
+            assert any("unavailable" in str(message.render()) for message in log.query(SystemMessage))
+            await app._publish_initialization_status(Text("Model ready"))
+            assert log.children[-1].styles.margin.top == 1
+            await app._publish_initialization_status(Text("Model changed"))
+            assert log.children[-1].styles.margin.top == 0
+            with pytest.raises(ResumeError, match="not found"):
+                await app._switch_session(original, SessionPaths(tmp_path / "missing"), 1, log)
+            from filelock import FileLock
+
+            other = SessionPaths(tmp_path / "busy")
+            other.root.mkdir()
+            with FileLock(other.root / "session.lock"), pytest.raises(SessionInUseError):
+                await app._switch_session(original, other, 1, log)
+            assert app._session is original
+            await app._switch_session(original, SessionPaths(tmp_path / "second"), None, log)
+            assert app._session is not original and app._session is not None
+            assert not app._session.list_turns()
+            await app._publish_initialization_status(Text("Model ready"))
+            assert log.children[-1].styles.margin.top == 0
+            await app._switch_session(app._session, paths, chat.id, log)
+            assert app._session.list_turns()[0].answer == "Answer"
+    finally:
+        if app._session is not None:
+            await app._session.close()
 
 
 async def test_resume_uses_saved_directory_for_sql_and_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

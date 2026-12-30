@@ -9,14 +9,19 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 import pytest
-from filelock import Timeout
 
 from tabulaflow.app.paths import create_session_paths, session_paths_for_id
 from tabulaflow.app import sample_data, session as session_module
 from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.agents.message_store import MessageStore
 from tabulaflow.app.config import LLMConfig, LLMRoleConfig, SubagentConfig
-from tabulaflow.app.session import AppSession, _app_connector_configs, _create_workspace_connector
+from tabulaflow.app.session import (
+    AppSession,
+    ResumeError,
+    SessionInUseError,
+    _app_connector_configs,
+    _create_workspace_connector,
+)
 from tabulaflow.core import ExecResult
 from tabulaflow.data.config import SQLConnectorConfig
 from tabulaflow.data.sql import SQLConnector
@@ -260,13 +265,13 @@ async def test_exclusive_session_and_failed_open(tmp_path: Path) -> None:
         paths.runtime_dir.mkdir(exist_ok=True)
         marker = paths.runtime_dir / "live"
         marker.touch()
-        with pytest.raises(Timeout):
+        with pytest.raises(SessionInUseError, match="already open"):
             await AppSession.open(llm_config=None, session_paths=paths)
         assert marker.exists()
     finally:
         await session.close()
     backup = paths.outputs_dir.rename(paths.root / "backup")
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ResumeError, match="missing"):
         await AppSession.open(llm_config=None, session_paths=paths)
     assert not paths.outputs_dir.exists()
     backup.rename(paths.outputs_dir)
@@ -279,7 +284,7 @@ async def test_workspace_never_replaces_existing_work(tmp_path: Path) -> None:
     paths.scratch_dir.mkdir()
     marker = paths.scratch_dir / "script.py"
     marker.write_text("original")
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ResumeError, match="missing"):
         await AppSession.open(llm_config=None, session_paths=paths)
     assert not paths.workspace_db_path.exists()
     paths.workspace_db_path.write_text("invalid database")

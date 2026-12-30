@@ -23,7 +23,9 @@ from textual.widget import Widget
 from textual.worker import Worker
 from textual.widgets import Button, Static
 
-from tabulaflow.app.paths import create_session_paths, history_path
+from tabulaflow.app.paths import create_session_paths, history_path, session_paths_for_id
+from tabulaflow.app.discovery import discover_sessions
+from tabulaflow.app.tui.screens.resume import ResumeScreen, ResumePicker
 from tabulaflow.agents.llm import model_label
 from tabulaflow.agents.runtime import provider_credentials
 from tabulaflow.app.tui.commands import (
@@ -54,7 +56,7 @@ from tabulaflow.app.pane.contract import (
 from tabulaflow.app.pane.paths import ensure_pane_dir
 from tabulaflow._paths import SessionPaths
 from tabulaflow.app.sample_data import SAMPLE_ALIAS
-from tabulaflow.app.session import WORKSPACE_ALIAS, AppSession
+from tabulaflow.app.session import WORKSPACE_ALIAS, AppSession, ResumeError, SessionInUseError
 from tabulaflow.app.turn import TurnOutput
 from tabulaflow.app.tui.theme import ERROR, FOCUS_SURFACE, KEY_HINT
 from tabulaflow.app.tui.widgets.chat import BannerWidget, SpinnerWidget, SystemMessage, UserMessage
@@ -401,7 +403,10 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         self._browser_pane_public_url = browser_pane_public_url
         self._session_paths = session_paths
         self._pane_dir = session_paths.runtime_dir / "pane"
+        self._launch_dir = working_dir
         self._working_dir = working_dir
+        self._restore_pending = False
+        self._status_after_history = False
         self._model_catalog = ModelCatalog()
         self._vllm_discovery = VLLMModelDiscovery()
         self._session: AppSession | None = None
@@ -840,6 +845,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
     async def _activate_llm_option(self, selection: AppConfig) -> None:
         """Activate a confirmed LLM configuration or no model."""
         try:
+            if self._restore_pending and self._session is not None:
+                self._restore_pending = False
+                await self._show_history(self._session, self.query_one(ChatLog))
             await self._activate_llm_selection(selection)
         finally:
             self._llm_activation_in_progress = False
@@ -907,7 +915,11 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         """Replace the initialization spinner with ``message``."""
         await self._remove_initialization_spinner()
         chat_log = self.query_one("#chat-log", ChatLog)
-        await chat_log.mount(SystemMessage(message))
+        status = SystemMessage(message)
+        if self._status_after_history:
+            status.styles.margin = (1, 0, 0, 0)
+            self._status_after_history = False
+        await chat_log.mount(status)
         chat_log.follow_new_content()
 
     async def _report_session_initialization_failure(self, error: Exception) -> None:
@@ -1004,6 +1016,9 @@ class TabulaflowApp(App[None], inherit_bindings=False):
                     exc_info=(type(exc), exc, exc.__traceback__),
                 )
 
+        if turn_id is None:
+            await render_and_push()
+            return
         task = asyncio.create_task(render_and_push())
         task.add_done_callback(log_background_error)
 
@@ -1235,6 +1250,25 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             self._request_exit()
             return
 
+        if result.action in ("resume", "new_session"):
+            import asyncio
+
+            if result.action == "resume":
+                sessions = await asyncio.to_thread(discover_sessions)
+                chosen = await self.push_screen_wait(ResumeScreen(sessions, self._session_paths))
+                if chosen is None:
+                    return
+                paths, conversation = chosen
+            else:
+                paths, conversation = create_session_paths(), None
+            try:
+                await self._switch_session(session, paths, conversation, chat_log)
+            except Exception as error:
+                await chat_log.mount(
+                    SystemMessage(Text(f"Could not switch session: {_sanitize_exception_message(error)}", style=ERROR))
+                )
+            return
+
         if result.action == "clear":
             await chat_log.remove_children()
             await chat_log.mount(self._banner())
@@ -1357,6 +1391,86 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         self._refresh_bottom_status()
         self._start_llm_activation(selection)
 
+    async def _switch_session(
+        self, previous: AppSession, paths: SessionPaths, conversation: int | None, chat_log: ChatLog
+    ) -> None:
+        from tabulaflow.app.tui.screens.schema import ExplorerState
+
+        if paths == self._session_paths:
+            assert conversation is not None
+            await previous.resume_conversation(conversation)
+            target = previous
+        else:
+            if conversation is None:
+                target = await AppSession.create(
+                    session_paths=paths,
+                    working_dir=self._working_dir,
+                    llm_config=self._app_config.runtime_config,
+                    llm_service_tier=self._llm_service_tier,
+                    enable_schema_cache=self._enable_schema_cache,
+                )
+            else:
+                target = await AppSession.open(
+                    session_paths=paths,
+                    launch_dir=self._launch_dir,
+                    llm_config=self._app_config.runtime_config,
+                    llm_service_tier=self._llm_service_tier,
+                    enable_schema_cache=self._enable_schema_cache,
+                )
+            try:
+                if conversation is not None:
+                    await target.resume_conversation(conversation)
+                    target.list_turns()
+                assert target.working_dir is not None
+                os.chdir(target.working_dir)
+            except BaseException:
+                await target.close()
+                raise
+            self._close_browser_pane()
+            self._session = target
+            self._session_paths = paths
+            self._working_dir = target.working_dir
+            self._pane_dir = paths.runtime_dir / "pane"
+            self._explorer_state = ExplorerState()
+            self._setup_logging()
+            await previous.close()
+            self._ensure_browser_pane()
+        await self._show_command_result(CommandResult(action="clear"), target, chat_log)
+        if target.directory_notice:
+            await chat_log.mount(SystemMessage(Text(target.directory_notice, style="dim")))
+        await self._show_history(target, chat_log)
+        self._start_llm_activation(self._app_config)
+
+    async def _show_history(self, session: AppSession, chat_log: ChatLog) -> None:
+        from tabulaflow.agents.chat import ChatResult, TurnFinished
+        from tabulaflow.agents.chat.input import describe_chat_input
+
+        turns = session.list_turns()
+        self._status_after_history = bool(turns)
+        for turn in turns:
+            question = describe_chat_input(turn.user_input)
+            await chat_log.mount(UserMessage(question))
+            result = ChatResult(text=turn.answer or "", usage=turn.usage)
+            if turn.output_id:
+                try:
+                    result = result.model_copy(update={"output": session.output_store.get_output(turn.output_id)})
+                except (KeyError, ValueError):
+                    await chat_log.mount(SystemMessage(Text("Saved output unavailable", style="dim")))
+            if turn.status != "completed":
+                status = "Failed" if turn.status == "failed" else "Interrupted"
+                await chat_log.mount(SystemMessage(Text(status, style="dim")))
+                result = result.model_copy(update={"text": result.text or status})
+            elif result.text:
+                progress = AgentProgressWidget()
+                await chat_log.mount(progress)
+                await progress.apply(TurnFinished(result=result))
+            try:
+                await self._present_result(session, chat_log, result, question, restored=True)
+            except Exception:
+                logger.warning("Saved result unavailable", exc_info=True)
+                await chat_log.mount(SystemMessage(Text("Saved result unavailable", style="dim")))
+        chat_log.follow_new_content(force=True)
+
     async def _run_agent(
         self,
         question: "ChatInput",
@@ -1416,6 +1530,19 @@ class TabulaflowApp(App[None], inherit_bindings=False):
                 pane.discard_turn(pane_turn_id)
             return  # normal completion always yields a terminal TurnFinished
 
+        await self._present_result(session, chat_log, result, display_text, pane, pane_turn_id)
+
+    async def _present_result(
+        self,
+        session: AppSession,
+        chat_log: ChatLog,
+        result: ChatResult,
+        display_text: str,
+        pane: BrowserPane | None = None,
+        pane_turn_id: int | None = None,
+        *,
+        restored: bool = False,
+    ) -> None:
         try:
             turn_output = session.turn_output(result.output)
             resolved_output = await turn_output.resolve()
@@ -1449,7 +1576,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             # when the user is already composing in the input — yanking
             # focus mid-typing would be hostile.
             inp = self.query_one("#input-bar", HistoryInput)
-            if chat_log.following_tail and not inp.value:
+            if not restored and chat_log.following_tail and not inp.value:
                 result_widget.focus(scroll_visible=False)
 
         chat_log.follow_new_content()
@@ -1462,7 +1589,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
 async def run_tui(
     app_config: AppConfig,
     *,
-    resume_paths: SessionPaths | None = None,
+    resume: str | None = None,
     llm_service_tier: ServiceTier = "default",
     enable_schema_cache: bool = False,
     log_level: int = logging.INFO,
@@ -1471,21 +1598,43 @@ async def run_tui(
     browser_pane_public_url: str | None = None,
 ) -> None:
     """Launch the Textual TUI app."""
-    app = TabulaflowApp(
-        app_config=app_config,
-        session_paths=resume_paths or create_session_paths(),
-        working_dir=Path.cwd(),
-        llm_service_tier=llm_service_tier,
-        enable_schema_cache=enable_schema_cache,
-        log_level=log_level,
-        browser_pane_host=browser_pane_host,
-        browser_pane_port=browser_pane_port,
-        browser_pane_public_url=browser_pane_public_url,
-    )
-    await run_app_session(app, resume=resume_paths is not None)
+    while True:
+        resume_paths = None
+        conversation_id = None
+        if resume == "":
+            sessions = discover_sessions()
+            if not sessions:
+                print("No saved sessions. Start a new one with tabulaflow.")
+                return
+            selected = await ResumePicker(sessions).run_async()
+            if selected is None:
+                return
+            resume_paths, conversation_id = selected
+        elif resume is not None:
+            try:
+                resume_paths = session_paths_for_id(resume)
+            except ValueError as error:
+                raise ResumeError("Invalid session ID. Use tabulaflow -r to list saved sessions.") from error
+        app = TabulaflowApp(
+            app_config=app_config,
+            session_paths=resume_paths or create_session_paths(),
+            working_dir=Path.cwd(),
+            llm_service_tier=llm_service_tier,
+            enable_schema_cache=enable_schema_cache,
+            log_level=log_level,
+            browser_pane_host=browser_pane_host,
+            browser_pane_port=browser_pane_port,
+            browser_pane_public_url=browser_pane_public_url,
+        )
+        try:
+            await run_app_session(app, resume=resume_paths is not None, conversation_id=conversation_id)
+            return
+        except SessionInUseError:
+            if resume != "":
+                raise
 
 
-async def run_app_session(app: TabulaflowApp, *, resume: bool = False) -> None:
+async def run_app_session(app: TabulaflowApp, *, resume: bool = False, conversation_id: int | None = None) -> None:
     """Run the TUI and release its session on exit."""
     try:
         if resume:
@@ -1498,9 +1647,10 @@ async def run_app_session(app: TabulaflowApp, *, resume: bool = False) -> None:
             )
             assert app._session.working_dir is not None
             app._working_dir = app._session.working_dir
-            with chdir(app._working_dir):
-                await app.run_async(mouse=True)
-        else:
+            if conversation_id is not None:
+                await app._session.resume_conversation(conversation_id)
+            app._restore_pending = True
+        with chdir(app._working_dir if resume else Path.cwd()):
             await app.run_async(mouse=True)
     finally:
         try:

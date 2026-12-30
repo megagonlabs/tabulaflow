@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 COMMAND_PREFIX = "/"
 
 
-CommandAction = Literal["quit", "clear", "open_config"]
+CommandAction = Literal["quit", "clear", "open_config", "resume", "new_session"]
 
 
 @dataclass(frozen=True)
@@ -296,11 +296,9 @@ async def _connect_command(
     except Exception as e:
         safe_sources = [safe_source_label(item) for item in command.sources]
         source_label = ", ".join(repr(item) for item in safe_sources)
-        detail = connection_error_detail(command.sources[0], e) if len(command.sources)==1 else type(e).__name__
+        detail = connection_error_detail(command.sources[0], e) if len(command.sources) == 1 else type(e).__name__
         return CommandResult(
-            output=Text.from_markup(
-                f"[{ERROR}]Failed to connect {escape(source_label)}:[/] {escape(detail)}"
-            )
+            output=Text.from_markup(f"[{ERROR}]Failed to connect {escape(source_label)}:[/] {escape(detail)}")
         )
 
     definition = (
@@ -340,6 +338,14 @@ async def _cmd_disconnect(args: list[str], session: AppSession) -> CommandResult
         return CommandResult(output=Text.from_markup(f"[{ERROR}]No connection named:[/] {escape(alias)}"))
 
 
+async def _cmd_resume(args: list[str], session: AppSession) -> CommandResult:
+    return CommandResult(action="resume")
+
+
+async def _cmd_new_session(args: list[str], session: AppSession) -> CommandResult:
+    return CommandResult(action="new_session")
+
+
 async def _cmd_config(args: list[str], session: AppSession) -> CommandResult:
     return CommandResult(action="open_config")
 
@@ -349,6 +355,8 @@ _COMMANDS: dict[str, tuple[CommandHandler, str]] = {
     "/exit": (_cmd_exit, "Exit the chat"),
     "/clear": (_cmd_clear, "Start a new conversation in the same workspace"),
     "/config": (_cmd_config, "Open the config panel"),
+    "/resume": (_cmd_resume, "Resume a saved conversation"),
+    "/new-session": (_cmd_new_session, "Start a new session with an empty workspace"),
     "/connect": (_cmd_connect, "Connect a data source: /connect <source...> \\[--alias alias]"),
     "/disconnect": (_cmd_disconnect, "Remove a data source from this session: /disconnect \\[alias]"),
 }
