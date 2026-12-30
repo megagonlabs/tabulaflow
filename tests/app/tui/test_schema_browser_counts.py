@@ -68,6 +68,9 @@ async def wait_for_table_open(screen: SchemaBrowserScreen) -> None:
 
 async def browse_table(screen: SchemaBrowserScreen, name: str | None = None) -> None:
     if name is not None:
+        ready = asyncio.Event()
+        screen.call_after_refresh(ready.set)
+        await asyncio.wait_for(ready.wait(), 5)
         screen.query_one(Tree).select_node(table_node(screen, name))
     screen.action_browse_table()
     await wait_for_table_open(screen)
@@ -261,8 +264,7 @@ async def test_count_supports_read_only_views_with_quoted_names(connector: SQLCo
     async with app.run_test() as pilot:
         screen = app.query_one(SchemaBrowserScreen)
         node = table_node(screen, "items view")
-        screen.query_one(Tree).select_node(node)
-        await browse_table(screen)
+        await browse_table(screen, "items view")
         await app.workers.wait_for_complete()
         preview = app.screen
         assert isinstance(preview, DataBrowserScreen)
@@ -391,8 +393,7 @@ async def test_sort_applies_to_whole_table_with_composite_key_tiebreaker(connect
     app = make_app(connector)
     async with app.run_test() as pilot:
         schema = app.query_one(SchemaBrowserScreen)
-        schema.query_one(Tree).select_node(table_node(schema, "keyed"))
-        await browse_table(schema)
+        await browse_table(schema, "keyed")
         await app.workers.wait_for_complete()
         screen = app.screen
         assert isinstance(screen, DataBrowserScreen)

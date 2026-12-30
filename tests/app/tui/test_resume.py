@@ -12,7 +12,7 @@ from tabulaflow.app.config import AppConfig
 from tabulaflow.app.tui import app as tui
 from tabulaflow.app.paths import create_session_paths
 from tabulaflow.app.session_store import SessionStore
-from tabulaflow.app.tui.screens.resume import ResumePicker, ResumeScreen
+from tabulaflow.app.tui.screens.resume import ResumePicker, ResumeScreen, Selection
 from tabulaflow.data.source import ManualReconnect
 
 
@@ -44,7 +44,7 @@ async def test_startup_refreshes_after_lock_race(tmp_path: Path, monkeypatch: py
     lock = FileLock(paths.root / "session.lock")
     seen = []
 
-    async def select(picker: ResumePicker):
+    async def select(picker: ResumePicker) -> Selection | None:
         session = picker.sessions[0]
         seen.append(session.in_use)
         if len(seen) == 1:
