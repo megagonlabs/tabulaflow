@@ -31,7 +31,7 @@ class _FakeSession:
     def note_event(self, description: str) -> None:
         self.events.append(description)
 
-    def reset_conversation(self) -> None:
+    async def reset_conversation(self) -> None:
         self.conversation_reset = True
 
 

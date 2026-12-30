@@ -222,6 +222,11 @@ def _format_agent_turn_failure(error: Exception, *, model: str | None = None) ->
     provider_suffix = _model_provider_suffix(model)
     is_model_failure = _is_model_request_failure(chain)
     status_code = _http_status_code(chain) if is_model_failure else None
+    if model and model.startswith("claude-agent:"):
+        if status_code == 401:
+            return "Claude Code sign-in required. Select Anthropic → Claude subscription in /config."
+        if status_code == 429:
+            return "Claude usage limit reached. Wait for your plan to reset or switch provider in /config."
     if status_code is not None:
         return (
             f"Model provider{provider_suffix} request failed (HTTP {status_code}): {_http_failure_detail(status_code)}"
@@ -854,8 +859,6 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             self._llm_activation_in_progress = False
 
     async def _activate_llm_selection(self, selection: AppConfig) -> None:
-        import asyncio
-
         self._app_config = selection
         config = selection.runtime_config
         if self._session is None:
@@ -867,7 +870,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             await self._report_session_initialization_failure(error)
             return
         if config is None:
-            session.activate_llm_config(None)
+            await session.activate_llm_config(None)
             if selection.llm is None and selection.llm_enabled:
                 await self._remove_initialization_spinner()
                 self.run_worker(self._connect_first_model(selection), exclusive=True, group="first-model")
@@ -876,7 +879,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             return
         await self._show_initialization_spinner("Initializing agent...")
         try:
-            keys = await asyncio.to_thread(session.activate_llm_config, config)
+            keys = await session.activate_llm_config(config)
         except Exception as error:
             logger.exception("LLM configuration initialization failed")
             await self._finish_llm_activation(selection, result=error)
@@ -894,7 +897,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         )
         if selection is None:
             await self._publish_initialization_status(_NO_MODEL_STATUS)
-        self._apply_llm_selection(selection)
+        await self._apply_llm_selection(selection)
 
     async def _show_initialization_spinner(self, label: str) -> None:
         if self._initialization_spinner is not None:
@@ -1376,7 +1379,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
         input_bar.disabled = False
         input_bar.focus()
 
-    def _apply_llm_selection(self, selection: AppConfig | None) -> None:
+    async def _apply_llm_selection(self, selection: AppConfig | None) -> None:
         self.call_after_refresh(self.query_one("#input-bar", HistoryInput).focus)
         if selection is None:
             return
@@ -1386,7 +1389,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             raise RuntimeError("Config closed before the session was initialized.")
         activate_connections(selection.connection_preferences, selection.endpoint_connections)
         if selection.llm_config is not None:
-            session.apply_llm_request_rate(selection.llm_config.requests_per_minute)
+            session.apply_llm_request_rate(selection.requests_per_minute)
         session.select_llm_config(selection.runtime_config)
         self._app_config = selection
         save_app_config(selection)
@@ -1543,7 +1546,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
             # Build the detail as plain text (not interpolated into markup) so a
             # ``[...]`` in the exception message can't be parsed as a markup tag.
             error_text = Text.from_markup(f"[{ERROR}]Agent turn failed:[/] ")
-            config = self._app_config.llm_config
+            config = self._app_config.runtime_config
             error_text.append(_format_agent_turn_failure(e, model=config.main.model if config is not None else None))
             msg = SystemMessage(error_text)
             await chat_log.mount(msg)

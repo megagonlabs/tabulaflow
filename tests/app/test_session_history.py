@@ -61,7 +61,7 @@ async def test_resume_then_clear(tmp_path: Path) -> None:
             assert encode_messages(state.context) == encode_messages(restored._context_messages)
             assert "source changed" in encode_messages(restored._context_messages)
             previous = store.active_conversation
-            restored.reset_conversation()
+            await restored.reset_conversation()
             assert restored.last_usage is None
             assert previous.id != store.active_conversation.id
             assert len(previous.list_turns()) == 3
@@ -183,7 +183,7 @@ async def test_storage_failure_does_not_publish(tmp_path: Path) -> None:
                 await chat.run("question")
             assert store.active_conversation.list_turns()[0].status == "running"
             with pytest.raises(sqlite3.IntegrityError):
-                chat.reset_conversation()
+                await chat.reset_conversation()
             state = store.active_conversation.load_conversation()
             assert state is not None and chat._context_messages == old == state.context
             assert store.active_conversation.list_turns()

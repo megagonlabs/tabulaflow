@@ -31,12 +31,12 @@ def test_chat_session_constructor_is_keyword_only_and_state_is_read_only() -> No
         agent.model = "other"  # type: ignore[misc]
 
 
-def test_activate_llm_profile_failure_is_transactional(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_activate_llm_profile_failure_is_transactional(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     agent = ChatSession(registry=DataConnectorRegistry(), model="test", reasoning="medium")
     runtime_agent = agent._pydantic_ai_agent
     with pytest.raises(Exception, match="ANTHROPIC_API_KEY"):
-        agent.activate_llm_profile(
+        await agent.activate_llm_profile(
             model="anthropic:claude-sonnet-4-5-20250929",
             reasoning="high",
             subagent_model=agent.subagent_model,
@@ -49,7 +49,7 @@ def test_activate_llm_profile_failure_is_transactional(monkeypatch: pytest.Monke
     assert agent._pydantic_ai_agent is runtime_agent
 
 
-def test_subagent_failure_does_not_partially_switch_main_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_subagent_failure_does_not_partially_switch_main_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     agent = ChatSession(
@@ -62,7 +62,7 @@ def test_subagent_failure_does_not_partially_switch_main_profile(monkeypatch: py
     runtime_agent = agent._pydantic_ai_agent
 
     with pytest.raises(Exception, match="ANTHROPIC_API_KEY"):
-        agent.activate_llm_profile(
+        await agent.activate_llm_profile(
             model="openai:gpt-5.4-mini",
             reasoning="high",
             subagent_model="anthropic:claude-sonnet-4-5-20250929",
@@ -77,7 +77,7 @@ def test_subagent_failure_does_not_partially_switch_main_profile(monkeypatch: py
     assert agent._pydantic_ai_agent is runtime_agent
 
 
-def test_activate_llm_profile_preserves_conversation_state(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_activate_llm_profile_preserves_conversation_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
     agent = ChatSession(
         registry=DataConnectorRegistry(),
@@ -92,7 +92,7 @@ def test_activate_llm_profile_preserves_conversation_state(monkeypatch: pytest.M
     tools = agent._tools
     runtime_agent = agent._pydantic_ai_agent
 
-    keys = agent.activate_llm_profile(
+    keys = await agent.activate_llm_profile(
         model="openai:gpt-5.4-mini",
         reasoning="high",
         subagent_model="openai:gpt-5-mini",
@@ -233,7 +233,7 @@ def test_chat_session_tool_list_includes_file_tools_for_every_model(
     assert "apply_patch" in gpt_tools
 
 
-def test_chat_session_file_tool_list_is_stable_across_model_switch(
+async def test_chat_session_file_tool_list_is_stable_across_model_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
@@ -252,7 +252,7 @@ def test_chat_session_file_tool_list_is_stable_across_model_switch(
     assert "edit_file" not in initial_tools
     assert "apply_patch" in initial_tools
 
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="openai:gpt-5",
         reasoning="medium",
         subagent_model=agent.subagent_model,
@@ -264,7 +264,7 @@ def test_chat_session_file_tool_list_is_stable_across_model_switch(
     assert "edit_file" not in gpt_tools
     assert "apply_patch" in gpt_tools
 
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="test",
         reasoning="medium",
         subagent_model=agent.subagent_model,
@@ -277,7 +277,7 @@ def test_chat_session_file_tool_list_is_stable_across_model_switch(
     assert "apply_patch" in non_gpt_tools
 
 
-def test_apply_patch_capability_controls_tool_schema(tmp_path: Path) -> None:
+async def test_apply_patch_capability_controls_tool_schema(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     agent = ChatSession(
@@ -293,7 +293,7 @@ def test_apply_patch_capability_controls_tool_schema(tmp_path: Path) -> None:
     assert "edit_file" in initial_tools
     assert "apply_patch" not in initial_tools
 
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="test",
         reasoning="medium",
         subagent_model=agent.subagent_model,
@@ -305,7 +305,7 @@ def test_apply_patch_capability_controls_tool_schema(tmp_path: Path) -> None:
     assert "edit_file" not in enabled_tools
     assert _last_note(agent) == "[system: apply_patch is now available and replaces edit_file.]"
 
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="test",
         reasoning="medium",
         subagent_model=agent.subagent_model,
@@ -354,7 +354,7 @@ def test_session_facts_are_history_not_system_instructions(tmp_path: Path, monke
     assert f"Today's date: {date.today().isoformat()}" in startup_note
 
 
-def test_activate_llm_profile_notes_model_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_activate_llm_profile_notes_model_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
     project = tmp_path / "project"
     project.mkdir()
@@ -365,7 +365,7 @@ def test_activate_llm_profile_notes_model_change(tmp_path: Path, monkeypatch: py
         working_dir=project,
     )
 
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="openai:gpt-5",
         reasoning="medium",
         subagent_model=agent.subagent_model,
@@ -374,7 +374,7 @@ def test_activate_llm_profile_notes_model_change(tmp_path: Path, monkeypatch: py
     )
     assert _last_note(agent) == ("[system: you are now powered by gpt-5 instead of test.]")
 
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="test",
         reasoning="medium",
         subagent_model=agent.subagent_model,
@@ -385,7 +385,7 @@ def test_activate_llm_profile_notes_model_change(tmp_path: Path, monkeypatch: py
 
     # Effort- or subagent-only changes don't alter the main agent's context: no note.
     history_len = len(agent._context_messages)
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="test",
         reasoning="high",
         subagent_model="openai:gpt-5.4-mini",
@@ -395,11 +395,11 @@ def test_activate_llm_profile_notes_model_change(tmp_path: Path, monkeypatch: py
     assert len(agent._context_messages) == history_len
 
 
-def test_model_change_note_without_file_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_change_note_without_file_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
     agent = ChatSession(registry=DataConnectorRegistry(), model="test", reasoning="medium")
 
-    agent.activate_llm_profile(
+    await agent.activate_llm_profile(
         model="openai:gpt-5",
         reasoning="medium",
         subagent_model=agent.subagent_model,
@@ -557,7 +557,7 @@ async def test_subagent_profile_wires_tools(tmp_path: Path, monkeypatch: pytest.
         assert agent._tools.add_canonical_name.max_concurrency == 100
 
         agent._tools.get_data_source_document._document_cache["cached"] = cast(Any, (workspace, "old summary"))
-        agent.activate_llm_profile(
+        await agent.activate_llm_profile(
             model=agent.model,
             reasoning=agent.reasoning,
             subagent_model="openai:gpt-5.4-mini",
@@ -590,7 +590,7 @@ async def test_subagent_profile_wires_tools(tmp_path: Path, monkeypatch: pytest.
         await workspace.close_async()
 
 
-def test_unchanged_profile_rebuilds_main_runtime_with_current_credentials(
+async def test_unchanged_profile_rebuilds_main_runtime_with_current_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test123456789ab4x")
@@ -608,7 +608,7 @@ def test_unchanged_profile_rebuilds_main_runtime_with_current_credentials(
     from tabulaflow.agents.runtime import invalidate_model_cache
 
     invalidate_model_cache()
-    keys = agent.activate_llm_profile(
+    keys = await agent.activate_llm_profile(
         model=agent.model,
         reasoning=agent.reasoning,
         subagent_model=agent.subagent_model,

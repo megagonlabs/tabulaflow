@@ -55,7 +55,7 @@ Reusing a directory does not restore a conversation or its results. To keep
 analytical outputs, supply a [persistent output store](../structured-outputs.md#revisit-an-analysis).
 
 For interruption, cancel and await the task consuming the stream before
-starting another turn. `reset_conversation()` clears conversation context
+starting another turn. `await chat.reset_conversation()` clears conversation context
 while keeping connectors and stored outputs. Automatic context compaction
 is enabled by default; pass `compaction=None` to disable it.
 

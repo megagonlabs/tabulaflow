@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import ExitStack, suppress
+from contextlib import AsyncExitStack, ExitStack, suppress
 from datetime import date
 from importlib.resources import files
 import logging
@@ -31,7 +31,16 @@ from tabulaflow.agents.tools.browser.tool import (
 )
 from tabulaflow._paths import SessionPaths, prepare_session_dirs
 from tabulaflow.output.formatting import format_connector_summary
-from tabulaflow.agents.llm import ReasoningLevel, ServiceTier, make_agent, make_model_settings, model_label
+from tabulaflow.agents.llm import (
+    ReasoningLevel,
+    ServiceTier,
+    make_agent,
+    make_model_settings,
+    model_label,
+    model_api_key,
+    default_fanout_concurrency,
+    keeps_agent_open,
+)
 from tabulaflow.agents.chat.events import (
     ChatEvent,
     ChatResult,
@@ -119,6 +128,7 @@ class ChatSession:
         service_tier: Optional provider service tier.
         subagent_model: Model used by fan-out and extraction helpers.
         subagent_reasoning: Reasoning level for helper models.
+        fanout_concurrency: Workers per fan-out. Defaults to 2 for Claude Code and 200 otherwise.
         use_apply_patch: Use ``apply_patch`` instead of ``edit_file`` when filesystem tools are available.
         extra_instructions: Instructions appended to the fixed baseline prompt.
         record_trajectories: Save diagnostic conversation traces under ``session_dir``.
@@ -142,7 +152,7 @@ class ChatSession:
         service_tier: ServiceTier | None = None,
         subagent_model: str = DEFAULT_SUBAGENT_MODEL,
         subagent_reasoning: ReasoningLevel = DEFAULT_SUBAGENT_REASONING,
-        fanout_concurrency: int = 200,
+        fanout_concurrency: int | None = None,
         use_apply_patch: bool = False,
         extra_instructions: str | None = None,
         record_trajectories: bool = False,
@@ -181,7 +191,7 @@ class ChatSession:
         self._context_messages: list[ModelMessage] = []
         self._transcript_messages: list[ModelMessage] = []
         self._system_prompt = _SYSTEM_PROMPT
-        self._pydantic_ai_agent: Agent[object, str] | None = None
+        self._agent_lease: AsyncExitStack | None = None
         self._running = False
         self._active_emit: Callable[[ChatEvent], None] | None = None
 
@@ -243,18 +253,27 @@ class ChatSession:
         """Whether the active profile uses ``apply_patch`` instead of ``edit_file``."""
         return self._use_apply_patch
 
-    def set_fanout_concurrency(self, value: int) -> None:
+    @property
+    def _worker_limit(self) -> int:
+        if self._fanout_concurrency is not None:
+            return self._fanout_concurrency
+        return default_fanout_concurrency(self.subagent_model)
+
+    def set_fanout_concurrency(self, value: int | None) -> None:
         """Apply a concurrency limit to subsequent fan-out tool calls."""
-        if value <= 0:
+        if value is not None and value <= 0:
             raise ValueError("fanout concurrency must be greater than 0")
         self._fanout_concurrency = value
+        self._apply_execution_limits()
+
+    def _apply_execution_limits(self) -> None:
         for tool in (
             self._tools.run_subagent_for_each_row,
             self._tools.extract_rows_from_documents,
             self._tools.add_canonical_name,
         ):
             if tool is not None:
-                tool.apply_execution_limits(max_concurrency=value)
+                tool.apply_execution_limits(max_concurrency=self._worker_limit)
 
     @property
     def last_usage(self) -> Usage | None:
@@ -305,7 +324,7 @@ class ChatSession:
                 message_store=self._message_store,
                 subagent_llm=self.subagent_model,
                 model_settings=self._subagent_model_settings(),
-                max_concurrency=self._fanout_concurrency,
+                max_concurrency=self._worker_limit,
                 store_metadata=True,
                 trajectory_log_dir=subagent_dir,
             )
@@ -313,7 +332,7 @@ class ChatSession:
                 self._workspace,
                 subagent_llm=self.subagent_model,
                 model_settings=self._subagent_model_settings(),
-                max_concurrency=self._fanout_concurrency,
+                max_concurrency=self._worker_limit,
                 trajectory_log_dir=subagent_dir,
             )
 
@@ -369,7 +388,7 @@ class ChatSession:
             add_canonical_name=AddCanonicalNameTool(
                 subagent_llm=self.subagent_model,
                 model_settings=self._subagent_model_settings(),
-                max_concurrency=self._fanout_concurrency,
+                max_concurrency=self._worker_limit,
                 trajectory_log_dir=subagent_dir,
             ),
             render_chart=RenderChartTool(output_store=self._output_store),
@@ -419,34 +438,6 @@ class ChatSession:
         """The live output store — results the agent's answers reference."""
         return self._output_store
 
-    @staticmethod
-    def _unwrap_model(model: object) -> object:
-        """Return the provider model beneath tabulaflow/pydantic-ai wrappers."""
-        from pydantic_ai.models.wrapper import WrapperModel
-
-        while isinstance(model, WrapperModel):
-            model = model.wrapped
-        return model
-
-    def _unwrapped_model(self) -> Any | None:
-        """The live provider model beneath tabulaflow's wrappers, or None."""
-        if self._pydantic_ai_agent is None:
-            return None
-        return self._unwrap_model(self._pydantic_ai_agent.model)
-
-    def _subagent_provider_model(self, model: str) -> object:
-        """Construct ``model`` as a subagent provider model for introspection."""
-        return self._unwrap_model(make_agent(model).model)
-
-    @staticmethod
-    def _api_key_from_model(model: object | None) -> str | None:
-        from pydantic_ai.providers.openai_codex import OpenAICodexProvider
-
-        if isinstance(getattr(model, "provider", None), OpenAICodexProvider):
-            return None
-        key = getattr(getattr(model, "client", None), "api_key", None)
-        return key if isinstance(key, str) and key else None
-
     def resolve_api_keys(self) -> tuple[str | None, str | None]:
         """Resolve API keys for the configured main and subagent providers.
 
@@ -456,10 +447,12 @@ class ChatSession:
         profile as one readiness boundary. No network request is made. Returned
         values are raw credentials for trusted host integration and must not be logged.
         """
-        return (
-            self._api_key_from_model(self._unwrapped_model()),
-            self._api_key_from_model(self._subagent_provider_model(self.subagent_model)),
-        )
+        return self._profile_keys(self._pydantic_ai_agent, self.model, self.subagent_model)
+
+    @staticmethod
+    def _profile_keys(agent: Agent[object, str], model: str, subagent_model: str) -> tuple[str | None, str | None]:
+        key = model_api_key(agent.model)
+        return key, key if model == subagent_model else model_api_key(subagent_model)
 
     def _thinking_settings(self) -> ModelSettings:
         """Return the shared provider-specific settings for the interactive model."""
@@ -512,7 +505,7 @@ class ChatSession:
             if isinstance(tool, LLMProfileTool):
                 tool.apply_llm_profile(llm=model, model_settings=model_settings)
 
-    def activate_llm_profile(
+    async def activate_llm_profile(
         self,
         *,
         model: str,
@@ -545,12 +538,11 @@ class ChatSession:
         """
         if self._running:
             raise RuntimeError("cannot change the LLM profile during an active turn")
-        runtime_agent = self._make_agent(model, use_apply_patch=use_apply_patch)
-        subagent_provider_model = self._subagent_provider_model(subagent_model)
-        keys = (
-            self._api_key_from_model(self._unwrap_model(runtime_agent.model)),
-            self._api_key_from_model(subagent_provider_model),
-        )
+        reuse_agent = keeps_agent_open(model) and model == self.model and use_apply_patch == self.use_apply_patch
+        agent = self._pydantic_ai_agent if reuse_agent else self._make_agent(model, use_apply_patch=use_apply_patch)
+        keys = self._profile_keys(agent, model, subagent_model)
+        if not reuse_agent:
+            await self.suspend()
 
         previous_model = self.model
         previous_use_apply_patch = self.use_apply_patch
@@ -571,8 +563,10 @@ class ChatSession:
         self._reasoning = reasoning
         self._subagent_model = subagent_model
         self._subagent_reasoning = subagent_reasoning
+        if self._fanout_concurrency is None:
+            self._apply_execution_limits()
         self._use_apply_patch = use_apply_patch
-        self._pydantic_ai_agent = runtime_agent
+        self._pydantic_ai_agent = agent
         if model != previous_model or use_apply_patch != previous_use_apply_patch:
             self._note_profile_change(
                 previous_model,
@@ -662,10 +656,11 @@ class ChatSession:
             messages.append(self._event_message(description))
         return messages
 
-    def reset_conversation(self) -> None:
+    async def reset_conversation(self) -> None:
         """Start a fresh conversation without deleting saved history or changing the environment."""
         if self._running:
             raise RuntimeError("cannot reset conversation while a turn is running")
+        await self.suspend()
         initial = self._initial_messages()
         if self._conversation_store is not None:
             self._conversation_store = self._conversation_store.start_new(initial)
@@ -674,13 +669,23 @@ class ChatSession:
         self._transcript_messages = initial.copy()
         self._last_usage = None
 
+    async def suspend(self) -> None:
+        """Release the model's live execution context without dropping history."""
+        if self._running:
+            raise RuntimeError("cannot suspend a session during an active turn")
+        lease, self._agent_lease = self._agent_lease, None
+        if lease is not None:
+            await lease.aclose()
+
     async def aclose(self) -> None:
         """Release session-scoped resources, including active shell jobs."""
-        try:
+        if self._running:
+            raise RuntimeError("cannot close a session during an active turn")
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(self._resources.close)
             if self._tools.bash is not None:
-                await self._tools.bash.close()
-        finally:
-            self._resources.close()
+                cleanup.push_async_callback(self._tools.bash.close)
+            await self.suspend()
 
     async def __aenter__(self) -> Self:
         return self
@@ -806,7 +811,10 @@ class ChatSession:
 
         emit = queue.put_nowait
 
-        assert self._pydantic_ai_agent is not None
+        if self._agent_lease is None and keeps_agent_open(self.model):
+            lease = AsyncExitStack()
+            await lease.enter_async_context(self._pydantic_ai_agent)
+            self._agent_lease = lease
 
         question = question if isinstance(question, str) else list(question)
         if self._resumed:
@@ -929,7 +937,6 @@ class ChatSession:
         if estimate_context_tokens(self._context_messages, question) <= config.trigger_tokens:
             return
 
-        assert self._pydantic_ai_agent is not None
         checkpoint_request = checkpoint_prompt(config)
         emit = self._active_emit
         if emit is not None:

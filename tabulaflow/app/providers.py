@@ -10,11 +10,14 @@ from typing import TypeAlias
 from tabulaflow.agents.kimi import KIMI_CODE_CHINA_BASE_URL, KIMI_CODE_GLOBAL_BASE_URL, MOONSHOTAI_DEFAULT_BASE_URL
 from tabulaflow.app.config import (
     ChatGPTPreference,
+    ClaudeCodePreference,
     ConnectionPreference,
     EndpointConnection,
 )
 
 CHATGPT_ACCOUNT_LABEL = "ChatGPT account"
+
+CLAUDE_SUBSCRIPTION_MODELS = ("anthropic:claude-opus-5-5", "anthropic:claude-sonnet-5-5", "anthropic:claude-fable-5-2")
 
 KIMI_SUBSCRIPTION_MODELS = (
     "moonshotai:k3.1-pro",
@@ -78,6 +81,7 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         "Anthropic",
         ("anthropic",),
         ("ANTHROPIC_API_KEY",),
+        connect_hint="Claude subscription or API key",
         recommended_main_models=("anthropic:claude-opus-5-5",),
     ),
     ProviderSpec(
@@ -214,7 +218,7 @@ def connection_lists_models(provider_id: str, preferences: Mapping[str, Connecti
     return provider_id == "vllm" or isinstance(preferences.get(provider_id), ChatGPTPreference)
 
 
-ConnectionRoute: TypeAlias = tuple[str, ProviderConnectionSpec | None, ChatGPTPreference | None]
+ConnectionRoute: TypeAlias = tuple[str, ProviderConnectionSpec | None, ChatGPTPreference | ClaudeCodePreference | None]
 
 
 def connection_route(
@@ -222,10 +226,10 @@ def connection_route(
     preferences: Mapping[str, ConnectionPreference],
     endpoints: Mapping[str, EndpointConnection],
 ) -> ConnectionRoute:
-    """Identify what serves a provider's models: the provider, its endpoint connection, and any ChatGPT account."""
+    """Identify what serves a provider's models: the provider, its endpoint connection, and any subscription."""
     preference = preferences.get(provider_id)
-    chatgpt = preference if isinstance(preference, ChatGPTPreference) else None
-    return provider_id, resolve_provider_connection(provider_spec(provider_id), endpoints), chatgpt
+    subscription = preference if isinstance(preference, (ChatGPTPreference, ClaudeCodePreference)) else None
+    return provider_id, resolve_provider_connection(provider_spec(provider_id), endpoints), subscription
 
 
 def connection_label(
@@ -236,4 +240,6 @@ def connection_label(
     """Name the route serving a provider's models, such as its subscription or region."""
     if isinstance(preference, ChatGPTPreference):
         return CHATGPT_ACCOUNT_LABEL
+    if isinstance(preference, ClaudeCodePreference):
+        return "Claude subscription"
     return connection.label if connection is not None else provider.name

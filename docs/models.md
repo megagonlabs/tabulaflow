@@ -9,10 +9,12 @@ parallel work. Connect a provider once, and TabulaFlow remembers it.
 The first time you run `tabulaflow`, it asks you to connect a model. Choose a
 provider, then paste an API key, sign in, or enter a server URL.
 
-!!! tip "Use your ChatGPT or Kimi plan"
-    Choose **OpenAI**, then **Sign in with ChatGPT**; free plans work too. Or
-    choose **Kimi (Moonshot AI)**, then a **Kimi subscription** connection, and
-    paste your Kimi Code membership key.
+!!! tip "Use your ChatGPT, Claude, or Kimi plan"
+    - **ChatGPT:** Choose **OpenAI → Sign in with ChatGPT**. Free plans work too.
+    - **Claude:** Choose **Anthropic**, then **Claude subscription** if you're already signed in to Claude Code, or **Sign in with Claude**. Your plan must include Claude Code.
+    - **Kimi:** Choose **Kimi (Moonshot AI) → Kimi subscription** for your region and paste your Kimi Code membership key.
+
+    Requests from subagents also count toward your plan's usage limits.
 
 Without a model, you can still connect data and browse it in the
 [Data Explorer](app/connecting-data.md): choose **No model**. Run `/config`
@@ -48,7 +50,8 @@ Run `/config` to change the models and how they run:
 | Model | Leads the conversation and plans tool use |
 | Subagent model | Runs parallel extraction, classification, and other row-wise work. **Auto** uses a lighter partner of the main model when there is one, or the main model itself |
 | Effort, Subagent effort | Reasoning effort, from `minimal` to `xhigh` |
-| Request limit | Caps the request rate to stay within provider limits |
+| Parallel subagents | Limits workers per parallel task. **Auto** uses 2 with Claude Code or scales with the request limit (50 at 300/min). Changing connections resets it to **Auto**. |
+| Request limit | Caps model requests per minute. Hidden and disabled when both models use Claude Code. |
 
 Models are listed from the current provider. To use a model that is not listed,
 type its name.
@@ -85,18 +88,18 @@ export ANTHROPIC_API_KEY="your-api-key"
     ```
 
 With [`tabulaflow-slim`](library/quick-start.md#install-only-what-you-need), install
-the provider's extra: `openai`, `anthropic`, `google`, `xai`, `groq`, `mistral`,
+the provider's extra: `openai`, `anthropic`, `claude-agent`, `google`, `xai`, `groq`, `mistral`,
 or `bedrock`. The `openai` extra also covers OpenAI-compatible providers such
 as DeepSeek and OpenRouter. Use `google` for Gemini on Google Cloud, and both
 `openai` and `bedrock` for Bedrock Mantle.
 
 ## Supported providers
 
-| Provider | Connect in the app | Environment variables | Model prefix |
+| Provider | Connect in the app | Python and research CLI | Model prefix |
 | --- | --- | --- | --- |
 | [Alibaba Cloud Model Studio](https://pydantic.dev/docs/ai/models/openai/#alibaba-cloud-model-studio-dashscope) | API key | `ALIBABA_API_KEY` or `DASHSCOPE_API_KEY` | `alibaba:` |
 | [Amazon Bedrock](https://pydantic.dev/docs/ai/models/bedrock/) | Environment variables only | AWS credential chain and `AWS_DEFAULT_REGION`, or `AWS_BEARER_TOKEN_BEDROCK` | `bedrock:` |
-| [Anthropic](https://pydantic.dev/docs/ai/models/anthropic/) | API key | `ANTHROPIC_API_KEY` | `anthropic:` |
+| [Anthropic](https://pydantic.dev/docs/ai/models/anthropic/) | Claude subscription or API key | `ANTHROPIC_API_KEY`, or [`claude auth login`](https://pydantic.dev/docs/ai/models/claude-agent/) for a subscription | `anthropic:`, or `claude-agent:` for a subscription |
 | [Azure OpenAI](https://pydantic.dev/docs/ai/models/openai/#azure-ai-foundry) | Environment variables only | `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT`; `OPENAI_API_VERSION` for versioned endpoints | `azure:` |
 | [Cerebras](https://pydantic.dev/docs/ai/models/cerebras/) | API key | `CEREBRAS_API_KEY` | `cerebras:` |
 | [Crusoe](https://pydantic.dev/docs/ai/models/crusoe/) | API key | `CRUSOE_API_KEY` | `crusoe:` |

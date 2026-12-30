@@ -8,8 +8,7 @@ from pydantic_ai.exceptions import UserError
 from pydantic_ai.models.openai_codex import OpenAICodexModel
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexCredentialSource
 
-from tabulaflow.agents.chat.session import ChatSession
-from tabulaflow.agents.llm import _build_base, make_model_settings, uses_openai_responses
+from tabulaflow.agents.llm import _build_base, make_model_settings, model_api_key, uses_openai_responses
 from tabulaflow.agents.runtime import (
     _reset_agent_runtime_for_tests,
     set_openai_codex_credentials,
@@ -41,7 +40,7 @@ def test_selected_credentials_serve_openai_codex_models() -> None:
     assert isinstance(model, OpenAICodexModel)
     assert model.model_name == "gpt-5.6-sol"
     assert model.provider._credential_source is source  # type: ignore[union-attr]
-    assert ChatSession._api_key_from_model(model) is None
+    assert model_api_key(model) is None
 
 
 def test_openai_codex_models_default_to_the_codex_cli_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

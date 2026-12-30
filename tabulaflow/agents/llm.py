@@ -16,7 +16,7 @@ import asyncio
 import re
 from collections.abc import Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, AsyncIterator, TypeVar, cast, overload
 
 from aiolimiter import AsyncLimiter
@@ -42,10 +42,14 @@ __all__ = [
     "ReasoningEffort",
     "ReasoningLevel",
     "ServiceTier",
+    "default_fanout_concurrency",
     "embedding_throttle",
+    "keeps_agent_open",
     "make_agent",
     "make_model_settings",
+    "model_api_key",
     "model_label",
+    "uses_claude_agent",
     "uses_openai_responses",
 ]
 
@@ -57,6 +61,32 @@ _OPENAI_RESPONSES_PROVIDERS = frozenset({"openai", "openai-responses", "openai-c
 
 # Model prefixes that select another API of a provider and share its credentials.
 _CREDENTIAL_PROVIDERS = {"openai-chat": "openai", "openai-responses": "openai", "azure-responses": "azure"}
+
+
+def uses_claude_agent(model: str) -> bool:
+    return model.startswith("claude-agent:")
+
+
+def keeps_agent_open(model: str) -> bool:
+    """Whether a model owns conversational resources beyond a single run."""
+    return uses_claude_agent(model)
+
+
+def default_fanout_concurrency(model: str, *, fallback: int = 200) -> int:
+    """Use fewer simultaneous workers when each conversation runs a local process."""
+    return 2 if uses_claude_agent(model) else fallback
+
+
+def model_api_key(model: object) -> str | None:
+    """Resolve a model's API key, excluding subscription providers' placeholder keys."""
+    if isinstance(model, str):
+        model = _resolve_base(model)
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    if getattr(getattr(model, "provider", None), "name", None) in ("openai-codex", "claude-agent"):
+        return None
+    key = getattr(getattr(model, "client", None), "api_key", None)
+    return key if isinstance(key, str) and key else None
 
 
 def model_label(model: str) -> str:
@@ -97,9 +127,7 @@ def make_model_settings(
         model: Provider-qualified model identifier (e.g. ``anthropic:claude-...``).
         reasoning: Unified thinking level, translated per provider.
         service_tier: Provider service tier, for providers that expose one.
-        timeout: Per-request timeout in seconds. On timeout the provider SDK
-            retries the request automatically, so this doubles as a hang
-            watchdog for non-streaming calls.
+        timeout: Request timeout in seconds, applied per read for Claude Code streams.
     """
     if service_tier is not None and model.startswith("moonshotai:"):
         from tabulaflow.agents.kimi import is_kimi_code_endpoint
@@ -190,6 +218,67 @@ async def embedding_throttle() -> AsyncIterator[None]:
         yield
 
 
+class _TimedStream:
+    """Bound each wait for an event, not the time the consumer spends processing it."""
+
+    def __init__(self, stream: Any, timeout: float) -> None:
+        self._stream = stream
+        self._timeout = timeout
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+    async def __aiter__(self) -> AsyncIterator[Any]:
+        events = aiter(self._stream)
+        while True:
+            try:
+                async with asyncio.timeout(self._timeout):
+                    event = await anext(events)
+            except StopAsyncIteration:
+                return
+            yield event
+
+
+class _ClaudeAgentCompat(WrapperModel):
+    """Enforce read timeouts and restore conversation IDs lost when Pydantic AI merges requests."""
+
+    def _request_settings(self, settings: ModelSettings | None) -> tuple[ModelSettings | None, float | None]:
+        timeout = settings.get("timeout") if settings else None
+        if settings and isinstance(timeout, (int, float)):
+            settings = settings.copy()
+            del settings["timeout"]
+            return settings, timeout
+        return settings, None
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        settings, timeout = self._request_settings(model_settings)
+        async with asyncio.timeout(timeout):
+            return await self.wrapped.request(messages, settings, model_request_parameters)
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: Any | None = None,
+    ) -> AsyncIterator[Any]:
+        settings, timeout = self._request_settings(model_settings)
+        conversation_id = getattr(run_context, "conversation_id", None)
+        if conversation_id and messages and messages[-1].conversation_id is None:
+            messages = [*messages[:-1], replace(messages[-1], conversation_id=conversation_id)]
+        request = self.wrapped.request_stream(messages, settings, model_request_parameters, run_context)
+        async with AsyncExitStack() as stack:
+            async with asyncio.timeout(timeout):
+                stream = await stack.enter_async_context(request)
+            yield stream if timeout is None else _TimedStream(stream, timeout)
+
+
 class _ThrottledModel(WrapperModel):
     """Gate every model request behind tabulaflow's concurrency + RPM limits."""
 
@@ -268,6 +357,8 @@ def _build_base(llm: str) -> Model:
 def _resolve_base(llm: str | Model) -> Model:
     if isinstance(llm, Model):
         return llm
+    if keeps_agent_open(llm):
+        return _build_base(llm)
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -284,7 +375,10 @@ def _resolve_base(llm: str | Model) -> Model:
 
 def _make_model(llm: str | Model) -> Model:
     """Wrap a model identifier in tabulaflow's request throttling."""
-    return _ThrottledModel(_resolve_base(llm))
+    model = _resolve_base(llm)
+    if model.system == "claude-agent":
+        model = _ClaudeAgentCompat(model)
+    return _ThrottledModel(model)
 
 
 class _Agent(Agent):

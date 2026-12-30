@@ -468,13 +468,13 @@ uv tool install tabulaflow
 tabulaflow
 ```
 
-On first launch, TabulaFlow asks you to connect a model: sign in with ChatGPT,
-paste an API key from any provider, or explore data without a model. See
-[Models and providers](models.md) for all options.
+On first launch, TabulaFlow asks you to connect a model. Sign in with an existing
+subscription, paste an API key, connect a local model, or explore data without a
+model. For all 25+ supported providers, see [Models and providers](models.md).
 
-!!! tip "Use your ChatGPT or Kimi plan"
-    No extra cost: sign in with ChatGPT (free plans work too),
-    or paste a Kimi Code membership key.
+!!! tip "Use your ChatGPT, Claude, or Kimi plan"
+    No separate API key needed. Sign in with ChatGPT (free plans work too) or
+    Claude, or paste your Kimi Code membership key.
 
 We also recommend installing Chromium to enable agent-driven web browsing:
 

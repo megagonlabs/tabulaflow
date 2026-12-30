@@ -18,12 +18,15 @@ from tabulaflow.app.config import (
     SUBAGENT_AUTO,
     APIKeyPreference,
     ChatGPTPreference,
+    ClaudeCodePreference,
     ConnectionPreference,
     EndpointConnection,
     LLMConfig,
     LLMRoleConfig,
     SubagentConfig,
     AppConfig,
+    load_app_config,
+    save_app_config,
 )
 from tabulaflow.app.chatgpt_usage import ChatGPTUsage, UsageWindow, describe_reset
 from tabulaflow.app.credentials import APIKeyStore, ChatGPTAccount, ChatGPTAccountStore
@@ -62,6 +65,10 @@ _TEST_MODEL_CATALOG = (
 
 @pytest.fixture(autouse=True)
 def _clear_provider_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def signed_out() -> None:
+        return None
+
+    monkeypatch.setattr("tabulaflow.app.claude_code.account", signed_out)
     for provider in PROVIDER_SPECS:
         for variable in provider.api_key_vars:
             monkeypatch.delenv(variable, raising=False)
@@ -143,12 +150,13 @@ async def test_config_screen_shows_role_fields_and_exact_identifiers(tmp_path: P
     screen = ConfigScreen(AppConfig(llm=_CONFIG), credential_store=APIKeyStore(tmp_path / "credentials.json"))
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
-        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}OpenAI · no API key"
-        assert _text(screen, "#field-main-model") == f"  {'Model':<17}gpt-5.6-sol"
-        assert _text(screen, "#field-main-effort") == f"  {'Effort':<17}‹ medium ›"
-        assert _text(screen, "#field-subagent-model") == f"  {'Subagent model':<17}gpt-5.4-mini"
-        assert _text(screen, "#field-subagent-effort") == f"  {'Subagent effort':<17}‹ low ›"
-        assert _text(screen, "#field-request-limit") == f"  {'Request limit':<17}‹ 300/min ›"
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<20}OpenAI · no API key"
+        assert _text(screen, "#field-main-model") == f"  {'Model':<20}gpt-5.6-sol"
+        assert _text(screen, "#field-main-effort") == f"  {'Effort':<20}‹ medium ›"
+        assert _text(screen, "#field-subagent-model") == f"  {'Subagent model':<20}gpt-5.4-mini"
+        assert _text(screen, "#field-subagent-effort") == f"  {'Subagent effort':<20}‹ low ›"
+        assert _text(screen, "#field-concurrency").endswith("‹ 50 (auto) ›")
+        assert _text(screen, "#field-request-limit") == f"  {'Request limit':<20}‹ 300/min ›"
         assert not list(screen.query("#config-credentials"))
         rendered = {str(widget.render()) for widget in screen.query(Static)}
         assert "MAIN AGENT" not in rendered
@@ -168,7 +176,7 @@ async def test_chatgpt_provider_row_names_the_account(tmp_path: Path) -> None:
     )
     async with _App(screen).run_test() as pilot:
         await pilot.pause()
-        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}ChatGPT account · user@example.com"
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<20}ChatGPT account · user@example.com"
 
 
 _LATER = datetime.now(timezone.utc) + timedelta(days=20)
@@ -208,7 +216,7 @@ async def test_chatgpt_usage_is_shown_under_the_provider_row(tmp_path: Path, usa
         await app.workers.wait_for_complete()
         await pilot.pause()
         reset = describe_reset(_LATER, now=datetime.now().astimezone())
-        assert _text(screen, "#provider-usage") == f"{'':<19}{line} · resets {reset}"
+        assert _text(screen, "#provider-usage") == f"{'':<22}{line} · resets {reset}"
         content = screen.query_one("#provider-usage", Static).render()
         assert isinstance(content, Content)
         style = content.get_style_at_offset(len(str(content)) - 1)
@@ -267,7 +275,7 @@ async def test_provider_row_names_the_api_key_in_use(
         await pilot.press("down")
         row = screen.query_one("#field-provider", Static).render()
         assert isinstance(row, Content)
-        assert str(row) == f"  {'Model provider':<17}OpenAI · {detail}"
+        assert str(row) == f"  {'Model provider':<20}OpenAI · {detail}"
         detail_style = row.get_style_at_offset(len(str(row)) - 1)
         assert bool(detail_style.dim) is (detail != "no API key")
 
@@ -287,7 +295,7 @@ async def test_provider_row_shortens_a_long_detail_in_the_middle(tmp_path: Path)
     async with _App(screen).run_test(size=(70, 20)) as pilot:
         await pilot.pause()
         row = _text(screen, "#field-provider")
-        assert row.startswith(f"❯ {'Model provider':<17}ChatGPT account · firstname")
+        assert row.startswith(f"❯ {'Model provider':<20}ChatGPT account · firstname")
         assert row.endswith("company.com")
         assert "…" in row and email not in row
         assert len(row) <= screen.query_one("#field-provider", Static).content_size.width
@@ -377,12 +385,43 @@ async def test_request_rate_cycles_through_presets() -> None:
     screen = ConfigScreen(AppConfig(llm=_CONFIG))
     app = _App(screen)
     async with app.run_test() as pilot:
-        await pilot.press(*["down"] * 5, "right", "escape")
+        await pilot.press(*["down"] * 6, "right")
+        assert _text(screen, "#field-concurrency").endswith("‹ 100 (auto) ›")
+        await pilot.press("escape")
         await pilot.pause()
 
     result = app.results[0]
     assert result is not None and result.llm_config is not None
     assert result.llm_config.requests_per_minute == 600
+
+
+async def test_claude_parallelism_replaces_request_limit(tmp_path: Path) -> None:
+    config = AppConfig(
+        llm=LLMConfig(main=LLMRoleConfig(model="anthropic:claude-opus-5-5")),
+        connection_preferences={"anthropic": ClaudeCodePreference(source="claude-code")},
+    )
+    screen = ConfigScreen(config)
+    app = _App(screen)
+    async with app.run_test() as pilot:
+        assert not screen.query_one("#field-request-limit").display
+        await pilot.press(*["down"] * 5)
+        row = screen.query_one("#field-concurrency", Static).render()
+        assert isinstance(row, Content)
+        assert str(row).endswith("‹ 2 (auto) ›")
+        rendered = screen._render_field("concurrency", cursor=True, width=80)
+        assert not rendered.get_style_at_offset(app.console, rendered.plain.index("2")).dim
+        assert rendered.get_style_at_offset(app.console, rendered.plain.index("(auto)")).dim
+        await pilot.press("left", "left")
+        assert _text(screen, "#field-concurrency").endswith("‹ 4 ›")
+        await pilot.press("escape")
+    result = app.results[0]
+    assert result is not None
+    path = str(tmp_path / "app_config.json")
+    save_app_config(result, path)
+    saved = load_app_config(path)
+    assert saved.requests_per_minute is None
+    runtime = saved.runtime_config
+    assert runtime is not None and runtime.fanout_concurrency == 4
 
 
 async def test_config_title_and_spacing_match_the_plain_style() -> None:
@@ -447,7 +486,7 @@ async def test_choosing_no_model_hides_and_keeps_the_model_settings() -> None:
         await pilot.pause()
 
         assert app.screen is screen
-        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}No model · explore data only"
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<20}No model · explore data only"
         assert [field for field in _FIELD_LABELS if screen.query_one(f"#field-{field}").display] == ["provider"]
         await pilot.press("down", "escape")
         await pilot.pause()
@@ -463,7 +502,7 @@ async def test_without_a_model_only_the_provider_row_is_shown(current: AppConfig
         await pilot.press("down", "down")
         await pilot.pause()
         assert screen._cursor == 0
-        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<17}No model · explore data only"
+        assert _text(screen, "#field-provider") == f"❯ {'Model provider':<20}No model · explore data only"
         assert [field for field in _FIELD_LABELS if screen.query_one(f"#field-{field}").display] == ["provider"]
         assert "Enter Change" in _text(screen, "#config-hint")
 
@@ -776,7 +815,8 @@ async def test_model_picker_lists_documented_kimi_subscription_models(base_url: 
 
 @pytest.mark.parametrize("saved_connection", [False, True])
 async def test_moonshot_api_connection_uses_metered_model_catalog(
-    monkeypatch: pytest.MonkeyPatch, saved_connection: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_connection: bool,
 ) -> None:
     monkeypatch.delenv("MOONSHOTAI_BASE_URL", raising=False)
 
@@ -962,7 +1002,7 @@ async def test_subagent_picker_offers_auto_instead_of_recommendations() -> None:
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen
-        assert _text(screen, "#field-subagent-model") == f"❯ {'Subagent model':<17}gpt-5.6-luna (auto)"
+        assert _text(screen, "#field-subagent-model") == f"❯ {'Subagent model':<20}gpt-5.6-luna (auto)"
 
         await pilot.press("enter")
         await pilot.pause()
@@ -1041,7 +1081,10 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         rendered = picker.query_one("#provider-options", Static).render()
         assert isinstance(rendered, Content)
         options = str(rendered)
-        assert options.splitlines()[:2] == ["❯ ● OpenAI  ChatGPT sign-in or API key", "    Anthropic"]
+        assert options.splitlines()[:2] == [
+            "❯ ● OpenAI  ChatGPT sign-in or API key",
+            "    Anthropic  Claude subscription or API key",
+        ]
         assert " · " not in options
         assert all(rendered.get_style_at_offset(index) == Style.parse(ACCENT_BOLD) for index in (0, 2, 4))
 
@@ -1049,7 +1092,10 @@ async def test_provider_picker_lists_only_provider_names() -> None:
         rendered = picker.query_one("#provider-options", Static).render()
         assert isinstance(rendered, Content)
         options = str(rendered)
-        assert options.splitlines()[:2] == ["  ● OpenAI  ChatGPT sign-in or API key", "❯   Anthropic"]
+        assert options.splitlines()[:2] == [
+            "  ● OpenAI  ChatGPT sign-in or API key",
+            "❯   Anthropic  Claude subscription or API key",
+        ]
         assert rendered.get_style_at_offset(options.index("Anthropic")) == Style.parse("bold")
 
         assert _text(picker, "#provider-picker-filter") == "Type to filter"
@@ -1166,7 +1212,9 @@ async def test_kimi_connection_and_key_are_separate_steps(
 
 @pytest.mark.parametrize("saved", [False, True])
 async def test_kimi_key_replacement_preselects_configured_connection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    saved: bool,
 ) -> None:
     global_url = "https://api.kimi.ai/coding/v1"
     china_url = "https://api.kimi.com/coding/v1"
@@ -1213,10 +1261,19 @@ async def test_kimi_key_replacement_preselects_configured_connection(
     [
         ("openai", None, "an API key", "https://platform.openai.com/api-keys"),
         ("moonshotai", "Kimi subscription (Global)", "a Kimi Code membership key", "https://www.kimi.ai/code/console"),
-        ("moonshotai", "Kimi subscription (Mainland China)", "a Kimi Code membership key",
-         "https://www.kimi.com/code/console"),
+        (
+            "moonshotai",
+            "Kimi subscription (Mainland China)",
+            "a Kimi Code membership key",
+            "https://www.kimi.com/code/console",
+        ),
         ("moonshotai", "Moonshot API (Global)", "a Moonshot API key", "https://platform.kimi.ai/console/api-keys"),
-        ("moonshotai", "Moonshot API (Mainland China)", "a Moonshot API key", "https://platform.kimi.com/console/api-keys"),
+        (
+            "moonshotai",
+            "Moonshot API (Mainland China)",
+            "a Moonshot API key",
+            "https://platform.kimi.com/console/api-keys",
+        ),
         ("anthropic", None, "", ""),
     ],
 )
@@ -1231,7 +1288,9 @@ async def test_api_key_screen_shows_setup_help_for_the_selected_connection(
     provider = provider_spec(provider_id)
     for name in provider.api_key_vars:
         monkeypatch.delenv(name, raising=False)
-    connection = next(item for item in provider.connections if item.label == connection_label) if connection_label else None
+    connection = (
+        next(item for item in provider.connections if item.label == connection_label) if connection_label else None
+    )
     auth = APIKeyScreen(
         provider,
         connection=connection,
@@ -1334,8 +1393,10 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-anthropic-test")
+    config = _CONFIG.model_copy(deep=True)
+    config.subagent.concurrency = 100
     screen = ConfigScreen(
-        AppConfig(llm=_CONFIG),
+        AppConfig(llm=config),
         credential_store=APIKeyStore(tmp_path / "credentials.json"),
     )
     app = _App(screen)
@@ -1357,10 +1418,12 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
         assert all(rendered.get_style_at_offset(index) == Style.parse(ACCENT_BOLD) for index in (0, 2, 4))
         paste = auth.query_one("#api-key-paste")
         assert paste.styles.margin.top == 1
-        assert paste.region.y == options_widget.region.y + options_widget.region.height + 1
+        login = auth.query_one("#subscription-login-label", Static)
+        assert "Sign in with Claude · via Claude Code" in str(login.render())
+        assert paste.region.y == login.region.bottom + 1
         key_input = auth.query_one("#api-key-input", Input)
         assert not key_input.has_focus
-        await pilot.press("down")
+        await pilot.press("down", "down")
         await pilot.pause()
         assert key_input.has_focus
         paste_label = auth.query_one("#api-key-paste-label", Static).render()
@@ -1368,7 +1431,7 @@ async def test_provider_switch_uses_detected_key_and_resets_the_subagent_to_auto
         assert str(paste_label).startswith("❯   Paste API key")
         assert paste_label.get_style_at_offset(0) == Style.parse(ACCENT_BOLD)
         assert paste_label.get_style_at_offset(4) == Style.parse("bold")
-        await pilot.press("up")
+        await pilot.press("up", "up")
         await pilot.pause()
         assert not key_input.has_focus
         await pilot.press("enter")
@@ -1688,9 +1751,7 @@ async def test_vllm_connection_requests_key_after_authentication_failure(
         await asyncio.wait_for(selection_made.wait(), timeout=2)
 
     assert calls == ["", "secret-key"]
-    assert selected == [
-        VLLMConnectionSelection("http://127.0.0.1:8001/v1", "secret-key", "saved", ("vllm:private",))
-    ]
+    assert selected == [VLLMConnectionSelection("http://127.0.0.1:8001/v1", "secret-key", "saved", ("vllm:private",))]
     assert store.get("VLLM_API_KEY") == "secret-key"
 
 
@@ -1733,7 +1794,9 @@ async def test_vllm_connection_switches_back_to_original_environment(
         await asyncio.wait_for(selection_made.wait(), timeout=2)
 
     assert selected == [
-        VLLMConnectionSelection("http://environment:8000/v1", "environment-key", "environment", ("vllm:main", "vllm:fast"))
+        VLLMConnectionSelection(
+            "http://environment:8000/v1", "environment-key", "environment", ("vllm:main", "vllm:fast")
+        )
     ]
     assert store.get("VLLM_API_KEY") == "saved-key"
 
