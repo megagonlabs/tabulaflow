@@ -222,7 +222,7 @@ async def test_escape_returns_to_previously_focused_result(monkeypatch: pytest.M
     ("aliases", "expected_status"),
     [
         (["workspace", "sample_data"], None),
-        (["workspace", "sample_data", "sales", "inventory"], "Connected sources: sales, inventory"),
+        (["workspace", "sample_data", "sales", "inventory"], "Data sources: sales, inventory"),
     ],
 )
 async def test_clear_resets_tui_and_browser_pane(
@@ -235,6 +235,7 @@ async def test_clear_resets_tui_and_browser_pane(
 
     class FakePane:
         cleared = False
+        url = "http://localhost"
 
         def clear(self) -> None:
             self.cleared = True

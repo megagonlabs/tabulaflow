@@ -1,4 +1,5 @@
 from pydantic_ai.messages import (
+    SYNTHESIZED_TOOL_RETURN_METADATA_KEY,
     ModelRequest,
     ModelResponse,
     TextPart,
@@ -113,11 +114,12 @@ def test_patch_incomplete_messages_pairs_tool_calls_and_records_cause() -> None:
     synthetic = tool_results.parts[1]
     assert isinstance(synthetic, ToolReturnPart)
     assert synthetic.tool_call_id == "call_2"
-    assert isinstance(synthetic.content, str)
-    assert "failed with an error" in synthetic.content
+    assert synthetic.outcome == "interrupted"
+    assert synthetic.metadata == {SYNTHESIZED_TOOL_RETURN_METADATA_KEY: True}
 
     host_event = patched[2]
     assert isinstance(host_event, ModelRequest)
     assert host_event.metadata == {HOST_EVENT_METADATA_KEY: True}
     assert isinstance(host_event.parts[0], UserPromptPart)
-    assert host_event.parts[0].content == "[system: the previous run failed with an error.]"
+    assert "failed with an error" in host_event.parts[0].content
+    assert "side effects" in host_event.parts[0].content

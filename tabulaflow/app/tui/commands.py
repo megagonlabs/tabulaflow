@@ -347,7 +347,7 @@ async def _cmd_config(args: list[str], session: AppSession) -> CommandResult:
 _COMMANDS: dict[str, tuple[CommandHandler, str]] = {
     "/help": (_cmd_help, "Show this help message"),
     "/exit": (_cmd_exit, "Exit the chat"),
-    "/clear": (_cmd_clear, "Start a new conversation"),
+    "/clear": (_cmd_clear, "Start a new conversation in the same workspace"),
     "/config": (_cmd_config, "Open the config panel"),
     "/connect": (_cmd_connect, "Connect a data source: /connect <source...> \\[--alias alias]"),
     "/disconnect": (_cmd_disconnect, "Remove a data source from this session: /disconnect \\[alias]"),
