@@ -181,6 +181,9 @@ TabulaFlow stores local state beneath `~/.tabulaflow/`:
 | `cache/` | Optional persistent schemas and other cached data |
 | `sessions/<id>/` | Saved conversations, workspace, results, scratch files, logs and temporary browser-pane files |
 
+TabulaFlow shares your Claude Code login. Claude Code stores and manages the
+credentials, so changing providers in TabulaFlow doesn't sign you out.
+
 Where supported, session directories use permissions for the current user
 only. They may still contain prompts, results, and source data. Review them
 before sharing or disposing of a machine.

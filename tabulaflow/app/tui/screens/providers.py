@@ -16,6 +16,7 @@ from textual.screen import Screen
 from textual.widgets import Input, Static
 
 from tabulaflow.app.chatgpt_oauth import ChatGPTError, ChatGPTLoginSession, ChatGPTOAuth
+from tabulaflow.app import claude_code
 from tabulaflow.app.claude_code import ClaudeCodeError, ClaudeLogin
 from tabulaflow.app.config import (
     APIKeyPreference,
@@ -283,6 +284,8 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         self._chatgpt_store = ChatGPTAccountStore(self._store.path)
         self._oauth = chatgpt_oauth or ChatGPTOAuth()
         self._preferred_connection = preferred_connection
+        self._claude: claude_code.ClaudeAccount | Literal["checking", "failed"] | None = "checking"
+        self._select_after_check = False
         self._error = ""
         self._options: list[_ConnectionOption] = []
         for name in provider.api_key_vars:
@@ -370,10 +373,26 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
 
     def on_mount(self) -> None:
         self._sync_focus()
+        if self._provider.id == "anthropic":
+            self.run_worker(self._check_claude())
+
+    async def _check_claude(self) -> None:
+        try:
+            self._claude = await claude_code.account()
+        except ClaudeCodeError as error:
+            self._claude = "failed"
+            if self._select_after_check:
+                self._error = str(error)
+            self._select_after_check = False
+        self._refresh()
+        if self._select_after_check:
+            self._select_after_check = False
+            self.action_select()
 
     def action_move(self, delta: int) -> None:
         cursor = max(0, min(self._paste_index, self._cursor + delta))
         if cursor != self._cursor:
+            self._select_after_check = False
             self._cursor = cursor
             self._error = ""
             self._sync_focus()
@@ -381,7 +400,17 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
     def action_select(self) -> None:
         if self._cursor == self._login_index:
             if self._provider.id == "anthropic":
-                self.app.push_screen(ClaudeLoginScreen(), self._claude_login_completed)
+                if isinstance(self._claude, claude_code.ClaudeAccount):
+                    self.dismiss(ClaudeCodePreference(source="claude-code"))
+                elif self._claude is None:
+                    self.app.push_screen(ClaudeLoginScreen(), self._claude_login_completed)
+                else:
+                    self._select_after_check = True
+                    if self._claude == "failed":
+                        self._claude = "checking"
+                        self._error = ""
+                        self._refresh()
+                        self.run_worker(self._check_claude())
                 return
             self.app.push_screen(
                 ChatGPTLoginScreen(store=self._chatgpt_store, oauth=self._oauth), self._chatgpt_login_completed
@@ -451,8 +480,17 @@ class APIKeyScreen(Screen[ConnectionSelection | None]):
         login_label = Text()
         login_label.append("❯   " if login_selected else "    ", style=ACCENT_BOLD if login_selected else "")
         if self._provider.id == "anthropic":
-            login_label.append("Claude subscription", style="bold" if login_selected else "")
-            login_label.append(" · via Claude Code", style="dim")
+            title = "Sign in with Claude" if self._claude is None else "Claude subscription"
+            if isinstance(self._claude, claude_code.ClaudeAccount):
+                detail = self._claude.label
+            elif self._claude == "checking":
+                detail = "checking…"
+            elif self._claude == "failed":
+                detail = "couldn't verify sign-in"
+            else:
+                detail = "via Claude Code"
+            login_label.append(title, style="bold" if login_selected else "")
+            login_label.append(f" · {detail}", style="dim")
         elif any(option.account is not None for option in self._options):
             login_label.append("Sign in with another ChatGPT account", style="bold" if login_selected else "")
         else:
@@ -669,11 +707,11 @@ class ClaudeLoginScreen(_LoginScreen[ClaudeCodePreference]):
     async def _login(self) -> None:
         self._login_process = ClaudeLogin()
         try:
-            await self._login_process.connect(self._set_authorization_url)
+            await self._login_process.login(self._set_authorization_url)
         except ClaudeCodeError as error:
             self._fail(str(error))
         else:
-            self.dismiss(ClaudeCodePreference())
+            self.dismiss(ClaudeCodePreference(source="claude-code"))
 
     def action_submit(self) -> None:
         if not self._waiting:

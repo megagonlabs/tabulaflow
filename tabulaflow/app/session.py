@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 
 from filelock import FileLock, Timeout
 
-from tabulaflow.app.config import LLMConfig, fanout_concurrency_for_rpm, model_supports_apply_patch
+from tabulaflow.app.config import LLMConfig, model_supports_apply_patch
 from tabulaflow._paths import SessionPaths, prepare_session_dirs
 
 if TYPE_CHECKING:
@@ -323,7 +323,7 @@ class AppSession:
             allow_new_connections=True,
             subagent_model=config.subagent.model,
             subagent_reasoning=config.subagent.effort,
-            fanout_concurrency=fanout_concurrency_for_rpm(config.requests_per_minute),
+            fanout_concurrency=config.fanout_concurrency,
             working_dir=self.working_dir,
             session_dir=self._session_paths.root,
             use_apply_patch=model_supports_apply_patch(config.main.model),
@@ -333,13 +333,11 @@ class AppSession:
         """Select the only LLM configuration allowed to answer new turns."""
         self._selected_llm_config = config
 
-    def apply_llm_request_rate(self, requests_per_minute: int) -> None:
-        """Apply app request-rate and fan-out limits between turns."""
+    def apply_llm_request_rate(self, requests_per_minute: int | None) -> None:
+        """Apply the app request rate between turns."""
         from tabulaflow.agents import set_llm_requests_per_minute
 
         set_llm_requests_per_minute(requests_per_minute)
-        if self._chat_session is not None:
-            self._chat_session.set_fanout_concurrency(fanout_concurrency_for_rpm(requests_per_minute))
 
     def activate_llm_config(self, config: LLMConfig | None) -> tuple[str | None, str | None]:
         """Activate ``config`` without changing the session's current selection."""
@@ -353,13 +351,15 @@ class AppSession:
                     agent.note_event(self.directory_notice)
                 self._chat_session = agent
                 return keys
-            return self._chat_session.activate_llm_profile(
+            keys = self._chat_session.activate_llm_profile(
                 model=config.main.model,
                 reasoning=config.main.effort,
                 subagent_model=config.subagent.model,
                 subagent_reasoning=config.subagent.effort,
                 use_apply_patch=model_supports_apply_patch(config.main.model),
             )
+            self._chat_session.set_fanout_concurrency(config.fanout_concurrency)
+            return keys
 
     def note_event(self, description: str) -> None:
         """Append an app event to the chat session when LLM support is available."""

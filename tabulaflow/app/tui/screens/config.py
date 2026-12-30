@@ -507,10 +507,11 @@ _FIELD_LABELS = {
     "main-effort": "Effort",
     "subagent-model": "Subagent model",
     "subagent-effort": "Subagent effort",
+    "concurrency": "Parallel subagents",
     "request-limit": "Request limit",
 }
 _LABEL_WIDTH = max(map(len, _FIELD_LABELS.values())) + 2
-_CYCLED_FIELDS = frozenset({"main-effort", "subagent-effort", "request-limit"})
+_CYCLED_FIELDS = frozenset({"main-effort", "subagent-effort", "concurrency", "request-limit"})
 
 
 class ConfigScreen(Screen[AppConfig | None]):
@@ -572,8 +573,15 @@ class ConfigScreen(Screen[AppConfig | None]):
         return self._config if self._enabled else None
 
     @property
+    def _runtime(self) -> LLMConfig | None:
+        return AppConfig(llm=self._llm, connection_preferences=self._connection_preferences).runtime_config
+
+    @property
     def _fields(self) -> tuple[str, ...]:
-        return tuple(_FIELD_LABELS) if self._llm is not None else ("provider",)
+        runtime = self._runtime
+        if runtime is None:
+            return ("provider",)
+        return tuple(field for field in _FIELD_LABELS if field != "request-limit" or runtime.request_limit is not None)
 
     def compose(self) -> ComposeResult:
         config_path = APP_CONFIG_PATH.replace(str(Path.home()), "~", 1)
@@ -606,6 +614,15 @@ class ConfigScreen(Screen[AppConfig | None]):
         if field == "request-limit":
             index = LLM_REQUEST_RATE_OPTIONS.index(config.requests_per_minute)
             config.requests_per_minute = LLM_REQUEST_RATE_OPTIONS[(index + delta) % len(LLM_REQUEST_RATE_OPTIONS)]
+        elif field == "concurrency":
+            runtime = self._runtime
+            assert runtime is not None
+            presets = (1, 2, 4, 8) if runtime.uses_claude_workers else (1, 2, 4, 8, 16, 32, 50, 100, 250, 500, 1000)
+            current = config.subagent.concurrency
+            options = [None, *sorted(set(presets) | ({current} if current is not None else set()))]
+            config.subagent = config.subagent.model_copy(
+                update={"concurrency": options[(options.index(current) + delta) % len(options)]}
+            )
         elif field.endswith("-effort"):
             role_name = field.split("-", 1)[0]
             role = cast(LLMRoleConfig, getattr(config, role_name))
@@ -669,7 +686,9 @@ class ConfigScreen(Screen[AppConfig | None]):
             else:
                 self._config.main.model = result.model
                 if self._route(result.model) != previous_route:
-                    self._config.subagent.model = SUBAGENT_AUTO
+                    self._config.subagent = self._config.subagent.model_copy(
+                        update={"model": SUBAGENT_AUTO, "concurrency": None}
+                    )
             self._enabled = True
         self._provider = self._describe_provider()
         self._load_usage()
@@ -805,6 +824,15 @@ class ConfigScreen(Screen[AppConfig | None]):
             name = model.partition(":")[2] or model
             text.append(_fit_model_id(name, model_width) if model_width > 0 else name, style=value_style)
             text.append(suffix, style=_VALUE_DETAIL_STYLE)
+            return text
+        if field == "concurrency":
+            runtime = self._runtime
+            assert runtime is not None
+            text.append("‹ ", style="dim")
+            text.append(str(runtime.fanout_concurrency), style=value_style)
+            if config.subagent.concurrency is None:
+                text.append(" (auto)", style=_VALUE_DETAIL_STYLE)
+            text.append(" ›", style="dim")
             return text
         values = {
             "main-effort": str(config.main.effort),

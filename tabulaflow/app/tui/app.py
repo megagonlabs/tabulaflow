@@ -1396,7 +1396,7 @@ class TabulaflowApp(App[None], inherit_bindings=False):
                 await chat.release_agent()
         activate_connections(selection.connection_preferences, selection.endpoint_connections)
         if selection.llm_config is not None:
-            session.apply_llm_request_rate(selection.llm_config.requests_per_minute)
+            session.apply_llm_request_rate(selection.requests_per_minute)
         session.select_llm_config(selection.runtime_config)
         self._app_config = selection
         save_app_config(selection)

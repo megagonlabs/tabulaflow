@@ -104,6 +104,7 @@ class SubagentConfig(LLMRoleConfig):
     """Subagent model settings, where model ``"auto"`` follows the main model."""
 
     model: str = SUBAGENT_AUTO
+    concurrency: int | None = Field(default=None, ge=1, le=APP_MAX_FANOUT_CONCURRENCY)
 
     @field_validator("model")
     @classmethod
@@ -127,6 +128,22 @@ class LLMConfig(BaseModel):
         if self.subagent.model == SUBAGENT_AUTO:
             return auto_subagent_model(self.main.model)
         return self.subagent.model
+
+    @property
+    def uses_claude_workers(self) -> bool:
+        return self.subagent_model.startswith("claude-agent:")
+
+    @property
+    def request_limit(self) -> int | None:
+        if self.uses_claude_workers and self.main.model.startswith("claude-agent:"):
+            return None
+        return self.requests_per_minute
+
+    @property
+    def fanout_concurrency(self) -> int:
+        if self.subagent.concurrency is not None:
+            return self.subagent.concurrency
+        return 2 if self.uses_claude_workers else fanout_concurrency_for_rpm(self.requests_per_minute)
 
 
 def fanout_concurrency_for_rpm(requests_per_minute: int) -> int:
@@ -156,7 +173,7 @@ class ClaudeCodePreference(BaseModel):
     """Use Claude Code's current login, not a stored API credential."""
 
     model_config = ConfigDict(extra="forbid")
-    source: Literal["claude-code"] = "claude-code"
+    source: Literal["claude-code"]
 
 
 ConnectionPreference = Annotated[
@@ -223,9 +240,10 @@ class AppConfig(BaseModel):
         return self.llm if self.llm_enabled else None
 
     @property
-    def requests_per_minute(self) -> LLMRequestsPerMinute:
+    def requests_per_minute(self) -> int | None:
         """Return the configured request rate, including the app default."""
-        return self.llm_config.requests_per_minute if self.llm_config is not None else 300
+        config = self.runtime_config
+        return config.request_limit if config is not None else 300
 
     @property
     def runtime_config(self) -> LLMConfig | None:

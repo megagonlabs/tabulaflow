@@ -24,7 +24,8 @@ class ClaudeAccount:
 
     @property
     def label(self) -> str:
-        return " · ".join(filter(None, (self.email, self.plan))) or "Claude Code"
+        plan = self.plan.capitalize() if self.plan else None
+        return " · ".join(filter(None, (self.email, plan))) or "Claude Code"
 
 
 def _executable() -> str:
@@ -106,10 +107,7 @@ class ClaudeLogin:
             raise ClaudeCodeError("Paste the authorization code from your browser.")
         self._stdin.write((code + "\n").encode())
 
-    async def connect(self, show_url: Callable[[str], None]) -> ClaudeAccount:
-        current = await account()
-        if current is not None:
-            return current
+    async def login(self, show_url: Callable[[str], None]) -> ClaudeAccount:
         async with _auth("login") as process, asyncio.timeout(300):
             assert process.stdout is not None
             self._stdin = process.stdin

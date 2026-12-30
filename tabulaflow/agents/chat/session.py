@@ -119,6 +119,7 @@ class ChatSession:
         service_tier: Optional provider service tier.
         subagent_model: Model used by fan-out and extraction helpers.
         subagent_reasoning: Reasoning level for helper models.
+        fanout_concurrency: Workers per fan-out. Defaults to 2 for Claude Code and 200 otherwise.
         use_apply_patch: Use ``apply_patch`` instead of ``edit_file`` when filesystem tools are available.
         extra_instructions: Instructions appended to the fixed baseline prompt.
         record_trajectories: Save diagnostic conversation traces under ``session_dir``.
@@ -142,7 +143,7 @@ class ChatSession:
         service_tier: ServiceTier | None = None,
         subagent_model: str = DEFAULT_SUBAGENT_MODEL,
         subagent_reasoning: ReasoningLevel = DEFAULT_SUBAGENT_REASONING,
-        fanout_concurrency: int = 200,
+        fanout_concurrency: int | None = None,
         use_apply_patch: bool = False,
         extra_instructions: str | None = None,
         record_trajectories: bool = False,
@@ -247,13 +248,13 @@ class ChatSession:
 
     @property
     def _worker_limit(self) -> int:
-        if self.subagent_model.startswith("claude-agent:"):
-            return min(2, self._fanout_concurrency)
-        return self._fanout_concurrency
+        if self._fanout_concurrency is not None:
+            return self._fanout_concurrency
+        return 2 if self.subagent_model.startswith("claude-agent:") else 200
 
-    def set_fanout_concurrency(self, value: int) -> None:
+    def set_fanout_concurrency(self, value: int | None) -> None:
         """Apply a concurrency limit to subsequent fan-out tool calls."""
-        if value <= 0:
+        if value is not None and value <= 0:
             raise ValueError("fanout concurrency must be greater than 0")
         self._fanout_concurrency = value
         for tool in (
@@ -581,7 +582,8 @@ class ChatSession:
         self._reasoning = reasoning
         self._subagent_model = subagent_model
         self._subagent_reasoning = subagent_reasoning
-        self.set_fanout_concurrency(self._fanout_concurrency)
+        if self._fanout_concurrency is None:
+            self.set_fanout_concurrency(None)
         self._use_apply_patch = use_apply_patch
         self._pydantic_ai_agent = runtime_agent
         if model != previous_model or use_apply_patch != previous_use_apply_patch:
