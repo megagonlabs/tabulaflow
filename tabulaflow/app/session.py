@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 import logging
 import os
 import shutil
@@ -10,6 +11,8 @@ from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from filelock import FileLock
+
 from tabulaflow.app.config import LLMConfig, fanout_concurrency_for_rpm, model_supports_apply_patch
 from tabulaflow._paths import SessionPaths, prepare_session_dirs
 
@@ -17,12 +20,13 @@ if TYPE_CHECKING:
     from tabulaflow.agents.chat import ChatEvent, ChatInput, ChatSession
     from tabulaflow.agents.llm import ServiceTier
     from tabulaflow.agents.trace import Usage
-    from tabulaflow.app.session_store import SessionStore
+    from tabulaflow.app.session_store import SessionStore, StoredTurn
     from tabulaflow.app.turn import TurnOutput
     from tabulaflow.data.sql import SQLConnector
     from tabulaflow.data.catalog import DataSourceDefinition
     from tabulaflow.data.config import DataSourceConnectorConfigs, SQLConnectorConfig
     from tabulaflow.output.specs import OutputSpec
+    from tabulaflow.output.store import OutputStore
 
 WORKSPACE_ALIAS = "workspace"
 logger = logging.getLogger(__name__)
@@ -31,12 +35,6 @@ logger = logging.getLogger(__name__)
 def discard_runtime(paths: SessionPaths) -> None:
     """Remove disposable files after the runtime has stopped."""
     shutil.rmtree(paths.runtime_dir, ignore_errors=True)
-
-
-def discard_working_files(paths: SessionPaths) -> None:
-    """Discard working files only for non-resumable CLI sessions."""
-    for directory in (paths.scratch_dir, paths.bash_logs_dir):
-        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _app_connector_configs(*, enable_schema_cache: bool = False) -> DataSourceConnectorConfigs:
@@ -79,78 +77,105 @@ class AppSession:
     """Owns data sources and agent state for one interactive app session."""
 
     @classmethod
-    async def start(
+    async def create(
         cls,
         *,
         llm_config: LLMConfig | None,
         session_paths: SessionPaths,
         project_dir: Path,
-        workspace_mode: Literal["create", "open"],
         llm_service_tier: ServiceTier = "default",
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         enable_schema_cache: bool = False,
     ) -> AppSession:
-        """Open the workspace and session store. Chat history loads on agent activation."""
+        """Create an isolated session without replacing existing state."""
+        return await cls._start(
+            session_paths, project_dir, llm_config, llm_service_tier, data_source_definitions, enable_schema_cache
+        )
+
+    @classmethod
+    async def open(
+        cls,
+        *,
+        llm_config: LLMConfig | None,
+        session_paths: SessionPaths,
+        llm_service_tier: ServiceTier = "default",
+        data_source_definitions: Sequence[DataSourceDefinition] | None = None,
+        enable_schema_cache: bool = False,
+    ) -> AppSession:
+        """Restore a session without replaying turns or connecting external sources."""
+        return await cls._start(
+            session_paths, None, llm_config, llm_service_tier, data_source_definitions, enable_schema_cache
+        )
+
+    @classmethod
+    async def _start(
+        cls,
+        paths: SessionPaths,
+        project_dir: Path | None,
+        llm_config: LLMConfig | None,
+        llm_service_tier: ServiceTier,
+        definitions: Sequence[DataSourceDefinition] | None,
+        enable_schema_cache: bool,
+    ) -> AppSession:
         import asyncio
 
         from tabulaflow.app.session_store import SessionStore
+        from tabulaflow.output.store import OutputStore
 
-        path = session_paths.workspace_db_path
-        if workspace_mode == "open":
-            if not path.is_file():
-                raise FileNotFoundError(path)
-        elif workspace_mode == "create":
-            if path.exists():
-                raise FileExistsError(path)
-            if session_paths.session_db_path.exists():
-                raise FileExistsError(session_paths.session_db_path)
-            prepare_session_dirs(session_paths)
-        else:
-            raise ValueError(f"Unknown workspace mode: {workspace_mode}")
-        await asyncio.to_thread(_warm_connector_imports)
-        connector_configs = _app_connector_configs(enable_schema_cache=enable_schema_cache)
-        store: SessionStore | None = None
-        workspace: SQLConnector | None = None
-        try:
-            workspace = await _create_workspace_connector(path, connector_configs.sql)
-            factory = SessionStore.open if workspace_mode == "open" else SessionStore.create
-            store = factory(session_paths.session_db_path)
-            session = cls(
-                llm_config=llm_config,
-                session_paths=session_paths,
-                workspace=workspace,
-                session_store=store,
-                llm_service_tier=llm_service_tier,
-                project_dir=project_dir,
-                data_source_definitions=data_source_definitions,
-                connector_configs=connector_configs,
-            )
-        except BaseException:
-            if store is not None:
-                store.close()
-            if workspace is not None:
+        create = project_dir is not None
+        if create:
+            paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        elif not paths.root.is_dir():
+            raise FileNotFoundError(paths.root)
+        async with AsyncExitStack() as resources:
+            lock = FileLock(paths.root / "session.lock", timeout=0, thread_local=False)
+            resources.enter_context(lock)
+            if create:
+                for path in (paths.workspace_db_path, paths.session_db_path, paths.outputs_dir):
+                    if path.exists():
+                        raise FileExistsError(path)
+            elif not paths.workspace_db_path.is_file():
+                raise FileNotFoundError(paths.workspace_db_path)
+            await asyncio.to_thread(_warm_connector_imports)
+            configs = _app_connector_configs(enable_schema_cache=enable_schema_cache)
+            async with AsyncExitStack() as startup:
+                workspace = await _create_workspace_connector(paths.workspace_db_path, configs.sql)
+                startup.push_async_callback(workspace.close_async)
+                outputs = (OutputStore.create if create else OutputStore.open)(paths.outputs_dir)
+                startup.callback(outputs.close)
+                store = (
+                    SessionStore.create(paths.session_db_path, project_dir=project_dir)
+                    if create
+                    else SessionStore.open(paths.session_db_path)
+                )
+                startup.callback(store.close)
+                session = cls(
+                    llm_config=llm_config,
+                    session_paths=paths,
+                    workspace=workspace,
+                    session_store=store,
+                    output_store=outputs,
+                    llm_service_tier=llm_service_tier,
+                    project_dir=store.project_dir,
+                    data_source_definitions=definitions,
+                    connector_configs=configs,
+                )
+                startup.pop_all()
+            resources.push_async_callback(session.close)
+            if not create:
+                store.recover()
+                discard_runtime(paths)
+            prepare_session_dirs(paths)
+            if create:
+                from tabulaflow.app.sample_data import autoconnect_sample
+
                 try:
-                    await workspace.close_async()
+                    await autoconnect_sample(session)
                 except Exception:
-                    logger.debug("workspace cleanup failed during session creation", exc_info=True)
-            raise
-
-        if workspace_mode == "open":
-            try:
-                discard_runtime(session_paths)
-                prepare_session_dirs(session_paths)
-            except BaseException:
-                await session.close()
-                raise
+                    logger.debug("sample data auto-connect failed", exc_info=True)
+            session._lock = lock
+            resources.pop_all()
             return session
-
-        from tabulaflow.app.sample_data import autoconnect_sample
-
-        try:
-            await autoconnect_sample(session)
-        except Exception:
-            logger.debug("sample data auto-connect failed", exc_info=True)
-        return session
 
     def __init__(
         self,
@@ -162,6 +187,7 @@ class AppSession:
         data_source_definitions: Sequence[DataSourceDefinition] | None = None,
         connector_configs: DataSourceConnectorConfigs | None = None,
         session_store: SessionStore | None = None,
+        output_store: OutputStore | None = None,
     ) -> None:
         from tabulaflow.data.registry import DataConnectorRegistry
         from tabulaflow.data.catalog import DEFAULT_DATA_SOURCE_DEFINITIONS
@@ -185,7 +211,8 @@ class AppSession:
         )
         if workspace is not None:
             self.registry.register(workspace, alias=WORKSPACE_ALIAS)
-        self.output_store = OutputStore(spill_dir=session_paths.result_spill_dir)
+        self.output_store = output_store if output_store is not None else OutputStore()
+        self._lock: FileLock | None = None
         self._chat_session: ChatSession | None = None
         self._activation_lock = threading.Lock()
         self._closed = False
@@ -298,6 +325,10 @@ class AppSession:
         """Return usage from the most recent agent turn, if available."""
         return self._chat_session.last_usage if self._chat_session is not None else None
 
+    def list_turns(self) -> list[StoredTurn]:
+        """Read the active conversation without activating a model or resolving outputs."""
+        return self._store.active_conversation.list_turns() if self._store is not None else []
+
     def turn_output(self, output: OutputSpec) -> TurnOutput:
         """Bind an output specification to this session's result store."""
         from tabulaflow.app.turn import TurnOutput
@@ -316,17 +347,16 @@ class AppSession:
         if self._closed:
             return
         self._closed = True
-        try:
+        async with AsyncExitStack() as cleanup:
+            if self._lock is not None:
+                cleanup.callback(self._lock.release)
+                cleanup.callback(discard_runtime, self._session_paths)
+            cleanup.callback(self.output_store.close)
+            if self._store is not None:
+                cleanup.callback(self._store.close)
+            cleanup.push_async_callback(self.registry.close_async)
             if self._chat_session is not None:
                 await self._chat_session.aclose()
-        finally:
-            try:
-                await self.registry.close_async()
-            finally:
-                if self._store is not None:
-                    self._store.close()
-                self.output_store.close()
-                discard_runtime(self._session_paths)
 
 
 def _warm_connector_imports() -> None:

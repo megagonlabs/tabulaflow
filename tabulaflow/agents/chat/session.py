@@ -206,6 +206,7 @@ class ChatSession:
             self._system_prompt = self._compose_system_prompt()
             self._pydantic_ai_agent = self._make_agent(model)
             saved = conversation_store.load_conversation() if conversation_store is not None else None
+            self._resumed = saved is not None
             if saved is None:
                 self._context_messages = self._initial_messages()
                 self._transcript_messages = self._context_messages.copy()
@@ -669,6 +670,7 @@ class ChatSession:
         if self._conversation_store is not None:
             self._conversation_store = self._conversation_store.start_new(initial)
         self._context_messages = initial
+        self._resumed = False
         self._transcript_messages = initial.copy()
         self._last_usage = None
 
@@ -807,6 +809,14 @@ class ChatSession:
         assert self._pydantic_ai_agent is not None
 
         question = question if isinstance(question, str) else list(question)
+        if self._resumed:
+            project = f"Project directory: {self._project_dir}. " if self._project_dir is not None else ""
+            self.note_event(
+                f"Conversation resumed on {date.today().isoformat()} with {model_label(self.model)}. "
+                f"{project}The workspace may have changed. Check current state before retrying interrupted work. "
+                + (self._registry_description() or "No data sources are registered.")
+            )
+            self._resumed = False
         turn_id = self._conversation_store.start_turn(question) if self._conversation_store is not None else None
         new_messages: list[ModelMessage] = []
         context = self._context_messages

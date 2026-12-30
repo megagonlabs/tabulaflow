@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 import pytest
+from filelock import Timeout
 
 from tabulaflow.app.paths import create_session_paths, session_paths_for_id
 from tabulaflow.app import sample_data, session as session_module
 from tabulaflow.agents.llm import ReasoningLevel
 from tabulaflow.agents.message_store import MessageStore
 from tabulaflow.app.config import LLMConfig, LLMRoleConfig, SubagentConfig
-from tabulaflow.app.session import discard_working_files
 from tabulaflow.app.session import AppSession, _app_connector_configs, _create_workspace_connector
 from tabulaflow.core import ExecResult
 from tabulaflow.data.config import SQLConnectorConfig
@@ -105,9 +105,7 @@ async def test_app_session_owns_runtime_creation_and_cleanup(tmp_path: Path, mon
     monkeypatch.setattr(session_module, "_create_workspace_connector", create_workspace)
     monkeypatch.setattr(sample_data, "autoconnect_sample", connect_sample)
 
-    session = await AppSession.start(
-        llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="create"
-    )
+    session = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
 
     assert created_paths == [paths.workspace_db_path]
     assert session.registry.list_aliases() == ["workspace"]
@@ -131,8 +129,6 @@ async def test_app_session_owns_runtime_creation_and_cleanup(tmp_path: Path, mon
     assert not paths.runtime_dir.exists()
     assert paths.scratch_dir.joinpath("intermediate.parquet").read_text() == "scratch"
     assert not paths.data_dir.exists()
-    discard_working_files(paths)
-    assert not paths.scratch_dir.exists()
     assert paths.workspace_db_path.read_text() == "workspace"
     assert (paths.logs_dir / "cli.log").read_text() == "log"
     assert paths.trajectories_dir.joinpath("trajectory.md").read_text() == "trajectory"
@@ -153,13 +149,23 @@ from tabulaflow.agents.message_store import MessageStore
 
 async def main():
     paths = SessionPaths(Path(sys.argv[1]))
-    session = await AppSession.start(llm_config=None, session_paths=paths, project_dir=Path.cwd(), workspace_mode='create')
+    session = await AppSession.create(llm_config=None, session_paths=paths, project_dir=Path.cwd())
     db = session.registry.get_connected('workspace')
     file = paths.scratch_dir / 'numbers.csv'
     file.write_text('n\\n42\\n')
     assert not (await db.run_query_async('CREATE TABLE numbers AS SELECT 1 AS n')).error
     assert not (await db.run_query_async(f"CREATE VIEW extra AS SELECT * FROM read_csv_auto('{file}')")).error
     assert await MessageStore(db).add(kind='user_prompt', content='original') == 'M1'
+    from tabulaflow.output.specs import OutputSpec, TableArtifactSpec
+    for value in (1, 2):
+        if value == 2:
+            session.reset_conversation()
+        query = f'SELECT {value} AS n'
+        source = await session.output_store.add_fixed_artifact_source('workspace', 'duckdb', query, await db.run_query_async(query))
+        output = session.output_store.add_output(OutputSpec(sources=[source], artifacts=[TableArtifactSpec(id='table', source_id=source.id)]))
+        history = session._store.active_conversation
+        history.finish_turn(history.start_turn(query), [], status='completed', answer=str(value), output_id=output.id, usage=None)
+        history.start_turn('unfinished')
 
 asyncio.run(main())
 os._exit(0)
@@ -168,8 +174,22 @@ os._exit(0)
         ],
         check=True,
     )
-    session = await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="open")
+    session = await AppSession.open(llm_config=None, session_paths=paths)
     try:
+        assert session.project_dir == Path.cwd().resolve()
+        assert session.active_chat_session is None
+        assert session._store is not None
+        for value in (2, 1):
+            if value == 1:
+                session._store.select_conversation(1)
+            completed, stopped = session.list_turns()
+            assert stopped.status == "interrupted"
+            assert completed.answer == str(value) and completed.output_id is not None
+            spec = session.output_store.get_output(completed.output_id)
+            artifact = (await session.turn_output(spec).resolve()).artifacts[0]
+            assert isinstance(artifact, ResolvedTableArtifact)
+            assert artifact.result.df is not None
+            assert artifact.result.df.iat[0, 0] == value
         assert session.registry.list_aliases() == ["workspace"]
         db = session.registry.get_connected("workspace")
         assert isinstance(db, SQLConnector)
@@ -186,9 +206,7 @@ os._exit(0)
 async def test_reopen_preserves_shell_files_and_logs(tmp_path: Path) -> None:
     paths = create_session_paths(home_dir=tmp_path)
     config = _llm_config()
-    session = await AppSession.start(
-        llm_config=config, session_paths=paths, project_dir=Path.cwd(), workspace_mode="create"
-    )
+    session = await AppSession.create(llm_config=config, session_paths=paths, project_dir=Path.cwd())
     try:
         bash = _activate_selected(session)._tools.bash
         assert bash is not None
@@ -198,9 +216,7 @@ async def test_reopen_preserves_shell_files_and_logs(tmp_path: Path) -> None:
     paths.runtime_dir.mkdir()
     stale = paths.runtime_dir / "stale"
     stale.touch()
-    reopened = await AppSession.start(
-        llm_config=config, session_paths=paths, project_dir=Path.cwd(), workspace_mode="open"
-    )
+    reopened = await AppSession.open(llm_config=config, session_paths=paths)
     try:
         assert not stale.exists()
         bash = _activate_selected(reopened)._tools.bash
@@ -212,19 +228,40 @@ async def test_reopen_preserves_shell_files_and_logs(tmp_path: Path) -> None:
         await reopened.close()
 
 
-async def test_workspace_mode_never_replaces_existing_work(tmp_path: Path) -> None:
+async def test_exclusive_session_and_failed_open(tmp_path: Path) -> None:
+    paths = create_session_paths(home_dir=tmp_path)
+    session = await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
+    try:
+        paths.runtime_dir.mkdir(exist_ok=True)
+        marker = paths.runtime_dir / "live"
+        marker.touch()
+        with pytest.raises(Timeout):
+            await AppSession.open(llm_config=None, session_paths=paths)
+        assert marker.exists()
+    finally:
+        await session.close()
+    backup = paths.outputs_dir.rename(paths.root / "backup")
+    with pytest.raises(FileNotFoundError):
+        await AppSession.open(llm_config=None, session_paths=paths)
+    assert not paths.outputs_dir.exists()
+    backup.rename(paths.outputs_dir)
+    reopened = await AppSession.open(llm_config=None, session_paths=paths)
+    await reopened.close()
+
+
+async def test_workspace_never_replaces_existing_work(tmp_path: Path) -> None:
     paths = create_session_paths(home_dir=tmp_path)
     paths.scratch_dir.mkdir()
     marker = paths.scratch_dir / "script.py"
     marker.write_text("original")
     with pytest.raises(FileNotFoundError):
-        await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="open")
+        await AppSession.open(llm_config=None, session_paths=paths)
     assert not paths.workspace_db_path.exists()
     paths.workspace_db_path.write_text("invalid database")
     with pytest.raises(FileExistsError):
-        await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="create")
+        await AppSession.create(llm_config=None, session_paths=paths, project_dir=tmp_path)
     with pytest.raises(Exception, match="not a valid DuckDB|not a valid database"):
-        await AppSession.start(llm_config=None, session_paths=paths, project_dir=tmp_path, workspace_mode="open")
+        await AppSession.open(llm_config=None, session_paths=paths)
     assert marker.read_text() == "original"
     assert paths.workspace_db_path.read_text() == "invalid database"
 

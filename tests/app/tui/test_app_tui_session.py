@@ -589,14 +589,13 @@ async def test_ensure_session_creates_app_session(tmp_path: Path, monkeypatch: p
         captured["session_kwargs"] = kwargs
         return session
 
-    monkeypatch.setattr(session_module.AppSession, "start", staticmethod(fake_create_session))
+    monkeypatch.setattr(session_module.AppSession, "create", staticmethod(fake_create_session))
     monkeypatch.setattr(app, "_enable_explorer_button", lambda: None)
 
     result = await app._ensure_session()
 
     assert result is session
     assert captured["session_kwargs"] == {
-        "workspace_mode": "create",
         "llm_config": config,
         "session_paths": session_paths,
         "project_dir": project_dir,
