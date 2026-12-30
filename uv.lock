@@ -4388,7 +4388,7 @@ wheels = [
 
 [[package]]
 name = "tabulaflow"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "packages/tabulaflow" }
 dependencies = [
     { name = "filelock" },
@@ -4421,7 +4421,7 @@ requires-dist = [
 
 [[package]]
 name = "tabulaflow-slim"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiolimiter" },
