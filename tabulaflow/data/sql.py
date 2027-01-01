@@ -1145,17 +1145,11 @@ class ThrottledEngine:
 
         # DuckDB prints a noisy progress bar to stdout for long-running
         # queries; suppress it so it doesn't pollute pipeline logs.
-        # Also set file_search_path so relative paths inside views
-        # (e.g. read_csv_auto('data/foo.csv')) resolve against the
-        # database file's directory rather than the process CWD.
         if backend == "duckdb":
-            db_dir = str(Path(url.database).resolve().parent) if not in_memory and url.database else None
             sync_engine = engine.sync_engine if isinstance(engine, AsyncEngine) else engine
 
             def _duckdb_on_connect(dbapi_conn: Any, _rec: Any) -> None:
                 dbapi_conn.execute("PRAGMA enable_progress_bar=false")
-                if db_dir:
-                    dbapi_conn.execute("SET file_search_path = ?", [db_dir])
                 for sql in duckdb_init_sql or []:
                     dbapi_conn.execute(sql)
 
