@@ -118,19 +118,23 @@ def test_memory_database_rejects_connection_recycling() -> None:
         ThrottledEngine.from_url("duckdb:///:memory:", pool_recycle=0)
 
 
-async def test_file_database_preserves_pool_read_only_and_search_path(tmp_path: Path) -> None:
+async def test_file_database_preserves_pool_read_only_and_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
     directory = tmp_path / "user's data"
     directory.mkdir()
     path = directory / "items.duckdb"
     duckdb.connect(str(path)).close()
-    pd.DataFrame({"value": [42]}).to_csv(directory / "items.csv", index=False)
+    (tmp_path / "items.csv").write_text("value\n42\n")
+    (directory / "items.csv").write_text("value\n99\n")
     engine = ThrottledEngine.from_url(f"duckdb:///{path}", read_only=True, max_concurrency_per_db=3)
     try:
         assert isinstance(engine.engine.pool, QueuePool)
         assert engine.engine.pool.size() == 3
         result = await engine.execute_async("SELECT current_setting('access_mode')")
         assert result.rows == [("read_only",)]
-        result = await engine.execute_async("SELECT value FROM read_csv_auto('items.csv')")
+        result = await engine.execute_async("SELECT value FROM read_csv_auto('items*.csv')")
         assert result.rows == [(42,)]
     finally:
         await engine.aclose()
