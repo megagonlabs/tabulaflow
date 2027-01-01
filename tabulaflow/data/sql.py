@@ -2438,10 +2438,7 @@ class SQLConnector:
                 and persisted to the schema cache.
             duckdb_init_sql: SQL statements to run on each new DuckDB
                 connection.
-            connect_args: Options passed to each driver connection. DuckDB resolves
-                relative paths from the working directory by default. For views
-                that read project files, pass
-                ``{"config": {"file_search_path": str(project_dir.resolve())}}``.
+            connect_args: Options passed to each driver connection.
             **engine_kwargs: Additional keyword arguments forwarded to the
                 SQLAlchemy engine constructor (e.g. ``pool_pre_ping``).
 
