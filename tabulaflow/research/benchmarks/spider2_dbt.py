@@ -330,6 +330,7 @@ class Spider2DbtDatasetLoader:
                 display_name=instance_id,
                 dbms_semaphore=self._dbms_semaphore,
                 read_only=True,
+                connect_args={"config": {"file_search_path": str(project_dir.resolve())}},
                 config=connector_config,
             )
             connectors[instance_id] = conn

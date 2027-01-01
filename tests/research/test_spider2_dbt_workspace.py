@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
 
+import duckdb
 import pytest
 
 from tabulaflow.data import SQLConnector
@@ -55,6 +56,26 @@ async def test_dbt_loader_prepares_isolated_workspace(tmp_path: Path, monkeypatc
     call = create_connector.await_args
     assert call is not None
     assert call.kwargs["url"] == f"duckdb:///{working_dir / 'source.duckdb'}"
+
+
+@pytest.mark.asyncio
+async def test_dbt_views_read_files_from_the_project_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = tmp_path / "examples" / "q1"
+    project.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    (project / "items.csv").write_text("value\n1\n")
+    with duckdb.connect("source.duckdb") as db:
+        db.execute("CREATE VIEW items AS SELECT * FROM read_csv('items*.csv')")
+
+    monkeypatch.chdir(tmp_path)
+    workspace = tmp_path / "user's workspace"
+    loader = Spider2DbtDatasetLoader(directory=str(tmp_path), workspace_dir=workspace)
+    connectors = await loader.get_db_connectors_async("test", ["q1"])
+    async with connectors["q1"] as connector:
+        (workspace / "q1" / "items.csv").write_text("value\n2\n")
+        result = await connector.run_query_async("SELECT value FROM items")
+        assert result.error is None and result.df is not None
+        assert result.df["value"].tolist() == [2]
 
 
 @pytest.mark.asyncio

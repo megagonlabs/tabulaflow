@@ -61,6 +61,10 @@ path:
 /connect ./data/analytics.duckdb --alias analytics
 ```
 
+DuckDB resolves relative paths in queries and views from the session's working
+directory, not the directory containing the `.duckdb` file. If a view reads
+`data/orders.csv`, start TabulaFlow in the directory that contains `data/`.
+
 ## SQL databases
 
 TabulaFlow accepts SQLAlchemy-compatible database URLs. Drivers for PostgreSQL,
