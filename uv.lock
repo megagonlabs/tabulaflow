@@ -890,7 +890,7 @@ wheels = [
 
 [[package]]
 name = "duckdb-sqlalchemy"
-version = "1.5.6.1"
+version = "2.0.1.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "duckdb" },
@@ -898,9 +898,9 @@ dependencies = [
     { name = "pytz" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/c2/64e80fd2963d05e7765b7d7e6bbdfb897e6fac6e8fac7f5515f69e547819/duckdb_sqlalchemy-1.5.6.1.tar.gz", hash = "sha256:a865afb0244297bb77b68b805c3b155890297c6d1cf0b29a94122cdcc881ad1c", size = 166319, upload-time = "2026-10-11T19:17:22.669Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/97/96/ea438d684a2ab4cce2c4f1c28445f7df02fb50d1d72738240d3674ede8fe/duckdb_sqlalchemy-2.0.1.11.tar.gz", hash = "sha256:48f844c596754c84af310e8ee855719323da4c2d9ee54deaf7f52e8f215b5f2b", size = 361912, upload-time = "2026-12-25T03:56:20.104Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/23/76/303627b45c549228e172aaf235129d72fdb3c984623c5ad045b93fbb17cd/duckdb_sqlalchemy-1.5.6.1-py3-none-any.whl", hash = "sha256:895a9cd54e713f301d8c33db9bcffbe98976627ecd4446916a9b24e9181f4880", size = 70648, upload-time = "2026-10-11T19:17:20.733Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/0b/2d5957394e9764e12feca3e086ae4a2737c57fda60388fb264bc57e4f023/duckdb_sqlalchemy-2.0.1.11-py3-none-any.whl", hash = "sha256:1591f4874446a00c27907f5f3746187b10dac415d4c2daa5305f39c5d2bfdf68", size = 147431, upload-time = "2026-12-25T03:56:18.796Z" },
 ]
 
 [[package]]
@@ -4539,7 +4539,7 @@ requires-dist = [
     { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.30.0" },
     { name = "datasets", marker = "extra == 'research'", specifier = ">=4.4.2" },
     { name = "duckdb", specifier = ">=1.5.5" },
-    { name = "duckdb-sqlalchemy", specifier = ">=1.5.5.10,<1.6" },
+    { name = "duckdb-sqlalchemy", specifier = ">=1.5.5.10,<2.1" },
     { name = "filelock", specifier = ">=3.30.0" },
     { name = "gdown", marker = "extra == 'research'", specifier = ">=6.1.0" },
     { name = "genai-prices", specifier = ">=0.4.0,<0.5" },
