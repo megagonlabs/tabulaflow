@@ -81,6 +81,15 @@ class TestExecution:
 
 
 class TestJobModes:
+    async def test_foreground_only(self, bash: ExecuteBashTool) -> None:
+        tool = bash.as_pydantic_ai_tool(foreground_only=True)
+        assert tool.name == "execute_bash"
+        assert set(tool.tool_def.parameters_json_schema["properties"]) == {"command", "wait_timeout"}
+        assert "mode" in bash.as_pydantic_ai_tool().tool_def.parameters_json_schema["properties"]
+        result = await tool.function_schema.function("sleep 60", wait_timeout=0.05)
+        assert "process group terminated" in result
+        assert bash.metrics().num_detached_calls == 0
+
     async def test_background_returns_immediately_and_records_completion(
         self,
         bash: ExecuteBashTool,
@@ -236,6 +245,8 @@ class TestValidationAndMetrics:
         )
         try:
             assert await tool("unsafe") == "(error: command blocked: blocked)"
+            foreground = tool.as_pydantic_ai_tool(foreground_only=True)
+            assert await foreground.function_schema.function("unsafe") == "(error: command blocked: blocked)"
             assert not list((tmp_path / "jobs").glob("*.log"))
         finally:
             await tool.close()

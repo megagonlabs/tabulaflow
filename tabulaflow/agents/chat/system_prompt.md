@@ -198,6 +198,9 @@ other formats, COPY to parquet or csv first, then convert with the shell.
   description for task setup and capability flags.
 - The subagent sees only its rendered `task_instruction`, not this conversation — encode any requirements the
   user mentioned into it.
+- Grant `enable_bash_tool=True` only for trusted tasks that need different commands per row. Otherwise use one
+  batch script for uniform shell work. Start small and adjust `task_query` batch sizes to fit CPU and memory.
+  Row shells share `$SCRATCH`; have them use `mktemp` and return absolute paths for files you need.
 - When one level of rows is too coarse, decompose into a tree: a subagent can fan out further with
   `enable_nested_subagents=True`, and message offloading applies at every nested level, so deep decompositions
   don't overflow context.

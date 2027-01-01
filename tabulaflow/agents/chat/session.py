@@ -311,6 +311,7 @@ class ChatSession:
         from tabulaflow.agents.tools.show_artifacts import ShowArtifactsTool
         from tabulaflow.agents.tools.browser.tool import WebBrowserTool
 
+        bash = self._build_bash_tool()
         subagent_dir = self._trajectory_log_dir / "subagents" if self._trajectory_log_dir else None
         # The fan-out tools operate on the workspace only: sub-tasks are laid out
         # as workspace tables and results written back there (user data reaches
@@ -320,6 +321,7 @@ class ChatSession:
         if self._workspace is not None:
             run_subagent_for_each_row = RunSubagentForEachRowTool(
                 self._workspace,
+                bash_tool=bash,
                 registry=self._registry,
                 message_store=self._message_store,
                 subagent_llm=self.subagent_model,
@@ -360,7 +362,7 @@ class ChatSession:
             run_subagent_for_each_row=run_subagent_for_each_row,
             extract_rows_from_documents=extract_rows_from_documents,
             connect_data_source=ConnectDataSourceTool(self._registry) if allow_new_connections else None,
-            bash=self._build_bash_tool(),
+            bash=bash,
             view=(
                 ViewTool(
                     str(self._working_dir),
