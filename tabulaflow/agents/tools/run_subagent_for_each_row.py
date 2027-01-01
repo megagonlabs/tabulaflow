@@ -20,6 +20,7 @@ from tabulaflow.core.schema import SQLDialect
 from tabulaflow.agents.trace import Trajectory
 from tabulaflow.agents.tools.add_canonical_name import AddCanonicalNameTool
 from tabulaflow.agents.tools.protocols import ToolProgressUpdate
+from tabulaflow.agents.tools.shell.tool import ExecuteBashTool
 from tabulaflow.agents.tools.extract_rows_from_documents import ExtractRowsFromDocumentsTool
 from tabulaflow.agents.tools._sql import create_column_model, qualified_table, sa_table
 from tabulaflow.agents.message_store import MessageStore
@@ -62,7 +63,7 @@ class RunSubagentForEachRowTool:
 
     Each agent emits one value per configured output column, with types derived
     from the target table. Agents use their supplied row content by default;
-    browser, database, and nested-subagent tools can be enabled as needed.
+    browser, database, Bash, and nested-subagent tools can be enabled as needed.
     """
 
     name: ClassVar[str] = "run_subagent_for_each_row"
@@ -72,6 +73,7 @@ class RunSubagentForEachRowTool:
         connector: SQLConnector,
         *,
         registry: DataConnectorRegistry | None = None,
+        bash_tool: ExecuteBashTool | None = None,
         message_store: MessageStore | None = None,
         subagent_llm: str | Model = "openai:gpt-5.6-luna",
         model_settings: ModelSettings | None = None,
@@ -88,6 +90,8 @@ class RunSubagentForEachRowTool:
                 pass ``enable_run_query_tool=True`` so the per-row subagent
                 can query any registered data source. If omitted, that flag is
                 unavailable.
+            bash_tool: Caller-owned shell required for ``enable_bash_tool=True``.
+                The caller closes it after all row tasks finish.
             message_store: Optional workspace-backed message store. When
                 provided, every browser tool return is mirrored here and tagged
                 with a ``[message_id=M<n>]`` marker so the agent can reference
@@ -118,6 +122,7 @@ class RunSubagentForEachRowTool:
             raise ValueError("max_concurrency must be greater than 0")
         self.connector = connector
         self.registry = registry
+        self.bash_tool = bash_tool
         self.message_store = message_store
         self.subagent_llm = subagent_llm
         self.model_settings = model_settings
@@ -151,6 +156,7 @@ class RunSubagentForEachRowTool:
         enable_browser_tools: bool = False,
         enable_nested_subagents: bool = False,
         enable_run_query_tool: bool = False,
+        enable_bash_tool: bool = False,
     ) -> str:
         """Run an LLM subagent on each row, concurrently.
 
@@ -270,6 +276,12 @@ class RunSubagentForEachRowTool:
                 gated behind in-page interaction. If that happens, have the
                 subagent fall back to opening the entry page and submitting the
                 search form rather than giving up on the deep link.
+            enable_bash_tool: Grant foreground ``execute_bash`` for tasks that
+                need different commands per row, such as parsing heterogeneous
+                local files. Rows share the working directory and ``$SCRATCH``
+                and run with the user's permissions, not in a sandbox.
+                Available only when the calling agent has Bash access.
+                Nested calls require explicit opt-in at every level.
             enable_nested_subagents: If True, each per-row subagent additionally
                 receives this ``run_subagent_for_each_row`` tool, allowing it
                 to fan out further row-wise tasks of its own. The flag does not
@@ -303,6 +315,7 @@ class RunSubagentForEachRowTool:
                 enable_browser_tools=enable_browser_tools,
                 enable_nested_subagents=enable_nested_subagents,
                 enable_run_query_tool=enable_run_query_tool,
+                enable_bash_tool=enable_bash_tool,
                 tool_call_id=ctx.tool_call_id,
             )
         except (ValueError, TypeError, RuntimeError) as exc:
@@ -320,6 +333,7 @@ class RunSubagentForEachRowTool:
         enable_browser_tools: bool = False,
         enable_nested_subagents: bool = False,
         enable_run_query_tool: bool = False,
+        enable_bash_tool: bool = False,
         tool_call_id: str | None = None,
     ) -> str:
         """Run row-wise subagents without requiring an agent run context."""
@@ -329,6 +343,10 @@ class RunSubagentForEachRowTool:
 
         if not key_columns:
             raise ValueError("key_columns must be a non-empty list naming a unique key of the target table")
+
+        if enable_bash_tool and self.bash_tool is None:
+            raise ValueError("Bash is unavailable to this agent and cannot be delegated to subagents.")
+        bash_tool = self.bash_tool if enable_bash_tool else None
 
         runner = RowRunner(
             llm=self.subagent_llm,
@@ -413,6 +431,8 @@ class RunSubagentForEachRowTool:
                     await self.connector.run_query_async(f"ALTER TABLE {qualified_target} ADD COLUMN {col} {dtype}")
 
         tools: list[Tool] = []
+        if bash_tool is not None:
+            tools.append(bash_tool.as_pydantic_ai_tool(foreground_only=True))
         if enable_browser_tools and isinstance(self.connector, SQLConnector):
             tools.append(
                 ExtractRowsFromDocumentsTool(
@@ -436,6 +456,7 @@ class RunSubagentForEachRowTool:
             tools.append(
                 RunSubagentForEachRowTool(
                     self.connector,
+                    bash_tool=bash_tool,
                     registry=self.registry,
                     message_store=self.message_store,
                     subagent_llm=self.subagent_llm,

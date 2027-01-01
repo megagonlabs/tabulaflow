@@ -12,6 +12,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from collections.abc import Callable
@@ -34,6 +35,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 import tabulaflow.agents.enrichment as enrichment_module
 import pandas as pd
+from tabulaflow.agents.chat.session import ChatSession
 from tabulaflow.agents.enrichment import DataFrameEnricher
 from tabulaflow.agents.message_store import MessageStore
 from tabulaflow.agents.tools.browser.tool import BROWSER_TOOL_NAMES, WebBrowserTool
@@ -43,6 +45,7 @@ from tabulaflow.data.config import SQLConnectorConfig
 from tabulaflow.data.registry import DataConnectorRegistry
 from tabulaflow.data.sql import SQLConnector
 from tabulaflow.agents.tools.run_subagent_for_each_row import RunSubagentForEachRowTool
+from tabulaflow.agents.tools.shell.tool import ExecuteBashTool
 
 
 def _emit_const(value: object) -> Callable[[list[ModelMessage], AgentInfo], ModelResponse]:
@@ -682,6 +685,108 @@ async def test_nested_agent_truncation_keeps_inline_media(conn: SQLConnector, mo
     )
     assert "succeeded for 1 rows, failed for 0 rows" in summary
     assert await _rows(conn, "SELECT label FROM t") == [{"label": "image"}]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Shell jobs require POSIX")
+async def test_chat_row_shells_use_mktemp_in_shared_scratch(
+    conn: SQLConnector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    await conn.run_query_async("CREATE TABLE t(id INTEGER PRIMARY KEY, label VARCHAR)")
+    await conn.run_query_async("INSERT INTO t VALUES (1,NULL),(2,NULL)")
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = [part.content for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
+        if returns:
+            return _emit_const(str(returns[-1]).splitlines()[0])(messages, info)
+        shell = next(tool for tool in info.function_tools if tool.name == "execute_bash")
+        assert "mode" not in shell.parameters_json_schema["properties"]
+        command = 'mktemp -d "$SCRATCH/task.XXXXXXXX"'
+        return ModelResponse(parts=[ToolCallPart("execute_bash", {"command": command})])
+
+    async with ChatSession(
+        registry=DataConnectorRegistry(),
+        workspace=conn,
+        model="test",
+        reasoning="medium",
+        working_dir=tmp_path,
+        session_dir=tmp_path / "session",
+    ) as chat:
+        tool = chat._tools.run_subagent_for_each_row
+        assert tool is not None
+        tool.subagent_llm = FunctionModel(respond)
+        summary = await tool(
+            _ctx(),
+            None,
+            "t",
+            task_query="SELECT id FROM t",
+            task_instruction="{{ id }}",
+            key_columns=["id"],
+            output_columns=["label"],
+            enable_bash_tool=True,
+        )
+        assert "succeeded for 2 rows" in summary, summary
+        paths = {Path(row["label"]) for row in await _rows(conn, "SELECT label FROM t")}
+        root = tmp_path / "session" / "scratch"
+        assert len(paths) == 2 and all(path.parent == root for path in paths)
+        assert paths == set(root.iterdir())
+        bash = chat._tools.bash
+        assert bash is not None and bash.metrics().num_calls == 2
+        assert (await bash('echo "$SCRATCH"')).splitlines()[0] == str(root)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Shell jobs require POSIX")
+@pytest.mark.parametrize("parent,child", [(False, True), (True, False), (True, True)])
+async def test_nested_bash_requires_opt_in_at_each_level(
+    conn: SQLConnector, tmp_path: Path, parent: bool, child: bool
+) -> None:
+    await conn.run_query_async("CREATE TABLE t(id INTEGER PRIMARY KEY, label VARCHAR)")
+    await conn.run_query_async("INSERT INTO t VALUES (1,NULL),(2,NULL)")
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        tools = {tool.name: tool for tool in info.function_tools}
+        nested = tools.get("run_subagent_for_each_row")
+        if nested is None:
+            return _emit_const("bash" if "execute_bash" in tools else "none")(messages, info)
+        assert ("execute_bash" in tools) == parent
+        assert "enable_bash_tool" in nested.parameters_json_schema["properties"]
+        returns = [part.content for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
+        if returns:
+            return _emit_const(str(returns[-1]))(messages, info)
+        args: dict[str, object] = {
+            "schema_name": None,
+            "table_name": "t",
+            "task_query": "SELECT id FROM t WHERE id=2",
+            "task_instruction": "child",
+            "key_columns": ["id"],
+            "output_columns": ["label"],
+        }
+        if child:
+            args["enable_bash_tool"] = True
+        return ModelResponse(parts=[ToolCallPart(nested.name, args)])
+
+    bash = ExecuteBashTool(tmp_path)
+    try:
+        tool = RunSubagentForEachRowTool(conn, subagent_llm=FunctionModel(respond), bash_tool=bash)
+        summary = await tool.execute(
+            None,
+            "t",
+            task_query="SELECT id FROM t WHERE id=1",
+            task_instruction="parent",
+            key_columns=["id"],
+            output_columns=["label"],
+            enable_nested_subagents=True,
+            enable_bash_tool=parent,
+        )
+    finally:
+        await bash.close()
+    assert "succeeded for 1 rows" in summary, summary
+    first, second = await _rows(conn, "SELECT label FROM t ORDER BY id")
+    if parent:
+        assert second["label"] == ("bash" if child else "none")
+    else:
+        assert first["label"] == "(error: Bash is unavailable to this agent and cannot be delegated to subagents.)"
+        assert second["label"] is None
 
 
 async def test_query_configuration_fails_before_metadata_mutations(conn: SQLConnector) -> None:

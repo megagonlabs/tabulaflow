@@ -53,6 +53,11 @@ uses the same row execution runtime and writes each result as it completes.
 Its nested-subagent option enables multiple levels of task decomposition.
 Individual row failures are recorded while other rows continue.
 
+Row agents can also run shell commands to inspect local files or invoke external
+tools. Pass an [`ExecuteBashTool`](api/agents.md#tabulaflow.agents.tools.shell.tool.ExecuteBashTool)
+as `bash_tool` to `RunSubagentForEachRowTool`, then set `enable_bash_tool=True`
+for tasks that need it. Commands run with your permissions, not in a sandbox.
+
 ## Extract records from documents
 
 Build a list of places to visit from a
