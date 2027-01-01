@@ -85,6 +85,7 @@ async def _create_workspace_connector(
         display_name=WORKSPACE_ALIAS,
         read_only=False,
         config=_app_connector_configs().sql if config is None else config,
+        duckdb_search_db_dir=False,
         duckdb_init_sql=["SET TimeZone='UTC'"],
     )
 

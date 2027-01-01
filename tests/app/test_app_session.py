@@ -43,6 +43,28 @@ class _Workspace:
         self.close_count += 1
 
 
+async def test_workspace_relative_globs_follow_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    session_dir = tmp_path / "session"
+    for directory in (project, session_dir):
+        topic = directory / "topics" / "example" / "topic.yaml"
+        topic.parent.mkdir(parents=True)
+        topic.write_text(directory.name)
+
+    monkeypatch.chdir(tmp_path)
+    workspace = await _create_workspace_connector(session_dir / "workspace.duckdb")
+    try:
+        monkeypatch.chdir(project)
+        result = await workspace.run_query_async("SELECT content FROM read_text('topics/*/topic.yaml')")
+    finally:
+        await workspace.close_async()
+
+    assert result.error is None and result.df is not None
+    assert result.df["content"].tolist() == ["project"]
+
+
 async def test_workspace_uses_utc_for_timezone_aware_timestamps(tmp_path: Path) -> None:
     workspace = await _create_workspace_connector(tmp_path / "workspace.duckdb")
     timestamp = pd.Timestamp("1952-03-11T00:00:00Z")

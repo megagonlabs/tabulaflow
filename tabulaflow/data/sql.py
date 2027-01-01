@@ -1046,6 +1046,7 @@ class ThrottledEngine:
         max_concurrency_per_db: int = 8,
         dbms_semaphore: asyncio.Semaphore | None = None,
         read_only: bool = True,
+        duckdb_search_db_dir: bool = True,
         duckdb_init_sql: list[str] | None = None,
         connect_args: Mapping[str, Any] | None = None,
         **engine_kwargs: Any,
@@ -1070,6 +1071,8 @@ class ThrottledEngine:
                 shaping.
             read_only: When True and the URL is a DuckDB file, opens in
                 native read-only mode so no file lock is held.
+            duckdb_search_db_dir: Set DuckDB's file search path to the database
+                file's directory. Disable to use the process working directory.
             duckdb_init_sql: Optional list of SQL statements to run on
                 every fresh DuckDB connection (e.g.
                 ``"INSTALL spatial; LOAD spatial;"``).
@@ -1145,11 +1148,10 @@ class ThrottledEngine:
 
         # DuckDB prints a noisy progress bar to stdout for long-running
         # queries; suppress it so it doesn't pollute pipeline logs.
-        # Also set file_search_path so relative paths inside views
-        # (e.g. read_csv_auto('data/foo.csv')) resolve against the
-        # database file's directory rather than the process CWD.
         if backend == "duckdb":
-            db_dir = str(Path(url.database).resolve().parent) if not in_memory and url.database else None
+            db_dir = None
+            if duckdb_search_db_dir and not in_memory and url.database:
+                db_dir = str(Path(url.database).resolve().parent)
             sync_engine = engine.sync_engine if isinstance(engine, AsyncEngine) else engine
 
             def _duckdb_on_connect(dbapi_conn: Any, _rec: Any) -> None:
@@ -2401,6 +2403,7 @@ class SQLConnector:
         sample_view_rows: bool = True,
         dbms_semaphore: asyncio.Semaphore | None = None,
         description: str | None = None,
+        duckdb_search_db_dir: bool = True,
         duckdb_init_sql: Sequence[str] = (),
         connect_args: Mapping[str, Any] | None = None,
         **engine_kwargs: Any,
@@ -2442,6 +2445,8 @@ class SQLConnector:
                 limit aggregate DBMS concurrency.
             description: Optional database description stored in the schema
                 and persisted to the schema cache.
+            duckdb_search_db_dir: Search beside the DuckDB file for relative
+                paths in queries and views. Disable to use the working directory.
             duckdb_init_sql: SQL statements to run on each new DuckDB
                 connection.
             connect_args: Options passed to each driver connection.
@@ -2478,6 +2483,7 @@ class SQLConnector:
             max_concurrency_per_db=config.max_query_concurrency,
             dbms_semaphore=dbms_semaphore,
             read_only=read_only,
+            duckdb_search_db_dir=duckdb_search_db_dir,
             duckdb_init_sql=list(duckdb_init_sql),
             connect_args=connect_args,
             **engine_kwargs,
